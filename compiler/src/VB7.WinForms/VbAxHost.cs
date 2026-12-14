@@ -1561,6 +1561,132 @@ public class VbAxHost : AxHost, IVbControl
         }
     }
 
+    private bool _internalEditActive;
+
+    /// <summary>Design-time internal edit activation (F1Book
+    /// 2026-12-14: mouse pass-through alone left cells/header/
+    /// sheet tabs dead, only the scrollbar worked). A sheet OCX
+    /// processes client-area clicks only when in-place
+    /// UI-activated with focus on its own window; select mode
+    /// swallows mouse-down, so AxHost never UI-activates it.
+    /// Enter: DoVerb INPLACEACTIVATE(-5) + UIACTIVATE(-4) with
+    /// the real client site, ambient UIDead=false notify,
+    /// capture release, SetFocus to the OCX window. Exit:
+    /// UIDeactivate + UIDead=true. Step order is
+    /// OcxInternalEditActivation (Designer.Core, tested);
+    /// failures are diagnostics, never designer crashes.
+    /// Returns true when the full sequence succeeded.</summary>
+    public bool SetOcxInternalEditActive(bool active)
+    {
+        if (_internalEditActive == active) return true;
+        var ok = true;
+        try
+        {
+            var ocx = EnsureOcx();
+            if (active)
+            {
+                if (ocx is IOleObject oleObject)
+                {
+                    var site = IntPtr.Zero;
+                    oleObject.GetClientSite(out site);
+                    try
+                    {
+                        var parent = Parent;
+                        var bounds = Bounds;
+                        var rect = new OleRect
+                        {
+                            Left = bounds.Left, Top = bounds.Top,
+                            Right = bounds.Right,
+                            Bottom = bounds.Bottom,
+                        };
+                        foreach (var verb in new[] { -5, -4 })
+                        {
+                            var hr = oleObject.DoVerb(verb,
+                                IntPtr.Zero, site, 0,
+                                parent?.Handle ?? Handle,
+                                ref rect);
+                            if (hr < 0)
+                            {
+                                ok = false;
+                                ReportDiagnostic(
+                                    $"ActiveX: {DisplayName()} " +
+                                    $"internal-edit DoVerb({verb})" +
+                                    $" failed (HRESULT " +
+                                    $"0x{hr:X8}); cell clicks may " +
+                                    "not reach the control.");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (site != IntPtr.Zero)
+                            Marshal.Release(site);
+                    }
+                }
+                NotifyAmbientPropertyChange(
+                    AmbientDispId.UiDead);
+                ReleaseCapture();
+                // Focus the OCX's own window, not the wrapper:
+                // keyboard + cell selection live there.
+                if (ocx is IOleInPlaceObject inPlace &&
+                    inPlace.GetWindow(out var hwnd) >= 0 &&
+                    hwnd != IntPtr.Zero)
+                    SetFocus(hwnd);
+                else
+                    Focus();
+            }
+            else
+            {
+                if (ocx is IOleInPlaceObject inPlace)
+                {
+                    var hr = inPlace.UIDeactivate();
+                    if (hr < 0)
+                    {
+                        ok = false;
+                        ReportDiagnostic(
+                            $"ActiveX: {DisplayName()} " +
+                            "internal-edit UIDeactivate failed " +
+                            $"(HRESULT 0x{hr:X8}).");
+                    }
+                }
+                NotifyAmbientPropertyChange(
+                    AmbientDispId.UiDead);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException
+                                       or COMException)
+        {
+            ok = false;
+            ReportDiagnostic(
+                $"ActiveX: {DisplayName()} internal-edit " +
+                $"activation failed: {ex.Message.Split('\n')[0]}");
+        }
+        _internalEditActive = active;
+        return ok;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [ComImport]
+    [Guid("00000113-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IOleInPlaceObject
+    {
+        // IOleWindow first, then IOleInPlaceObject. No array
+        // parameters (SAFEARRAY marshaling crash class).
+        [PreserveSig] int GetWindow(out IntPtr hwnd);
+        [PreserveSig] int ContextSensitiveHelp(int enterMode);
+        [PreserveSig] int InPlaceDeactivate();
+        [PreserveSig] int UIDeactivate();
+        [PreserveSig] int SetObjectRects(IntPtr posRect,
+            IntPtr clipRect);
+        [PreserveSig] int ReactivateAndShow();
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct OleVerb
     {

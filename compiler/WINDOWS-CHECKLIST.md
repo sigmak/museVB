@@ -375,7 +375,12 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       주황 테두리+힌트가 뜨고 셀 선택/편집/스크롤/키보드가
       OCX로 가며, Esc/바깥 클릭으로 나가면 동기화(dirty,
       undo 1단계)되는지 확인. F5/만든 exe에서는 OCX
-      내부 조작이 전부 동작한다
+      내부 조작이 전부 동작한다. (2026-12-14 F1Book: 내부
+      편집에서 스크롤바만 되고 셀/헤더/시트 탭이 안 되던
+      문제 — 진입 시 OLE in-place+UI 활성화(-5/-4)+UIDead
+      알림+OCX 창 포커스를 하도록 수정. F1Book 내부 편집에서
+      셀 클릭 선택, 헤더, 시트명 탭 전환, 키보드 입력이
+      되는지 재확인)
 - [ ] **OCX 컨테이너 계약** (2026-12-14: 계약 전체 점검 —
       `OCX-CONTAINER-CONTRACT.md`). x86 IDE에서 fpSpread 폼을
       열면 실제 Spread가 표시되고(UserMode=False ambient),

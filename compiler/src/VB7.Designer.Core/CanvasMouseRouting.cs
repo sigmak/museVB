@@ -525,3 +525,61 @@ public sealed class OcxInternalEditMachine
         DesignerControlKind kind, bool hostedOcx) =>
         kind == DesignerControlKind.Ocx && hostedOcx;
 }
+
+/// <summary>One step of entering/leaving OCX internal edit.
+/// Passing mouse messages through is NOT enough (F1Book,
+/// 2026-12-14: scrollbar worked, cells/header/sheet tabs did
+/// not): a sheet-style OCX only processes client-area clicks
+/// when it is in-place UI-activated and holds keyboard focus —
+/// its scrollbar child window handles input regardless. The
+/// designer swallows mouse-down in select mode, so AxHost
+/// never UI-activates the control on its own; internal edit
+/// must do the full OLE activation sequence explicitly.</summary>
+public enum OcxInternalEditStep
+{
+    /// <summary>IOleObject.DoVerb(OLEIVERB_INPLACEACTIVATE=-5).</summary>
+    InPlaceActivate,
+    /// <summary>IOleObject.DoVerb(OLEIVERB_UIACTIVATE=-4).</summary>
+    UiActivate,
+    /// <summary>Ambient UIDead (-710) change notification:
+    /// false on enter (UI live), true on exit.</summary>
+    NotifyUiDead,
+    /// <summary>Release any designer mouse capture so the OCX
+    /// window receives the full click sequence.</summary>
+    ReleaseCapture,
+    /// <summary>SetFocus to the OCX's own window
+    /// (IOleWindow.GetWindow), not the AxHost wrapper.</summary>
+    FocusOcxWindow,
+    /// <summary>IOleInPlaceObject.UIDeactivate on exit.</summary>
+    UiDeactivate,
+}
+
+public static class OcxInternalEditActivation
+{
+    public const int OleVerbInPlaceActivate = -5;
+    public const int OleVerbUiActivate = -4;
+    public const int AmbientUiDeadDispId = -710;
+
+    /// <summary>Ordered activation steps. Enter: in-place, UI,
+    /// UIDead=false, capture release, focus OCX window. Exit:
+    /// UI-deactivate, UIDead=true. Pure; VbAxHost executes.</summary>
+    public static IReadOnlyList<OcxInternalEditStep> Plan(
+        bool entering) => entering
+        ? new[]
+        {
+            OcxInternalEditStep.InPlaceActivate,
+            OcxInternalEditStep.UiActivate,
+            OcxInternalEditStep.NotifyUiDead,
+            OcxInternalEditStep.ReleaseCapture,
+            OcxInternalEditStep.FocusOcxWindow,
+        }
+        : new[]
+        {
+            OcxInternalEditStep.UiDeactivate,
+            OcxInternalEditStep.NotifyUiDead,
+        };
+
+    /// <summary>Ambient UIDead value for the mode: live (false)
+    /// while editing, dead (true) back in select mode.</summary>
+    public static bool UiDeadWhile(bool editing) => !editing;
+}

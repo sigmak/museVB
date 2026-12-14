@@ -306,7 +306,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             _session.Selection.Count != 1)
             _session.Select(control);
         DrawAdornments();
-        host.Focus();
+        // Full OLE UI activation + focus on the OCX window:
+        // mouse pass-through alone leaves sheet cells dead
+        // (F1Book 2026-12-14, scrollbar only).
+        host.SetOcxInternalEditActive(true);
         LogOcx($"ActiveX: {control.Name} internal edit mode " +
             "(Esc or click outside to exit and sync)");
         return true;
@@ -329,6 +332,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (_visuals.TryGetValue(control, out var visual) &&
             visual is VbAxHost host)
         {
+            host.SetOcxInternalEditActive(false);
             using var frozen = host.FreezeOcxEventScope();
             SyncOcxFromLive(control, host, snapshot);
         }
@@ -2707,6 +2711,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                         ? Color.FromArgb(0xEA, 0x58, 0x0C)
                         : Theme.Accent,
                     Tag = "adornment",
+                    // While editing, the frame must not eat any
+                    // click (edges sit over the OCX scrollbar /
+                    // sheet tabs): disabled panels are
+                    // mouse-transparent, clicks fall to the OCX.
+                    Enabled = !_internalEdit
+                        .IsEditingControl(control),
                 };
                 panel.MouseDown += (s, e) =>
                     OnAdornmentMouseDown((Control)s!, e);
@@ -2731,6 +2741,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     Location = new Point(rect.Left,
                         Math.Max(0, rect.Top - 22)),
                     Tag = "adornment",
+                    Enabled = false, // mouse-transparent hint
                 };
                 host.Controls.Add(hint);
                 hint.BringToFront();
