@@ -1,3 +1,5 @@
+using VB7.Compiler;
+
 namespace VB7.Designer;
 
 // ---------------------------------------------------------------------
@@ -443,4 +445,83 @@ public sealed class CanvasGestureMachine
         ResizeHandle = "";
         return ended;
     }
+}
+
+/// <summary>Why internal edit mode ended.</summary>
+public enum OcxInternalEditExit
+{
+    Escape,
+    ClickOutside,
+    SessionChanged,
+    Disposed,
+}
+
+/// <summary>
+/// Design-time OCX internal-edit mode (VB6-like, 2026-12-14):
+/// default design mode is select/move with the OCX inert;
+/// double-clicking a hosted OCX (or the context-menu
+/// "내부 편집") enters internal edit, where mouse/keyboard go
+/// to the OCX itself (sheet cell selection/editing); Esc or a
+/// click outside exits and the shell syncs the live control
+/// back (snapshot diff, one undo — same as property-page
+/// close). One control at a time; standard/.NET controls never
+/// enter (their double-click stays the default event handler).
+/// Pure state machine, headless-tested; DesignCanvas owns the
+/// Win32 translation, snapshot, adornment, and focus.
+/// </summary>
+public sealed class OcxInternalEditMachine
+{
+    public FrmControl? Control { get; private set; }
+    public bool IsEditing => Control is not null;
+    public bool IsEditingControl(FrmControl? control) =>
+        control is not null && ReferenceEquals(Control, control);
+
+    /// <summary>Enter for a hosted OCX. Rejected when already
+    /// editing (exit first — one at a time) or when the control
+    /// is not a real hosted OCX (placeholder/standard/custom).</summary>
+    public bool TryEnter(FrmControl control, bool hostedOcx)
+    {
+        if (IsEditing || !hostedOcx) return false;
+        Control = control;
+        return true;
+    }
+
+    /// <summary>Exit; returns the control that was editing, or
+    /// null when already in select mode (idempotent).</summary>
+    public FrmControl? Exit(OcxInternalEditExit reason)
+    {
+        _ = reason; // shell logs/syncs the same way for all
+        var exited = Control;
+        Control = null;
+        return exited;
+    }
+
+    /// <summary>Mouse routing while editing: messages over the
+    /// edit control pass through to the OCX (including cursor
+    /// and wheel — its own internal interaction); a button-down
+    /// outside exits (shell syncs, then swallows that click so
+    /// it cannot act on a just-rebuilt canvas); everything else
+    /// outside passes normally.</summary>
+    public DesignerMouseAction DecideWhileEditing(
+        DesignerMouseMessage message, bool overEditControl)
+    {
+        if (!IsEditing)
+            return CanvasMouseRouting.Decide(message,
+                DesignerMouseTarget.DesignedControlArea,
+                gestureActive: false);
+        if (overEditControl)
+            return DesignerMouseAction.PassThrough;
+        return message is DesignerMouseMessage.LeftDown or
+                DesignerMouseMessage.RightDown
+            ? DesignerMouseAction.Swallow // exit click, consumed
+            : DesignerMouseAction.PassThrough;
+    }
+
+    /// <summary>Double-click meaning per kind: hosted OCX enters
+    /// internal edit; everything else opens the default event
+    /// handler (unchanged). OCX handler stays reachable via
+    /// context menu / inspector Events.</summary>
+    public static bool DoubleClickEntersInternalEdit(
+        DesignerControlKind kind, bool hostedOcx) =>
+        kind == DesignerControlKind.Ocx && hostedOcx;
 }

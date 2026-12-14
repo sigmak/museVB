@@ -8,7 +8,7 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-// Generated from /home/hatch/workspace/vb7/fork/AvaloniaVisualBasic.Runtime/Interpreter/Grammar/VB6.g4 by ANTLR 4.13.1
+// Generated from VB6.g4 by ANTLR 4.13.1
 
 // Unreachable code detected
 #pragma warning disable 0162
@@ -140,6 +140,16 @@ public interface IVB6Listener : IParseTreeListener {
 	/// </summary>
 	/// <param name="context">The parse tree.</param>
 	void ExitModuleOptions([NotNull] VB6Parser.ModuleOptionsContext context);
+	/// <summary>
+	/// Enter a parse tree produced by <see cref="VB6Parser.importsStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void EnterImportsStmt([NotNull] VB6Parser.ImportsStmtContext context);
+	/// <summary>
+	/// Exit a parse tree produced by <see cref="VB6Parser.importsStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void ExitImportsStmt([NotNull] VB6Parser.ImportsStmtContext context);
 	/// <summary>
 	/// Enter a parse tree produced by the <c>optionBaseStmt</c>
 	/// labeled alternative in <see cref="VB6Parser.moduleOption"/>.
@@ -1259,6 +1269,18 @@ public interface IVB6Listener : IParseTreeListener {
 	/// <param name="context">The parse tree.</param>
 	void ExitUnlockStmt([NotNull] VB6Parser.UnlockStmtContext context);
 	/// <summary>
+	/// Enter a parse tree produced by the <c>vsNewLegacy</c>
+	/// labeled alternative in <see cref="VB6Parser.valueStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void EnterVsNewLegacy([NotNull] VB6Parser.VsNewLegacyContext context);
+	/// <summary>
+	/// Exit a parse tree produced by the <c>vsNewLegacy</c>
+	/// labeled alternative in <see cref="VB6Parser.valueStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void ExitVsNewLegacy([NotNull] VB6Parser.VsNewLegacyContext context);
+	/// <summary>
 	/// Enter a parse tree produced by the <c>vsStruct</c>
 	/// labeled alternative in <see cref="VB6Parser.valueStmt"/>.
 	/// </summary>
@@ -2040,6 +2062,16 @@ public interface IVB6Listener : IParseTreeListener {
 	/// </summary>
 	/// <param name="context">The parse tree.</param>
 	void ExitType([NotNull] VB6Parser.TypeContext context);
+	/// <summary>
+	/// Enter a parse tree produced by <see cref="VB6Parser.genericTypeArgs"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void EnterGenericTypeArgs([NotNull] VB6Parser.GenericTypeArgsContext context);
+	/// <summary>
+	/// Exit a parse tree produced by <see cref="VB6Parser.genericTypeArgs"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	void ExitGenericTypeArgs([NotNull] VB6Parser.GenericTypeArgsContext context);
 	/// <summary>
 	/// Enter a parse tree produced by <see cref="VB6Parser.typeHint"/>.
 	/// </summary>

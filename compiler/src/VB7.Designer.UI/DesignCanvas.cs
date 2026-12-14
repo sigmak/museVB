@@ -93,6 +93,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     // OLE palette drag in progress: mouse messages belong to
     // the drag-drop machinery, not the gesture filter.
     private bool _paletteDragActive;
+    // OCX internal-edit mode (VB6-like): state machine in
+    // Designer.Core; snapshot taken on entry, synced on exit.
+    private readonly OcxInternalEditMachine _internalEdit = new();
+    private OcxPropertySnapshot? _internalEditSnapshot;
+    private bool _rebuildDeferredWhileEditing;
 
     /// <summary>Display DPI scale (1.0 = 96 DPI). Handle/band sizes
     /// are constant physical size: they scale with DPI, not zoom.</summary>
@@ -286,6 +291,68 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         }
     }
 
+    /// <summary>Enter design-time internal edit for a hosted
+    /// OCX: snapshot first (exit sync diffs against it), select
+    /// it, adornment switches to the edit border + hint, focus
+    /// goes to the OCX. Mouse/keyboard then pass through.</summary>
+    private bool EnterOcxInternalEdit(FrmControl control,
+        VbAxHost? host)
+    {
+        if (host is null || _gesture.IsActive) return false;
+        if (!_internalEdit.TryEnter(control, hostedOcx: true))
+            return false;
+        _internalEditSnapshot = CaptureOcxSnapshot(control, host);
+        if (!_session.IsSelected(control) ||
+            _session.Selection.Count != 1)
+            _session.Select(control);
+        DrawAdornments();
+        host.Focus();
+        LogOcx($"ActiveX: {control.Name} internal edit mode " +
+            "(Esc or click outside to exit and sync)");
+        return true;
+    }
+
+    /// <summary>Exit internal edit: sync live state back like
+    /// property-page close (snapshot diff, one undo), process
+    /// notifications deferred during editing, rebuild.</summary>
+    private void ExitOcxInternalEdit(OcxInternalEditExit reason)
+    {
+        var control = _internalEdit.Exit(reason);
+        if (control is null) return;
+        var snapshot = _internalEditSnapshot;
+        _internalEditSnapshot = null;
+        var deferred = _rebuildDeferredWhileEditing;
+        _rebuildDeferredWhileEditing = false;
+        if (deferred)
+            LogOcx($"ActiveX: {control.Name} internal edit " +
+                "exited; deferred designer changes applied");
+        if (_visuals.TryGetValue(control, out var visual) &&
+            visual is VbAxHost host)
+        {
+            using var frozen = host.FreezeOcxEventScope();
+            SyncOcxFromLive(control, host, snapshot);
+        }
+        if (_pendingOcxNotify.Count > 0 && IsHandleCreated &&
+            !_ocxNotifyScheduled)
+        {
+            _ocxNotifyScheduled = true;
+            BeginInvoke(ProcessOcxNotify);
+        }
+        Focus();
+        Rebuild();
+    }
+
+    private bool IsOverInternalEditControl(Point screenPoint)
+    {
+        if (_internalEdit.Control is not { } control ||
+            !_visuals.TryGetValue(control, out var visual) ||
+            !visual.IsHandleCreated)
+            return false;
+        var rect = new Rectangle(
+            visual.PointToScreen(Point.Empty), visual.Size);
+        return rect.Contains(screenPoint);
+    }
+
     public DesignCanvas(DesignerSession session)
     {
         _session = session;
@@ -329,6 +396,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         if (disposing)
         {
+            _internalEdit.Exit(OcxInternalEditExit.Disposed);
             Application.RemoveMessageFilter(this);
             _contextMenu?.Dispose();
             _contextMenu = null;
@@ -377,6 +445,36 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     bool IMessageFilter.PreFilterMessage(ref Message m)
     {
+        // Internal edit: Esc exits (keyboard otherwise belongs
+        // to the OCX); mouse over the edit control passes
+        // through untouched; a button-down outside exits+syncs
+        // and is consumed.
+        if (_internalEdit.IsEditing)
+        {
+            if ((m.Msg == 0x0100 || m.Msg == 0x0104) &&
+                m.WParam.ToInt64() == 0x1B) // WM_KEYDOWN Esc
+            {
+                ExitOcxInternalEdit(OcxInternalEditExit.Escape);
+                return true;
+            }
+            var editKind = m.Msg switch
+            {
+                WmLButtonDown => DesignerMouseMessage.LeftDown,
+                WmRButtonDown => DesignerMouseMessage.RightDown,
+                _ => DesignerMouseMessage.Other,
+            };
+            if (editKind != DesignerMouseMessage.Other &&
+                !IsOverInternalEditControl(MousePosition))
+            {
+                var consume = _internalEdit.DecideWhileEditing(
+                    editKind, overEditControl: false) ==
+                    DesignerMouseAction.Swallow;
+                ExitOcxInternalEdit(
+                    OcxInternalEditExit.ClickOutside);
+                return consume;
+            }
+            return false; // OCX owns mouse/keyboard/cursor
+        }
         var kind = m.Msg switch
         {
             WmSetCursor => DesignerMouseMessage.SetCursor,
@@ -471,7 +569,14 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 ApplyDesignerCursor(control, visual, MousePosition);
                 return true;
             case DesignerMouseAction.DesignerDoubleClick:
-                RequestDefaultHandler(control);
+                if (OcxInternalEditMachine
+                        .DoubleClickEntersInternalEdit(
+                            KindOf(control),
+                            visual is VbAxHost))
+                    EnterOcxInternalEdit(control,
+                        visual as VbAxHost);
+                else
+                    RequestDefaultHandler(control);
                 return true;
             case DesignerMouseAction.DesignerContextMenu:
                 // Right-down selects + shows the menu; the paired
@@ -753,7 +858,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         var model = DesignerContextMenu.Build(kind,
             _session.Selection.Count, canPaste,
             locked: _session.Selection.Any(c => _session.IsLocked(c)),
-            hasPages, verbs);
+            hasPages, verbs,
+            canInternalEdit: host is not null);
         // Lifetime: WinForms raises Closed BEFORE dispatching the
         // clicked item's Click, so disposing the strip in Closed
         // (the old code) made every pick throw
@@ -867,7 +973,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     {
                         host!.ExecuteOcxVerb(verbId, this);
                         return true;
-                    }, verbId)));
+                    }, verbId),
+                OcxInternalEdit: () =>
+                    EnterOcxInternalEdit(control, host),
+                DefaultEventHandler: () =>
+                    RequestDefaultHandler(control)));
     }
 
     /// <summary>Run an OCX property-pages/verb dialog with the
@@ -925,6 +1035,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 !ReferenceEquals(visual, host))
                 return;
             _pendingOcxNotify.Add((control, dispid));
+            // Deferred during internal edit: read-back/rebuild
+            // would destroy the host mid-edit; exit syncs all.
+            if (_internalEdit.IsEditingControl(control)) return;
             if (_ocxNotifyScheduled || !IsHandleCreated) return;
             _ocxNotifyScheduled = true;
             BeginInvoke(ProcessOcxNotify);
@@ -1001,6 +1114,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     public void SetSession(DesignerSession session)
     {
+        ExitOcxInternalEdit(OcxInternalEditExit.SessionChanged);
         _session.Changed -= OnSessionChanged;
         _session = session;
         _session.Changed += OnSessionChanged;
@@ -1046,6 +1160,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private void OnSessionChangedCore()
     {
+        if (_internalEdit.IsEditing)
+        {
+            // Never rebuild under the editing OCX; exit syncs
+            // and rebuilds once.
+            _rebuildDeferredWhileEditing = true;
+            return;
+        }
         if (_restoringGesture) return; // Esc-restore: one Rebuild after
         if (_gesture.IsActive)
         {
@@ -1966,7 +2087,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         visual.MouseDown += (_, e) => OnControlMouseDown(control, e, visual);
         visual.MouseMove += OnMouseMove;
         visual.MouseUp += OnMouseUp;
-        visual.DoubleClick += (_, _) => RequestDefaultHandler(control);
+        visual.DoubleClick += (_, _) =>
+        {
+            if (OcxInternalEditMachine
+                    .DoubleClickEntersInternalEdit(
+                        KindOf(control), visual is VbAxHost))
+                EnterOcxInternalEdit(control, visual as VbAxHost);
+            else
+                RequestDefaultHandler(control);
+        };
         // Disabled controls receive no mouse events in WinForms, so
         // keep everything enabled and neutralize editing instead.
         switch (visual)
@@ -2573,7 +2702,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 {
                     Bounds = new Rectangle(edge.Left, edge.Top,
                         edge.Width, edge.Height),
-                    BackColor = Theme.Accent,
+                    BackColor = _internalEdit
+                            .IsEditingControl(control)
+                        ? Color.FromArgb(0xEA, 0x58, 0x0C)
+                        : Theme.Accent,
                     Tag = "adornment",
                 };
                 panel.MouseDown += (s, e) =>
@@ -2586,6 +2718,25 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 _adornments.Add(panel);
             }
             _frames[control] = edges;
+            if (_internalEdit.IsEditingControl(control))
+            {
+                var hint = new Label
+                {
+                    Text = "내부 편집 중 — Esc 또는 바깥 클릭으로 종료",
+                    Font = Theme.UiSmall,
+                    ForeColor = Color.White,
+                    BackColor = Color.FromArgb(0xEA, 0x58, 0x0C),
+                    AutoSize = true,
+                    Padding = new Padding(6, 2, 6, 2),
+                    Location = new Point(rect.Left,
+                        Math.Max(0, rect.Top - 22)),
+                    Tag = "adornment",
+                };
+                host.Controls.Add(hint);
+                hint.BringToFront();
+                _adornments.Add(hint);
+                continue; // no resize grips while editing
+            }
 
             // Resize handles on the primary selection only.
             // Visible square is 9px at 100% DPI (CanvasOverlay);

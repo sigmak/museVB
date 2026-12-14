@@ -4,8 +4,14 @@ using System.Text;
 namespace VB7;
 
 /// <summary>VB6 array with an arbitrary lower bound (Dim a(1 To 5)).</summary>
-public sealed class VBArray<T>
+public sealed class VBArray<T> : System.Collections.Generic.IEnumerable<T>
 {
+    // Hybrid H1: For Each over a VB6 array (and .NET interop).
+    public System.Collections.Generic.IEnumerator<T> GetEnumerator() =>
+        ((System.Collections.Generic.IEnumerable<T>)_items).GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+        _items.GetEnumerator();
+
     private T[] _items;
     public int Lower { get; private set; }
     public int Upper => Lower + _items.Length - 1;
@@ -193,6 +199,26 @@ public static class VB
 
     public static short CInt(object? v) => checked((short)Math.Round(ToDouble(v), MidpointRounding.ToEven));
     public static int CLng(object? v) => checked((int)Math.Round(ToDouble(v), MidpointRounding.ToEven));
+
+    /// <summary>Hybrid H1: LongLong (64-bit) conversion, VB6
+    /// rounding rules; string input parses as a 64-bit integer
+    /// first so values beyond Double precision survive.</summary>
+    public static long CLngLong(object? v) => v switch
+    {
+        long l => l,
+        string s when long.TryParse(s.Trim(), NumberStyles.Integer, Inv, out var parsed)
+            => parsed,
+        _ => checked((long)Math.Round(ToDouble(v), MidpointRounding.ToEven)),
+    };
+
+    /// <summary>Hybrid H1: Decimal conversion (VB6 CDec equivalent).</summary>
+    public static decimal CDec(object? v) => v switch
+    {
+        decimal d => d,
+        string s when decimal.TryParse(s.Trim(), NumberStyles.Number, Inv, out var parsed)
+            => parsed,
+        _ => (decimal)ToDouble(v),
+    };
     public static double CDbl(object? v) => ToDouble(v);
     public static float CSng(object? v) => (float)ToDouble(v);
     public static byte CByte(object? v) => checked((byte)Math.Round(ToDouble(v), MidpointRounding.ToEven));
@@ -889,6 +915,11 @@ public static class VB
     /// (assignment into a Variant-array parameter's element).</summary>
     public static T ConvertTo<T>(object? v)
     {
+        // Hybrid H1 Variant -> .NET type: Null is error 94, Empty
+        // is the type's default (design §3.2/§6).
+        if (v is null) throw new VBRuntimeException(94);
+        if (v is VBEmpty)
+            return typeof(T) == typeof(string) ? (T)(object)"" : default!;
         if (v is T t) return t;
         if (typeof(T) == typeof(string)) return (T)(object)CStr(v);
         if (typeof(T) == typeof(double)) return (T)(object)CDbl(v);

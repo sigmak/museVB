@@ -111,6 +111,18 @@ public static class DeploymentPublish
     /// libraries are plain dll references (copied/bundled by
     /// publish). WarningLevel 0: generated-code warnings (unused
     /// VB6 variables etc.) must not reach the IDE error list.
+    /// Severity parity with the normal compile: that path is a
+    /// direct Roslyn emit with no WinForms analyzers, so the
+    /// publish recompile must not fail on analyzer diagnostics
+    /// either — WFO1000 (property code-serialization) is an error
+    /// by default in the .NET 10 SDK and broke every non-default
+    /// deployment of an OCX project while plain Make succeeded
+    /// (F1Book/TTF16, 2026-12-14). Generated properties now carry
+    /// DesignerSerializationVisibility.Hidden at the source; the
+    /// NoWarn + explicit non-error settings here keep any future
+    /// generated surface (and a stray Directory.Build.props above
+    /// the temp project turning warnings into errors) from
+    /// reintroducing the split.
     /// </summary>
     public static string ProjectXml(string assemblyName,
         string runtimeDllPath, string winFormsDllPath,
@@ -163,6 +175,9 @@ public static class DeploymentPublish
                  attributes would duplicate them. -->
             <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
             <WarningLevel>0</WarningLevel>
+            <NoWarn>$(NoWarn);WFO1000</NoWarn>
+            <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+            <WarningsAsErrors></WarningsAsErrors>
           </PropertyGroup>
           <ItemGroup>
             <Reference Include="VB7.Runtime">

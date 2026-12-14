@@ -124,6 +124,7 @@ public static class VbParser
         private readonly List<string> _implements = new();
         private readonly List<EventDecl> _events = new();
         private readonly List<(string, string)> _controls = new();
+        private readonly List<string> _imports = new();
         private bool _optionCompareText;
         private int _optionBase;
         private string _name = moduleName;
@@ -187,6 +188,10 @@ public static class VbParser
                 if (child is null) continue;
                 switch (Rule(child))
                 {
+                    case "ImportsStmt":
+                        _imports.Add(RuleKids(child)
+                            .First(n => Rule(n) == "ComplexType").GetText());
+                        break;
                     case "SubStmt": _procs.Add(ParseProc(child, ProcKind.Sub)); break;
                     case "FunctionStmt": _procs.Add(ParseProc(child, ProcKind.Function)); break;
                     case "PropertyGetStmt": _procs.Add(ParseProc(child, ProcKind.PropertyGet)); break;
@@ -205,7 +210,7 @@ public static class VbParser
             }
             return new ModuleAst(_name, _fields, _consts, _enums, _types, _procs,
                 _kind, _implements, _events, _optionCompareText, _optionBase, _controls,
-                designer);
+                designer, _imports);
         }
 
         private EventDecl ParseEvent(ParserRuleContext node)
@@ -300,10 +305,33 @@ public static class VbParser
             if (clause is null) return null;
             // 'As New' is handled by the caller (FieldDecl.AsNew).
             var typeNode = RuleKids(clause).FirstOrDefault(n => Rule(n) == "Type");
-            var text = (typeNode?.GetText() ?? clause.GetText()).Trim();
-            var isArray = text.EndsWith("()");
-            if (isArray) text = text[..^2];
-            return MapType(text) with { IsArray = isArray };
+            if (typeNode is null) return MapType(clause.GetText().Trim());
+            return ParseTypeNode(typeNode);
+        }
+
+        // Hybrid H1 type syntax: base/complex name, optional generic
+        // arguments (Of T, ...), optional array marker ().
+        private VbType ParseTypeNode(ParserRuleContext typeNode)
+        {
+            var nameNode = RuleKids(typeNode).FirstOrDefault(
+                n => Rule(n) is "BaseType" or "ComplexType");
+            var text = (nameNode?.GetText() ?? typeNode.GetText()).Trim();
+            List<VbType>? typeArgs = null;
+            var generic = RuleKids(typeNode)
+                .FirstOrDefault(n => Rule(n) == "GenericTypeArgs");
+            if (generic is not null)
+                typeArgs = RuleKids(generic).Where(n => Rule(n) == "Type")
+                    .Select(ParseTypeNode).ToList();
+            // Array marker: a trailing () after the name/generic args.
+            var full = typeNode.GetText();
+            var isArray = full.EndsWith("()") &&
+                (generic is null || !full.EndsWith("))") ||
+                 full[..^2].EndsWith(")"));
+            if (generic is not null && full.EndsWith("()") &&
+                !full.EndsWith("))"))
+                isArray = true;
+            if (generic is null && !full.EndsWith("()")) isArray = false;
+            return MapType(text) with { IsArray = isArray, TypeArgs = typeArgs };
         }
 
         private VbType MapType(string text) => text.ToLowerInvariant() switch
@@ -317,6 +345,8 @@ public static class VbParser
             "string" => VbType.String,
             "date" => VbType.Date,
             "currency" => new VbType(VbTypeKind.Currency),
+            "longlong" => new VbType(VbTypeKind.LongLong),
+            "decimal" => new VbType(VbTypeKind.Decimal),
             "variant" => VbType.Variant,
             "object" => new VbType(VbTypeKind.Object),
             _ => _enums.Any(e => string.Equals(e.Name, text, StringComparison.OrdinalIgnoreCase))
@@ -351,7 +381,27 @@ public static class VbParser
                 bounds = new List<(Expr?, Expr)>(); // Dim a() dynamic
             var asClause = RuleKids(sub).FirstOrDefault(n => Rule(n) == "AsTypeClause");
             var asNew = asClause is not null && HasToken(asClause, "New");
-            return new FieldDecl(name, type, bounds, isPublic, withEvents, asNew);
+            // Hybrid H1 initializer: Dim x As T = <expr>. The value
+            // statement is a direct child after the EQ terminal.
+            Expr? initializer = null;
+            var eqIndex = Kids(sub).ToList().FindIndex(
+                k => k is ITerminalNode t && t.GetText() == "=");
+            if (eqIndex >= 0)
+            {
+                var valueNode = Kids(sub).Skip(eqIndex + 1)
+                    .OfType<ParserRuleContext>()
+                    .FirstOrDefault(n => Rule(n).StartsWith("Vs"));
+                if (valueNode is not null) initializer = ParseExpr(valueNode);
+            }
+            // Hybrid H1: Dim x As New T(constructor args).
+            if (initializer is null && asNew && asClause is not null)
+            {
+                var ctorArgs = ParseArgs(asClause);
+                if (ctorArgs.Count > 0)
+                    initializer = new NewExpr(type.Name ?? name, ctorArgs, type);
+            }
+            return new FieldDecl(name, type, bounds, isPublic, withEvents, asNew,
+                initializer);
         }
 
         // ---- statements --------------------------------------------------
@@ -443,6 +493,14 @@ public static class VbParser
                         isPre && cond is not null ? ParseExpr(cond) : null, until,
                         !isPre && cond is not null ? ParseExpr(cond) : null, until,
                         ParseInnerBlock(node));
+                }
+                case "ForEachStmt":
+                {
+                    var varName = Ident(RuleKids(node)
+                        .First(n => Rule(n) == "AmbiguousIdentifier"));
+                    var coll = ParseExpr(RuleKids(node)
+                        .First(n => Rule(n).StartsWith("Vs")));
+                    return new ForEachStmt(varName, coll, ParseInnerBlock(node));
                 }
                 case "WhileWendStmt":
                 {
@@ -731,6 +789,11 @@ public static class VbParser
         {
             var argsCall = Descendants(node).FirstOrDefault(n => Rule(n) == "ArgsCall");
             if (argsCall is null) return new List<CallArg>();
+            return ParseArgsCall(argsCall);
+        }
+
+        private List<CallArg> ParseArgsCall(ParserRuleContext argsCall)
+        {
             // Walk direct children so omitted arguments (,,) keep
             // their slot: Err.Raise 513, , "msg" is 3 arguments.
             var args = new List<CallArg>();
@@ -780,8 +843,16 @@ public static class VbParser
                     return ParseExpr(RuleKids(node).First());
                 case "VsNew":
                 {
+                    // Hybrid H1: New <type>(constructor args).
+                    var typeNode = RuleKids(node).First(n => Rule(n) == "Type");
+                    var vbType = ParseTypeNode(typeNode);
+                    var args = ParseArgs(node);
+                    return new NewExpr(vbType.Name ?? typeNode.GetText(),
+                        args.Count > 0 ? args : null, vbType);
+                }
+                case "VsNewLegacy":
+                {
                     var inner = ParseExpr(RuleKids(node).First(n => Rule(n).StartsWith("Vs")));
-                    // New ADODB.Connection: dotted type name.
                     string? DottedName(Expr e) => e switch
                     {
                         NameExpr nn => nn.Name,
@@ -799,16 +870,18 @@ public static class VbParser
                     var tof = RuleKids(node).First();
                     var target = ParseExpr(RuleKids(tof).First(n => Rule(n).StartsWith("Vs")));
                     var typeNode = RuleKids(tof).FirstOrDefault(n => Rule(n) == "Type");
+                    if (typeNode is not null)
+                        return new BinaryExpr("TypeOfIs", target,
+                            new TypeExpr(ParseTypeNode(typeNode)));
                     // The grammar's optional IS type is ambiguous with
                     // the outer Is comparison; when it is not consumed
-                    // here, the VsIs case below combines the two.
-                    var typeName = typeNode?.GetText() ?? "";
-                    // Or the inner valueStmt consumed "c Is Counter"
-                    // as an Is comparison; reinterpret it.
-                    if (typeName == "" && target is BinaryExpr { Op: "Is" } isExpr &&
+                    // here, the VsIs case below combines the two. Or
+                    // the inner valueStmt consumed "c Is Counter" as
+                    // an Is comparison; reinterpret it.
+                    if (target is BinaryExpr { Op: "Is" } isExpr &&
                         isExpr.Right is NameExpr)
                         return new BinaryExpr("TypeOfIs", isExpr.Left, isExpr.Right);
-                    return new BinaryExpr("TypeOfIs", target, new NameExpr(typeName));
+                    return new BinaryExpr("TypeOfIs", target, new NameExpr(""));
                 }
                 case "VsMid":
                 {
@@ -829,7 +902,16 @@ public static class VbParser
                     var name = idNode is null
                         ? throw new CompileException($"Unsupported call form: {node.GetText()}")
                         : Ident(idNode);
-                    return new CallExpr(new NameExpr(name), ParseArgs(node));
+                    // Chained indexer grid(0)(1): one ArgsCall per
+                    // parenthesized group, nested calls.
+                    Expr result = new NameExpr(name);
+                    var groups = RuleKids(node)
+                        .Where(n => Rule(n) == "ArgsCall").ToList();
+                    if (groups.Count == 0)
+                        return new CallExpr(result, new List<CallArg>());
+                    foreach (var group in groups)
+                        result = new CallExpr(result, ParseArgsCall(group));
+                    return result;
                 }
                 case "ICS_S_MembersCall":
                 {
@@ -878,6 +960,11 @@ public static class VbParser
                     if (op == "Is" && left is BinaryExpr { Op: "TypeOfIs" } tof &&
                         tof.Right is NameExpr { Name: "" } && right is NameExpr typeName)
                         return new BinaryExpr("TypeOfIs", tof.Left, typeName);
+                    if (op == "Is" && left is BinaryExpr { Op: "TypeOfIs" } tof2 &&
+                        tof2.Right is NameExpr { Name: "" })
+                        throw new CompileException(
+                            "TypeOf ... Is with a generic .NET type needs the type " +
+                            "written directly after Is, e.g. TypeOf v Is List(Of String)");
                     return new BinaryExpr(op, left, right);
                 }
             }
