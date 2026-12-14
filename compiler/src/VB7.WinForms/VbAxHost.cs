@@ -3043,7 +3043,10 @@ public class VbAxHost : AxHost, IVbControl
                     byRef: (hint & Variant.ByRefFlag) != 0,
                     out byRefInners[i]);
         }
-        var argsPtr = Marshal.AllocHGlobal(
+        // Zeroed: VARIANT reserved words (offset 2..7) and the
+        // union tail must be 0 — AllocHGlobal garbage there is
+        // read by controls that VariantCopy the whole struct.
+        var argsPtr = ComBuffers.AllocZeroed(
             Math.Max(1, variants.Length) * Marshal.SizeOf<Variant>());
         var namedPtr = IntPtr.Zero;
         try
@@ -3302,6 +3305,18 @@ public class VbAxHost : AxHost, IVbControl
             }
             finally { Marshal.ReleaseComObject(storage); }
         }
+        catch (AccessViolationException ex)
+        {
+            // Native fault inside the control's Save: poison
+            // this interface for the host's lifetime, fall
+            // through to the next persistence interface.
+            _persistPoisoned.Add("IPersistStorage");
+            PersistLog("IPersistStorage faulted (AccessViolation); " +
+                       "interface disabled for this control");
+            failures.Add("IPersistStorage: AccessViolationException: " +
+                         ex.Message.Split('\n')[0]);
+            return false;
+        }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
@@ -3333,6 +3348,18 @@ public class VbAxHost : AxHost, IVbControl
             failures.Add($"IPersistFile.Load {Hr(hr)}");
             return false;
         }
+        catch (AccessViolationException ex)
+        {
+            // Native fault inside the control's Save: poison
+            // this interface for the host's lifetime, fall
+            // through to the next persistence interface.
+            _persistPoisoned.Add("IPersistFile");
+            PersistLog("IPersistFile faulted (AccessViolation); " +
+                       "interface disabled for this control");
+            failures.Add("IPersistFile: AccessViolationException: " +
+                         ex.Message.Split('\n')[0]);
+            return false;
+        }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
@@ -3345,13 +3372,19 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     /// <summary>Capture persisted design-time state through
-    /// the first interface that carries it: IPersistStorage,
-    /// IPersistStreamInit/IPersistStream, IPersistFile. Null
+    /// the first interface that carries it: IPersistStreamInit/
+    /// IPersistStream, IPersistStorage, IPersistFile. Null
     /// when the control implements none of them (the designer
     /// then tries IPersistPropertyBag); throws an aggregate
     /// naming every HRESULT when interfaces exist but all
     /// refuse — the fpSpread E_FAIL case must not look like
     /// "no state".</summary>
+    /// <summary>Persistence interfaces that faulted with an
+    /// AccessViolationException on this host: never called
+    /// again (entry snapshot faulting must not repeat at exit
+    /// sync). Keyed by interface name.</summary>
+    private readonly HashSet<string> _persistPoisoned = new();
+
     public byte[]? SaveOcxBlob()
     {
         Crumb("SaveOcxBlob -> EnsureOcx");
@@ -3364,10 +3397,19 @@ public class VbAxHost : AxHost, IVbControl
             $"stream={ocx is IPersistStream} " +
             $"propertyBag={ocx is IPersistPropertyBag} " +
             $"file={ocx is IPersistFile}");
-        if (TrySavePersistStorage(ocx, failures) is { } storage)
-            return storage;
+        // Stream FIRST — the VB6/AxHost container order
+        // (IPersistStreamInit, then property bag). Trying
+        // IPersistStorage first put MSACAL.Calendar into
+        // no-scribble mode and its subsequent
+        // IPersistStream.Save faulted with
+        // AccessViolationException on internal-edit entry
+        // (breadcrumb 2026-12-15). Storage/file are fallbacks
+        // for controls whose stream Save refuses (fpSpread
+        // E_FAIL) or is absent. Stop at first success.
         if (TrySavePersistStream(ocx, failures) is { } stream)
             return stream;
+        if (TrySavePersistStorage(ocx, failures) is { } storage)
+            return storage;
         if (TrySavePersistFile(ocx, failures) is { } file)
             return OleObjectBlob.WrapFileState(file);
         if (failures.Count == 0) return null;
@@ -3379,6 +3421,8 @@ public class VbAxHost : AxHost, IVbControl
     private byte[]? TrySavePersistStorage(object ocx,
         List<string> failures)
     {
+        if (_persistPoisoned.Contains("IPersistStorage"))
+        { failures.Add("IPersistStorage skipped (faulted earlier)"); return null; }
         if (ocx is not IPersistStorage persist) return null;
         var path = TempPersistPath(".ole");
         try
@@ -3419,8 +3463,30 @@ public class VbAxHost : AxHost, IVbControl
                         Hr(completed));
                 }
                 else
+                {
                     failures.Add(
                         $"IPersistStorage.Save {Hr(hr)}");
+                    // Even on failure, SaveCompleted ends the
+                    // no-scribble mode Save entered; skipping
+                    // it left controls faulting on the next
+                    // persistence call (MSACAL 2026-12-15).
+                    try
+                    {
+                        Crumb("IPersistStorage.SaveCompleted" +
+                              "(storage) after failed Save");
+                        PersistLog(
+                            "IPersistStorage.SaveCompleted " +
+                            "after failed Save -> " +
+                            Hr(persist.SaveCompleted(storage)));
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        PersistLog(
+                            "SaveCompleted after failed Save " +
+                            "threw " + ex.GetType().Name);
+                    }
+                }
             }
             finally { Marshal.ReleaseComObject(storage); }
             if (hr < 0) return null;
@@ -3428,6 +3494,18 @@ public class VbAxHost : AxHost, IVbControl
             PersistLog("IPersistStorage captured " +
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
+        }
+        catch (AccessViolationException ex)
+        {
+            // Native fault inside the control's Save: poison
+            // this interface for the host's lifetime, fall
+            // through to the next persistence interface.
+            _persistPoisoned.Add("IPersistStorage");
+            PersistLog("IPersistStorage faulted (AccessViolation); " +
+                       "interface disabled for this control");
+            failures.Add("IPersistStorage: AccessViolationException: " +
+                         ex.Message.Split('\n')[0]);
+            return null;
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -3443,6 +3521,8 @@ public class VbAxHost : AxHost, IVbControl
     private byte[]? TrySavePersistStream(object ocx,
         List<string> failures)
     {
+        if (_persistPoisoned.Contains("IPersistStream"))
+        { failures.Add("IPersistStream skipped (faulted earlier)"); return null; }
         if (ocx is not IPersistStreamInit &&
             ocx is not IPersistStream)
             return null;
@@ -3503,6 +3583,18 @@ public class VbAxHost : AxHost, IVbControl
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
         }
+        catch (AccessViolationException ex)
+        {
+            // Native fault inside the control's Save: poison
+            // this interface for the host's lifetime, fall
+            // through to the next persistence interface.
+            _persistPoisoned.Add("IPersistStream");
+            PersistLog("IPersistStream faulted (AccessViolation); " +
+                       "interface disabled for this control");
+            failures.Add("IPersistStream: AccessViolationException: " +
+                         ex.Message.Split('\n')[0]);
+            return null;
+        }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
@@ -3521,6 +3613,8 @@ public class VbAxHost : AxHost, IVbControl
     private byte[]? TrySavePersistFile(object ocx,
         List<string> failures)
     {
+        if (_persistPoisoned.Contains("IPersistFile"))
+        { failures.Add("IPersistFile skipped (faulted earlier)"); return null; }
         if (ocx is not IPersistFile persist) return null;
         var path = TempPersistPath(".bin");
         try
@@ -3551,6 +3645,18 @@ public class VbAxHost : AxHost, IVbControl
             PersistLog("IPersistFile captured " +
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
+        }
+        catch (AccessViolationException ex)
+        {
+            // Native fault inside the control's Save: poison
+            // this interface for the host's lifetime, fall
+            // through to the next persistence interface.
+            _persistPoisoned.Add("IPersistFile");
+            PersistLog("IPersistFile faulted (AccessViolation); " +
+                       "interface disabled for this control");
+            failures.Add("IPersistFile: AccessViolationException: " +
+                         ex.Message.Split('\n')[0]);
+            return null;
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -3697,6 +3803,11 @@ public class VbAxHost : AxHost, IVbControl
         TrySaveOcxPropertyBag()
     {
         var ocx = EnsureOcx();
+        if (_persistPoisoned.Contains("IPersistPropertyBag"))
+        {
+            PersistLog("IPersistPropertyBag skipped (faulted earlier)");
+            return null;
+        }
         if (ocx is not IPersistPropertyBag persist)
         {
             PersistLog("IPersistPropertyBag not implemented");
@@ -3707,6 +3818,15 @@ public class VbAxHost : AxHost, IVbControl
         Crumb("IPersistPropertyBag.Save(bag, clearDirty=false, " +
             "saveAllProperties=true)");
         try { hr = persist.Save(bag, false, true); }
+        catch (AccessViolationException ex)
+        {
+            _persistPoisoned.Add("IPersistPropertyBag");
+            PersistLog(
+                "IPersistPropertyBag.Save faulted " +
+                "(AccessViolation); interface disabled: " +
+                ex.Message.Split('\n')[0]);
+            return null;
+        }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
@@ -4165,7 +4285,7 @@ public class VbAxHost : AxHost, IVbControl
             byRefInner = IntPtr.Zero;
             var variant = FromObjectCore(value, vtHint & ~ByRefFlag);
             if (!byRef) return variant;
-            byRefInner = Marshal.AllocHGlobal(Marshal.SizeOf<Variant>());
+            byRefInner = ComBuffers.AllocZeroed(Marshal.SizeOf<Variant>());
             Marshal.StructureToPtr(variant, byRefInner, fDeleteOld: false);
             return new Variant
             {
