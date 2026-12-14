@@ -255,8 +255,8 @@ File.WriteAllText("a.txt", names(0))
 ./run-conformance.sh
 ```
 
-- 적합성 279/279 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
-  하이브리드 H1 15케이스 +
+- 적합성 281/281 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
+  하이브리드 H1 15케이스 + 콜론 문장 구분자 2케이스 +
   인터프리터 스펙 이식 1차 Phase3 58케이스(Operator 99행 +
   BuiltInFunctions 110행 묶음) + 2차 Phase4 88케이스(언어·.NET
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
