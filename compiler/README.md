@@ -330,7 +330,7 @@ File.WriteAllText("a.txt", names(0))
   162,304 bytes + `VB7.Designer.dll` 56,832 + `VB7.Designer.Core.dll`
   54,272. 폴더 전체는 약 11.4MB인데 대부분 Roslyn(9.7MB, 컴파일러
   코어 참조 때문)이다.
-- IdeCheck 103/103: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
+- IdeCheck 104/104: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
   보존, 새 프로젝트 템플릿 WinForms 컴파일, 폼/모듈/클래스 추가·
   삭제·이름 변경(파일+.vbp+Attribute 동시), 시작 폼/프로젝트 속성,
   Save All 후 재열기, 토크나이저(무손실, 겹따옴표 문자열, &H),
