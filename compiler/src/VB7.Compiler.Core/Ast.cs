@@ -11,9 +11,16 @@ public enum VbTypeKind
 {
     Variant, Boolean, Byte, Integer, Long, Single, Double,
     String, Date, Currency, Object, UserType, EnumType, Void,
+    // Hybrid H1 (VB7-HYBRID-DESIGN.md §3): LongLong = 64-bit (the
+    // existing Long keeps its VB6 32-bit meaning), Decimal = .NET
+    // name for the decimal type, DotNet = a resolved .NET type
+    // (Name is the full name after CodeGen normalization; TypeArgs
+    // holds generic arguments, each already type-unified).
+    LongLong, Decimal, DotNet,
 }
 
-public sealed record VbType(VbTypeKind Kind, string? Name = null, bool IsArray = false)
+public sealed record VbType(VbTypeKind Kind, string? Name = null, bool IsArray = false,
+    List<VbType>? TypeArgs = null)
 {
     public static readonly VbType Variant = new(VbTypeKind.Variant);
     public static readonly VbType Boolean = new(VbTypeKind.Boolean);
@@ -28,8 +35,8 @@ public sealed record VbType(VbTypeKind Kind, string? Name = null, bool IsArray =
     public static readonly VbType Object = new(VbTypeKind.Object);
 
     public bool IsNumeric => Kind is VbTypeKind.Byte or VbTypeKind.Integer
-        or VbTypeKind.Long or VbTypeKind.Single or VbTypeKind.Double
-        or VbTypeKind.Currency;
+        or VbTypeKind.Long or VbTypeKind.LongLong or VbTypeKind.Single
+        or VbTypeKind.Double or VbTypeKind.Currency or VbTypeKind.Decimal;
 }
 
 public enum ModuleKind { Standard, Class, Form }
@@ -51,13 +58,17 @@ public sealed record ModuleAst(
     // designer. Null for .bas/.cls and form code without a designer
     // section. Controls above is the flattened, de-duplicated view
     // (control arrays appear once) used for name resolution.
-    FrmDocument? Designer = null);
+    FrmDocument? Designer = null,
+    // Hybrid H1: file-level Imports namespaces (opt-in per file).
+    List<string>? Imports = null);
 
 public sealed record EventDecl(string Name, List<ParamDecl> Params);
 
 public sealed record FieldDecl(
     string Name, VbType Type, List<(Expr? Lower, Expr Upper)>? Bounds,
-    bool IsPublic, bool WithEvents = false, bool AsNew = false);
+    bool IsPublic, bool WithEvents = false, bool AsNew = false,
+    // Hybrid H1: Dim x As T = <expr> initializer (additive syntax).
+    Expr? Initializer = null);
 public sealed record ConstDecl(string Name, VbType? Type, Expr Value, bool IsPublic);
 public sealed record EnumDecl(string Name, List<(string Name, Expr? Value)> Members);
 public sealed record TypeDecl(string Name, List<(string Name, VbType Type, List<(Expr? Lower, Expr Upper)>? Bounds)> Fields);
@@ -86,6 +97,7 @@ public sealed record CaseValue(Expr Value) : CaseCond;
 public sealed record CaseRange(Expr From, Expr To) : CaseCond;
 public sealed record CaseIs(string Op, Expr Value) : CaseCond;
 public sealed record ForStmt(string Var, Expr From, Expr To, Expr? Step, List<Stmt> Body) : Stmt;
+public sealed record ForEachStmt(string Var, Expr Collection, List<Stmt> Body) : Stmt;
 public sealed record DoStmt(Expr? PreCond, bool PreUntil, Expr? PostCond, bool PostUntil, List<Stmt> Body) : Stmt;
 public sealed record WhileStmt(Expr Cond, List<Stmt> Body) : Stmt;
 public sealed record ExitStmt(string What) : Stmt; // For/Do/Sub/Function
@@ -120,7 +132,13 @@ public abstract record Expr;
 public sealed record LiteralExpr(object? Value, VbType Type, string Raw) : Expr;
 public sealed record NameExpr(string Name) : Expr;
 public sealed record MemberExpr(Expr? Target, string Name) : Expr; // null target = With-block .Name
-public sealed record NewExpr(string TypeName) : Expr;
+// Hybrid H1: New <type>(args) — Type carries the written type
+// (generic args included) when the grammar parsed a type; TypeName
+// is the plain/dotted name for legacy New expressions.
+public sealed record NewExpr(string TypeName, List<CallArg>? Args = null,
+    VbType? Type = null) : Expr;
+// Hybrid H1: a type used as an expression operand (TypeOf x Is T).
+public sealed record TypeExpr(VbType Type) : Expr;
 public sealed record CallExpr(Expr Target, List<CallArg> Args) : Expr;
 public sealed record CallArg(Expr? Value, bool ForceByVal);
 public sealed record BinaryExpr(string Op, Expr Left, Expr Right) : Expr;

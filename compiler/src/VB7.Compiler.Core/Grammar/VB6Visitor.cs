@@ -8,7 +8,7 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-// Generated from /home/hatch/workspace/vb7/fork/AvaloniaVisualBasic.Runtime/Interpreter/Grammar/VB6.g4 by ANTLR 4.13.1
+// Generated from VB6.g4 by ANTLR 4.13.1
 
 // Unreachable code detected
 #pragma warning disable 0162
@@ -97,6 +97,12 @@ public interface IVB6Visitor<Result> : IParseTreeVisitor<Result> {
 	/// <param name="context">The parse tree.</param>
 	/// <return>The visitor result.</return>
 	Result VisitModuleOptions([NotNull] VB6Parser.ModuleOptionsContext context);
+	/// <summary>
+	/// Visit a parse tree produced by <see cref="VB6Parser.importsStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitImportsStmt([NotNull] VB6Parser.ImportsStmtContext context);
 	/// <summary>
 	/// Visit a parse tree produced by the <c>optionBaseStmt</c>
 	/// labeled alternative in <see cref="VB6Parser.moduleOption"/>.
@@ -766,6 +772,13 @@ public interface IVB6Visitor<Result> : IParseTreeVisitor<Result> {
 	/// <return>The visitor result.</return>
 	Result VisitUnlockStmt([NotNull] VB6Parser.UnlockStmtContext context);
 	/// <summary>
+	/// Visit a parse tree produced by the <c>vsNewLegacy</c>
+	/// labeled alternative in <see cref="VB6Parser.valueStmt"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitVsNewLegacy([NotNull] VB6Parser.VsNewLegacyContext context);
+	/// <summary>
 	/// Visit a parse tree produced by the <c>vsStruct</c>
 	/// labeled alternative in <see cref="VB6Parser.valueStmt"/>.
 	/// </summary>
@@ -1228,6 +1241,12 @@ public interface IVB6Visitor<Result> : IParseTreeVisitor<Result> {
 	/// <param name="context">The parse tree.</param>
 	/// <return>The visitor result.</return>
 	Result VisitType([NotNull] VB6Parser.TypeContext context);
+	/// <summary>
+	/// Visit a parse tree produced by <see cref="VB6Parser.genericTypeArgs"/>.
+	/// </summary>
+	/// <param name="context">The parse tree.</param>
+	/// <return>The visitor result.</return>
+	Result VisitGenericTypeArgs([NotNull] VB6Parser.GenericTypeArgsContext context);
 	/// <summary>
 	/// Visit a parse tree produced by <see cref="VB6Parser.typeHint"/>.
 	/// </summary>

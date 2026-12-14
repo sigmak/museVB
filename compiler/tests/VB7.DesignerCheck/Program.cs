@@ -3212,6 +3212,86 @@ Check("context menu model per control kind", () =>
         "menu control menu shape");
 });
 
+Check("ocx internal edit mode state machine", () =>
+{
+    var session = DesignerSession.NewForm();
+    var button = session.AddControl(
+        ControlCatalog.FindPaletteItem("CommandButton")!,
+        left: 240, top: 240);
+    var machine = new OcxInternalEditMachine();
+    Assert(!machine.IsEditing, "starts in select mode");
+    Assert(!machine.TryEnter(button, hostedOcx: false),
+        "standard/placeholder never enters internal edit");
+    Assert(machine.TryEnter(button, hostedOcx: true),
+        "hosted OCX enters");
+    Assert(machine.IsEditingControl(button), "editing target");
+    Assert(!machine.TryEnter(button, hostedOcx: true),
+        "one at a time: re-enter rejected");
+    // While editing: over the OCX everything passes to it;
+    // button-down outside exits and is consumed.
+    foreach (var message in Enum.GetValues<DesignerMouseMessage>())
+        Assert(machine.DecideWhileEditing(message,
+                overEditControl: true) ==
+            DesignerMouseAction.PassThrough,
+            $"edit mode passes {message} to OCX");
+    Assert(machine.DecideWhileEditing(
+            DesignerMouseMessage.LeftDown, false) ==
+        DesignerMouseAction.Swallow, "exit click consumed");
+    Assert(machine.DecideWhileEditing(
+            DesignerMouseMessage.Move, false) ==
+        DesignerMouseAction.PassThrough, "outside move passes");
+    Assert(machine.Exit(OcxInternalEditExit.Escape) == button,
+        "Esc exit returns control for sync");
+    Assert(!machine.IsEditing &&
+           machine.Exit(OcxInternalEditExit.ClickOutside) is null,
+        "exit idempotent");
+    // Double-click meaning: OCX edit, others handler.
+    Assert(OcxInternalEditMachine.DoubleClickEntersInternalEdit(
+        DesignerControlKind.Ocx, hostedOcx: true),
+        "OCX double-click enters edit");
+    Assert(!OcxInternalEditMachine.DoubleClickEntersInternalEdit(
+        DesignerControlKind.Ocx, hostedOcx: false),
+        "placeholder double-click stays handler");
+    foreach (var kind in new[]
+    {
+        DesignerControlKind.Standard, DesignerControlKind.Custom,
+        DesignerControlKind.Form, DesignerControlKind.Menu,
+    })
+        Assert(!OcxInternalEditMachine
+                .DoubleClickEntersInternalEdit(kind, true),
+            $"{kind} double-click stays handler");
+    // Menu: internal edit + handler entries for single OCX.
+    var menu = DesignerContextMenu.Build(
+        DesignerMenuTargetKind.Ocx, 1, canPaste: false,
+        locked: false, hasPropertyPages: false,
+        canInternalEdit: true);
+    Assert(menu.Any(i => i.Command ==
+            DesignerMenuCommand.OcxInternalEdit &&
+            i.Text.Contains("내부 편집")),
+        "menu has 내부 편집");
+    Assert(menu.Any(i => i.Command ==
+            DesignerMenuCommand.DefaultEventHandler),
+        "menu has default handler entry");
+    var noHost = DesignerContextMenu.Build(
+        DesignerMenuTargetKind.Ocx, 1, canPaste: false,
+        locked: false, hasPropertyPages: false);
+    Assert(!noHost.Any(i => i.Command ==
+            DesignerMenuCommand.OcxInternalEdit),
+        "no internal edit without hosted OCX");
+    var ran = new List<string>();
+    DesignerMenuDispatch.Dispatch(
+        menu.First(i => i.Command ==
+            DesignerMenuCommand.OcxInternalEdit),
+        new DesignerMenuActions(
+            () => { }, () => { }, () => { }, () => { },
+            () => { }, () => { }, () => { }, () => { },
+            () => { }, _ => { },
+            OcxInternalEdit: () => ran.Add("edit"),
+            DefaultEventHandler: () => ran.Add("handler")));
+    Assert(ran.SequenceEqual(new[] { "edit" }),
+        "dispatch routes internal edit");
+});
+
 Check("OCX verb mapping: menu verbs kept, actions dropped", () =>
 {
     var raw = new[]

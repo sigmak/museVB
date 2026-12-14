@@ -444,6 +444,19 @@ public static class AxWrapperGenerator
         "[System.ComponentModel.EditorBrowsable(" +
         "System.ComponentModel.EditorBrowsableState.Never)]";
 
+    // Every generated facade property carries this: the facade is
+    // a Component (VbAxHost), so a public property without code-
+    // serialization configuration is WFO1000 — an error in the
+    // SDK deploy publish, while the normal Roslyn compile never
+    // runs the WinForms analyzer and stays silent (F1Book/TTF16,
+    // 2026-12-14). OCX state persists via .frm lines + the
+    // OleObjectBlob, never via designer code serialization, so
+    // Hidden is also the truthful setting.
+    private const string SerializationHidden =
+        "[System.ComponentModel.DesignerSerializationVisibility(" +
+        "System.ComponentModel.DesignerSerializationVisibility" +
+        ".Hidden)]";
+
     private static void GenHidden(StringBuilder sb, bool hidden,
         bool restricted)
     {
@@ -507,6 +520,7 @@ public static class AxWrapperGenerator
                         ParamName(p.Name)));
                 var callArgs = string.Join(", ",
                     property.Index.Select(p => ParamName(p.Name)));
+                sb.AppendLine("        " + SerializationHidden);
                 sb.AppendLine(
                     $"        public {type} this[{indexerParams}]");
                 sb.AppendLine("        {");
@@ -522,6 +536,7 @@ public static class AxWrapperGenerator
         }
 
         var needsNew = ctx.IsControl && NeedsNew(property.Name);
+        sb.AppendLine("        " + SerializationHidden);
         sb.AppendLine(
             $"        public {(needsNew ? "new " : "")}{type} {name}");
         sb.AppendLine("        {");

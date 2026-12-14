@@ -204,19 +204,62 @@ CommonDialog가 있어 트레이 컴포넌트로 놓을 수 있다.
   기본 프린터 변경은 하지 않는다.
 - 샘플: `samples/12-CommonDialog`.
 
+## 하이브리드 H1 — VB6 문법 + .NET 타입 (2026-12-14)
+
+설계는 `VB7-HYBRID-DESIGN.md`. 최상위 원칙: 기존 VB6 소스는
+수정 없이 같은 의미로 컴파일되고, .NET 문법은 파일/프로시저
+단위 opt-in이다. H1(타입·Imports) 구현 완료.
+
+```vb
+Imports System.Collections.Generic
+Imports System.IO
+
+Dim names As New List(Of String)
+names.Add "철수"
+Dim scores As New Dictionary(Of String, Long)
+scores("철수") = 90
+File.WriteAllText("a.txt", names(0))
+```
+
+- `Imports <네임스페이스>` 파일 단위 선언. 이름 풀이는 기존
+  심볼(지역/모듈/프로젝트 타입/내장)이 항상 .NET 타입보다
+  먼저다 (shadowing). 전체 이름(`System.Math.Max`)도 된다.
+- 제네릭 타입 `List(Of String)`, 중첩, 선언/파라미터/반환/
+  `New T(args)`/`As New T(args)`/`TypeOf v Is List(Of String)`.
+  타입 인자는 VB6 타입도 받는다: `List(Of Long)` = `List<int>`
+  (기존 이름의 VB6 의미 불변). `LongLong`(64비트)/`Decimal`
+  표기 추가.
+- 정적 멤버(`File.ReadAllText`, `Path.Combine`), 인덱서
+  (`list(0)`, `map("key")`), `For Each` .NET 컬렉션 순회,
+  `Dim x As T = <expr>` 초기화, 문장 호출 괄호 허용
+  (`File.WriteAllText("a", "b")`).
+- Variant에 .NET 객체를 담고 멤버 호출, `VarType` = vbObject(9).
+  Variant → .NET 타입 대입에서 Null은 오류 94, Empty는 기본값.
+- 새 키워드(`Imports`, `Of`)는 문맥 키워드라 기존 식별자로
+  계속 쓸 수 있다. 허용 목록은 기존과 같다 (`System.*` +
+  명시 참조 어셈블리). 없는 타입/제네릭은 명확한 컴파일 오류.
+- 문법 원본은 `src/VB7.Compiler.Core/Grammar/VB6.g4`로 이관,
+  생성 파서는 체크인 (Windows 빌드에 Java 불필요).
+- 샘플: `samples/13-Hybrid`.
+- 한계: `Try/Catch`·`Using`·문자열 보간은 H2, .NET 이벤트
+  `WithEvents`·람다는 H3, 제네릭 타입 선언/Async는 H4.
+  식 문맥의 ByRef/Out 인자(`Debug.Print map.TryGetValue(k, v)`)는
+  쓰기 되돌림이 없고, 대입/문장 문맥에서만 되돌린다.
+
 ## 합격 검사
 
 ```bash
 ./run-conformance.sh
 ```
 
-- 적합성 264/264 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
+- 적합성 279/279 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
+  하이브리드 H1 15케이스 +
   인터프리터 스펙 이식 1차 Phase3 58케이스(Operator 99행 +
   BuiltInFunctions 110행 묶음) + 2차 Phase4 88케이스(언어·.NET
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
   `CONFORMANCE-COVERAGE.md` 참조.
 - 샘플 10/10 헤드리스 동작 (폼 코드는 `VBControl` 스텁 위에서 실행).
-- WinFormsCheck 42/42: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
+- WinFormsCheck 43/43: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
   왕복 (디자이너 구간 바이트 수준 일치), 샘플 10/10 WinForms 컴파일,
   전 컨트롤 합성 폼 컴파일, apphost 패치 검증,
   실제 ActiveX 호스팅(픽스처 타입 라이브러리 모델 → 생성 래퍼가
@@ -227,7 +270,7 @@ CommonDialog가 있어 트레이 컴포넌트로 놓을 수 있다.
   DataGrid/DataGridView DataSource 연결, ADO 이벤트, 잘못된
   참조 컴파일 오류), CommonDialog shim(MSComDlg.CommonDialog →
   내장 VbCommonDialog, cdl* 상수, win-x64 유지).
-- DesignerCheck 76/76: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
+- DesignerCheck 77/77: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
   파일 바이트 단위 동일, 팔레트 추가(유일 이름)/이동·크기(그리드 스냅)/
   다중 선택·정렬/z-order/복제·삭제/실행 취소/이름 변경(코드 참조·핸들러
   동시 변경)/타입 있는 속성 편집, 편집한 샘플의 WinForms 재컴파일,
@@ -670,11 +713,14 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   커서로 되돌리거나, HWND 부모 관계만으로 소유자를 찾아
   사이트에 붙은 OCX 창을 놓치면 십자 커서도 드래그도
   OCX마다 달랐다. 이제 기하학적 히트 테스트로 컨트롤 영역
-  전체를 디자이너가 소유한다). 더블클릭은 기본 이벤트
-  핸들러, 우클릭은 디자이너 메뉴이며 OCX 내부 디자이너에는
-  그 메뉴의 동사/속성 페이지로만 들어간다. 셀 선택·편집·
-  스크롤 같은 OCX 내부 조작은 디자인 타임에 일어나지 않고,
-  **런타임(F5/만든 exe)에서는 제한 없이 전부 동작한다**.
+  전체를 디자이너가 소유한다). 표준/.NET 컨트롤 더블클릭은
+  기본 이벤트 핸들러, 우클릭은 디자이너 메뉴다. 호스팅된
+  OCX는 더블클릭 또는 우클릭 "내부 편집"으로 디자인 타임
+  내부 편집 모드(VB6식)에 들어가 셀 선택·편집을 할 수 있고
+  (주황 테두리+힌트 표시, OCX 기본 핸들러는 메뉴/인스펙터
+  Events로), Esc 또는 바깥 클릭으로 나가면 스냅샷 diff
+  동기화(undo 1단계)로 저장된다. **런타임(F5/만든 exe)에서는
+  제한 없이 전부 동작한다**.
 - **비트수 결정 (명시적)**: 대부분의 레거시 OCX는 32비트이고
   64비트 프로세스는 32비트 OCX를 인프로세스로 호스팅할 수 없다.
   32비트 OCX를 쓰는 프로젝트의 만든 exe는 **win-x86**을
@@ -763,8 +809,8 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   둘 다 거부하면(vaSpread 0x80004005) 그 속성을 디자이너
   내부에서 바꾼 값은 저장되지 않는다 — 코드에서 설정하는
   것은 런타임에 정상 동작한다. 디자인 타임 내부 작업은
-  우클릭 동사(-7 자체 디자이너)/속성 페이지로 들어가고,
-  셀 선택 등 내부 조작은 F5/만든 exe에서 한다.
+  우클릭 동사(-7 자체 디자이너)/속성 페이지 또는 내부 편집
+  모드(더블클릭)로 하고, 종료 시 동기화된다.
   .NET 커스텀 컨트롤은 상속 포함 전체 표면(속성/이벤트 전체
   시그니처/메서드/필드, 실제 열거형 값, Browsable/Category/
   DefaultValue/TypeConverter/UITypeEditor 메타데이터)이

@@ -1854,6 +1854,112 @@ Check("interop: project compile emits interop in generated C#", () =>
             $"generated C# should contain: {text}");
 });
 
+// F1Book/TTF16 (2026-12-14): plain Make succeeded but every
+// non-default deployment failed publish with error WFO1000 on
+// generated OCX wrapper properties — the normal compile is a
+// direct Roslyn emit (no WinForms analyzer), the deploy path
+// recompiles through the SDK where WFO1000 is an error. The
+// generated properties must carry DesignerSerializationVisibility
+// .Hidden, and the deploy temp project must keep severity parity.
+Check("deploy: OCX wrapper builds under SDK with WFO1000 as error", () =>
+{
+    var frm = FlexGridFrm + """
+
+        Public Property Get Title() As String
+            Title = "grid"
+        End Property
+        """;
+    var result = VbCompiler.CompileProject(
+        new[] { new ModuleInput(frm, "Form1", ModuleKind.Form) },
+        "DeployApp",
+        new CompileOptions(WinForms: true, StartupForm: "Form1",
+            ActiveXTypeLibraries: new[]
+            {
+                FlexGridLibrary(AxBitness.X86),
+            }));
+    var cs = result.GeneratedCSharp;
+    const string hidden =
+        "[System.ComponentModel.DesignerSerializationVisibility(" +
+        "System.ComponentModel.DesignerSerializationVisibility" +
+        ".Hidden)]";
+    foreach (var text in new[]
+    {
+        hidden + "\n        public int Rows",
+        hidden + "\n        public new string Text",
+        hidden + "\n    public string Title",
+    })
+        Assert(cs.Contains(text),
+            $"generated property carries Hidden: {text}");
+
+    var xml = DeploymentPublish.ProjectXml("DeployApp",
+        "r.dll", "w.dll", null, "win-x86");
+    Assert(xml.Contains("<NoWarn>$(NoWarn);WFO1000</NoWarn>") &&
+           xml.Contains(
+               "<TreatWarningsAsErrors>false</TreatWarningsAsErrors>"),
+        "deploy temp project keeps warning-severity parity");
+
+    // Real SDK build of the deploy temp project with the NoWarn
+    // guard stripped and warnings as errors: passes only if the
+    // generated surface itself is WFO1000-clean.
+    var dir = Path.Combine(Path.GetTempPath(),
+        "vb7-wfo1000-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var projectXml = DeploymentPublish.ProjectXml("DeployApp",
+                Path.Combine(baseDir, "VB7.Runtime.dll"),
+                Path.Combine(baseDir, "VB7.WinForms.dll"))
+            .Replace("<NoWarn>$(NoWarn);WFO1000</NoWarn>", "");
+        var projectPath = Path.Combine(dir, "DeployApp.csproj");
+        File.WriteAllText(projectPath, projectXml);
+        File.WriteAllText(Path.Combine(dir, "DeployApp.cs"), cs);
+        var dotnet = Environment.ProcessPath is { Length: > 0 } host &&
+                     Path.GetFileNameWithoutExtension(host)
+                         .StartsWith("dotnet",
+                             StringComparison.OrdinalIgnoreCase)
+            ? host : "dotnet";
+        var start = new System.Diagnostics.ProcessStartInfo(dotnet)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = dir,
+        };
+        foreach (var arg in new[]
+                 {
+                     "build", projectPath, "-c", "Release",
+                     "--nologo", "-v", "q",
+                     "-p:TreatWarningsAsErrors=true",
+                     "-warnaserror:WFO1000",
+                     "-p:RestoreIgnoreFailedSources=true",
+                 })
+            start.ArgumentList.Add(arg);
+        start.Environment["DOTNET_SYSTEM_NET_DISABLEIPV6"] = "true";
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        using var process =
+            System.Diagnostics.Process.Start(start)!;
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(240_000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new InvalidOperationException(
+                "SDK build of deploy project timed out");
+        }
+        var output = outputTask.Result + errorTask.Result;
+        Assert(!output.Contains("WFO1000"),
+            "no WFO1000 in SDK build: " +
+            string.Join(" / ", output.Split('\n')
+                .Where(l => l.Contains("WFO1000")).Take(3)));
+        Assert(process.ExitCode == 0,
+            "SDK build with warnings as errors succeeds: " +
+            string.Join(" / ", output.Split('\n').TakeLast(5)));
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 Console.WriteLine(failures == 0
     ? $"WinFormsCheck: {checks}/{checks} passed"
     : $"WinFormsCheck: {checks - failures}/{checks} passed, {failures} failed");

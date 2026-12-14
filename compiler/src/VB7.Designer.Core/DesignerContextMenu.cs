@@ -27,6 +27,8 @@ public enum DesignerMenuCommand
     Properties,
     OcxPropertyPages,
     OcxVerb,
+    OcxInternalEdit,
+    DefaultEventHandler,
     Separator,
 }
 
@@ -59,7 +61,8 @@ public static class DesignerContextMenu
     public static IReadOnlyList<DesignerMenuItem> Build(
         DesignerMenuTargetKind kind, int selectionCount,
         bool canPaste, bool locked, bool hasPropertyPages,
-        IReadOnlyList<OcxVerbInfo>? verbs = null)
+        IReadOnlyList<OcxVerbInfo>? verbs = null,
+        bool canInternalEdit = false)
     {
         var items = new List<DesignerMenuItem>();
         if (kind == DesignerMenuTargetKind.Form)
@@ -112,6 +115,16 @@ public static class DesignerContextMenu
                     ocxItems.Add(new(DesignerMenuCommand.OcxVerb,
                         verb.Name, Enabled: verb.Enabled,
                         Checked: verb.Checked, VerbId: verb.VerbId));
+            // Internal edit (VB6-like design-time sheet access)
+            // + default handler: OCX double-click enters internal
+            // edit, so the handler needs its own menu entry.
+            if (canInternalEdit)
+                ocxItems.Add(new(
+                    DesignerMenuCommand.OcxInternalEdit,
+                    "내부 편집(&E)"));
+            ocxItems.Add(new(
+                DesignerMenuCommand.DefaultEventHandler,
+                "기본 이벤트 핸들러(&H)"));
             if (ocxItems.Count > 0)
             {
                 items.AddRange(ocxItems);
@@ -187,7 +200,9 @@ public sealed record DesignerMenuActions(
     Action Cut, Action Copy, Action Paste, Action Delete,
     Action BringToFront, Action SendToBack, Action Lock,
     Action Properties, Action OcxPropertyPages,
-    Action<int> OcxVerb);
+    Action<int> OcxVerb,
+    Action? OcxInternalEdit = null,
+    Action? DefaultEventHandler = null);
 
 public static class DesignerMenuDispatch
 {
@@ -213,6 +228,10 @@ public static class DesignerMenuDispatch
                 actions.OcxPropertyPages(); break;
             case DesignerMenuCommand.OcxVerb:
                 actions.OcxVerb(item.VerbId); break;
+            case DesignerMenuCommand.OcxInternalEdit:
+                actions.OcxInternalEdit?.Invoke(); break;
+            case DesignerMenuCommand.DefaultEventHandler:
+                actions.DefaultEventHandler?.Invoke(); break;
             case DesignerMenuCommand.Separator: break;
         }
     }

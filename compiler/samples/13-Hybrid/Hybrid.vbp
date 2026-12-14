@@ -1,0 +1,4 @@
+Name=Hybrid
+Type=EXE
+Form=Form1.frm
+Startup=Form1
