@@ -27,23 +27,34 @@ internal static class Program
             UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
         {
-            var form = Application.OpenForms.OfType<MainForm>()
-                .FirstOrDefault();
-            if (form is not null)
-                form.ReportUnhandledException(e.Exception);
-            else
-                MessageBox.Show(
-                    $"{e.Exception.GetType().Name}: {e.Exception.Message}",
-                    "VB7 IDE", MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+            // The guard itself must never throw: a handler
+            // failure would terminate the process it protects.
+            try
+            {
+                var form = Application.OpenForms
+                    .OfType<MainForm>().FirstOrDefault();
+                if (form is not null)
+                    form.ReportUnhandledException(e.Exception);
+                else
+                    MessageBox.Show(
+                        $"{e.Exception.GetType().Name}: " +
+                        e.Exception.Message,
+                        "VB7 IDE", MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+            }
+            catch (Exception) { /* last-resort guard */ }
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            if (e.ExceptionObject is Exception ex)
-                MessageBox.Show(
-                    $"{ex.GetType().Name}: {ex.Message}",
-                    "VB7 IDE", MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+            try
+            {
+                if (e.ExceptionObject is Exception ex)
+                    MessageBox.Show(
+                        $"{ex.GetType().Name}: {ex.Message}",
+                        "VB7 IDE", MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+            }
+            catch (Exception) { /* last-resort guard */ }
         };
 
         ProjectSession? session = null;

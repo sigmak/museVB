@@ -337,6 +337,24 @@ public sealed partial class CodeGen
                 if (CodeReferencesCoClass(library, coclass))
                     used[library.Name + "." + coclass.Name] =
                         (library, coclass);
+        // Helper coclasses a used facade merely names in its
+        // member/event signatures get wrappers too (fpSpread 8:
+        // OLEDragDrop's fpDataObject, CT* events' CTAppearance —
+        // nobody places or Dims them, so without this closure the
+        // generated C# referenced VB7.ActiveX.Generated types that
+        // were never emitted, CS0234). Same for helpers named by
+        // the always-emitted record/constant types.
+        foreach (var library in _activeXLibraries)
+            foreach (var coclass in
+                     AxWrapperGenerator.ReferencedByTypes(library))
+                used[library.Name + "." + coclass.Name] =
+                    (library, coclass);
+        foreach (var (library, coclass) in used.Values.ToList())
+            foreach (var referenced in
+                     AxWrapperGenerator.ReferencedCoClasses(
+                         library, coclass))
+                used[library.Name + "." + referenced.Name] =
+                    (library, referenced);
         // Enum/constant/record types once per supplied library:
         // code may use constants even with no control on a form.
         foreach (var library in _activeXLibraries)
@@ -344,10 +362,19 @@ public sealed partial class CodeGen
             sb.AppendLine();
             sb.Append(AxWrapperGenerator.GenerateTypes(library));
         }
+        var emitted = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
         foreach (var (library, coclass) in used.Values
                      .OrderBy(m => m.Library.Name)
                      .ThenBy(m => m.CoClass.Name))
         {
+            // Wrapper names live in one flat Generated namespace:
+            // two libraries exporting the same coclass name would
+            // emit duplicate types (CS0101). First wins; the
+            // reference still resolves and compiles.
+            if (!emitted.Add(
+                    AxWrapperGenerator.FullTypeNameFor(coclass)))
+                continue;
             sb.AppendLine();
             sb.Append(AxWrapperGenerator.Generate(library, coclass));
         }

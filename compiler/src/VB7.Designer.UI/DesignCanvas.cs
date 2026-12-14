@@ -367,22 +367,46 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (host is null || _gesture.IsActive) return false;
         if (!_internalEdit.TryEnter(control, hostedOcx: true))
             return false;
-        if (!_session.IsSelected(control) ||
-            _session.Selection.Count != 1)
-            _session.Select(control);
-        DrawAdornments();
-        // Full OLE UI activation + focus on the OCX window:
-        // mouse pass-through alone leaves sheet cells dead
-        // (F1Book 2026-12-14, scrollbar only).
-        host.SetOcxInternalEditActive(true);
-        // Snapshot AFTER activation, under the same conditions
-        // the exit capture runs in: a sheet OCX may refuse
-        // IPersistStream.Save while not UI-activated, and a
-        // failed/empty entry blob must not mask the exit diff.
-        _internalEditSnapshot = CaptureOcxSnapshot(control, host);
-        LogOcx($"ActiveX: {control.Name} internal edit mode " +
-            "(Esc or click outside to exit and sync)");
-        return true;
+        try
+        {
+            if (!_session.IsSelected(control) ||
+                _session.Selection.Count != 1)
+                _session.Select(control);
+            DrawAdornments();
+            // Full OLE UI activation + focus on the OCX window:
+            // mouse pass-through alone leaves sheet cells dead
+            // (F1Book 2026-12-14, scrollbar only).
+            host.SetOcxInternalEditActive(true);
+            // Snapshot AFTER activation, under the same
+            // conditions the exit capture runs in: a sheet OCX
+            // may refuse IPersistStream.Save while not
+            // UI-activated, and a failed/empty entry blob must
+            // not mask the exit diff.
+            _internalEditSnapshot =
+                CaptureOcxSnapshot(control, host);
+            LogOcx($"ActiveX: {control.Name} internal edit " +
+                "mode (Esc or click outside to exit and sync)");
+            return true;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            // Entry must never take the IDE down (2026-12-14:
+            // clicking internal edit terminated the program).
+            // Roll the mode back, best-effort deactivate, log.
+            _internalEdit.Exit(OcxInternalEditExit.Disposed);
+            _internalEditSnapshot = null;
+            try { host.SetOcxInternalEditActive(false); }
+            catch (Exception) { /* best-effort rollback */ }
+            LogOcx(
+                $"ActiveX: {control.Name} internal edit entry " +
+                $"failed: {ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0] +
+                " (designer continues)");
+            try { DrawAdornments(); }
+            catch (Exception) { /* best-effort rollback */ }
+            return false;
+        }
     }
 
     /// <summary>Exit internal edit: sync live state back like
@@ -396,36 +420,85 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         _internalEditSnapshot = null;
         var deferred = _rebuildDeferredWhileEditing;
         _rebuildDeferredWhileEditing = false;
-        if (deferred)
-            LogOcx($"ActiveX: {control.Name} internal edit " +
-                "exited; deferred designer changes applied");
-        if (_visuals.TryGetValue(control, out var visual) &&
-            visual is VbAxHost host)
+        try
         {
-            // Sync BEFORE UIDeactivate, while the control is
-            // still UI-activated exactly as during editing:
-            // deactivating first can make IPersistStream.Save
-            // refuse (or commit/reset the in-progress cell
-            // edit), and the rebuild below then recreates the
-            // control from the old .frx blob — the typed input
-            // vanished (F1Book 2026-12-14). Sync raises Changed
-            // and rebuilds, replacing this host; only
-            // deactivate if it is still the live visual.
-            using (host.FreezeOcxEventScope())
-                SyncOcxFromLive(control, host, snapshot);
-            if (_visuals.TryGetValue(control, out var current) &&
-                ReferenceEquals(current, host) &&
-                !host.IsDisposed)
-                host.SetOcxInternalEditActive(false);
+            if (deferred)
+                LogOcx($"ActiveX: {control.Name} internal " +
+                    "edit exited; deferred designer changes " +
+                    "applied");
+            if (_visuals.TryGetValue(control, out var visual) &&
+                visual is VbAxHost host)
+            {
+                // Sync BEFORE UIDeactivate, while the control
+                // is still UI-activated exactly as during
+                // editing: deactivating first can make
+                // IPersistStream.Save refuse (or commit/reset
+                // the in-progress cell edit), and the rebuild
+                // below then recreates the control from the
+                // old .frx blob — the typed input vanished
+                // (F1Book 2026-12-14). Sync raises Changed and
+                // rebuilds, replacing this host; only
+                // deactivate if it is still the live visual.
+                // Each step isolated: a sync/deactivate failure
+                // logs and the exit still completes.
+                try
+                {
+                    using (host.FreezeOcxEventScope())
+                        SyncOcxFromLive(control, host, snapshot);
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    LogOcx(
+                        $"ActiveX: {control.Name} internal " +
+                        $"edit exit sync failed: " +
+                        ex.Message.Split('\n')[0]);
+                }
+                try
+                {
+                    if (_visuals.TryGetValue(control,
+                            out var current) &&
+                        ReferenceEquals(current, host) &&
+                        !host.IsDisposed)
+                        host.SetOcxInternalEditActive(false);
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    LogOcx(
+                        $"ActiveX: {control.Name} internal " +
+                        $"edit deactivate failed: " +
+                        ex.Message.Split('\n')[0]);
+                }
+            }
+            if (_pendingOcxNotify.Count > 0 &&
+                IsHandleCreated && !_ocxNotifyScheduled)
+            {
+                _ocxNotifyScheduled = true;
+                BeginInvoke(ProcessOcxNotify);
+            }
         }
-        if (_pendingOcxNotify.Count > 0 && IsHandleCreated &&
-            !_ocxNotifyScheduled)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            _ocxNotifyScheduled = true;
-            BeginInvoke(ProcessOcxNotify);
+            LogOcx(
+                $"ActiveX: {control.Name} internal edit exit " +
+                $"failed: {ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0] +
+                " (designer continues)");
         }
-        Focus();
-        Rebuild();
+        try { Focus(); }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException) { }
+        try { Rebuild(); }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            LogOcx(
+                $"ActiveX: {control.Name} rebuild after " +
+                $"internal edit failed: " +
+                ex.Message.Split('\n')[0]);
+        }
     }
 
     private bool IsOverInternalEditControl(Point screenPoint)
@@ -1013,7 +1086,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         // Single routing table (Designer.Core, headless-tested):
         // every enabled item executes exactly its own action;
-        // OCX verbs carry their verb id to DoVerb.
+        // OCX verbs carry their verb id to DoVerb. Isolated: a
+        // menu action failure logs, never terminates the IDE.
+        try
+        {
         DesignerMenuDispatch.Dispatch(entry,
             new DesignerMenuActions(
                 Cut: () =>
@@ -1067,6 +1143,17 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     EnterOcxInternalEdit(control, host),
                 DefaultEventHandler: () =>
                     RequestDefaultHandler(control)));
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            LogOcx(
+                $"Designer menu {entry.Command} on " +
+                $"{control.Name} failed: " +
+                $"{ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0] +
+                " (designer continues)");
+        }
     }
 
     /// <summary>Run an OCX property-pages/verb dialog with the
