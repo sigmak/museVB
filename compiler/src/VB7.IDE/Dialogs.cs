@@ -134,76 +134,208 @@ internal static class RemoveItemDialog
 }
 
 /// <summary>
-/// New Project: template list (Standard EXE for now), project name,
-/// location. The project is created in Location\ProjectName (the
-/// core's CreateNew takes the project folder itself), shown as a
-/// live preview so there is no surprise about where files land.
-/// "Open Existing…" picks a .vbp instead; Cancel leaves Choice as
-/// StartEmpty (the IDE opens empty, it does not exit). Creating
-/// over an existing project of the same name asks first and only
-/// then sets Overwrite — never a silent clobber.
+/// Startup / New Project dialog: recent projects on the left
+/// (click or double-click opens, VB6's Recent tab + the modern
+/// start-screen shape), create-new on the right (template list,
+/// project name, location). The project is created in
+/// Location\ProjectName (the core's CreateNew takes the project
+/// folder itself), shown as a live preview so there is no
+/// surprise about where files land. "Open Existing…" picks a
+/// .vbp instead; Cancel leaves Choice as StartEmpty (the IDE
+/// opens empty, it does not exit). Creating over an existing
+/// project of the same name asks first and only then sets
+/// Overwrite — never a silent clobber. Recent entries whose
+/// file is gone are pruned before the list shows (and again if
+/// one vanishes while the dialog is open).
 /// </summary>
 internal sealed class NewProjectDialog : Form
 {
+    private readonly RecentProjects _recent;
+    private readonly ListView _recentList = new();
+    private readonly Label _recentEmpty = new();
     private readonly ListBox _templates = new();
     private readonly TextBox _name = new();
     private readonly TextBox _location = new();
     private readonly Label _preview = new();
     private readonly Label _error = new();
 
-    public NewProjectDialog()
+    public NewProjectDialog(RecentProjects? recent = null)
     {
+        _recent = recent ??
+            new RecentProjects(RecentProjects.DefaultPath());
         Text = "New Project — VB7";
         Font = Theme.Ui;
         BackColor = Theme.Surface;
-        Size = new Size(560, 420);
-        MinimumSize = new Size(560, 420);
+        Size = new Size(800, 520);
+        MinimumSize = new Size(680, 500);
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = false;
+        MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var title = new Label
         {
-            Text = "Create a new project",
-            Font = new Font("Segoe UI", 14f, FontStyle.Bold),
+            Text = "VB7",
+            Font = new Font("Segoe UI", 16f, FontStyle.Bold),
             ForeColor = Theme.Text,
-            Location = new Point(20, 16),
+            Dock = DockStyle.Top,
+            Height = 40,
+            Padding = new Padding(20, 10, 0, 0),
+        };
+
+        // Left: recent projects. One click opens (start-screen
+        // behavior); double-click and Enter do the same.
+        var recentPanel = new Panel
+        {
+            Dock = DockStyle.Left,
+            Width = 330,
+            BackColor = Theme.Background,
+            Padding = new Padding(20, 8, 12, 12),
+        };
+        var recentTitle = new Label
+        {
+            Text = "최근 프로젝트",
+            Font = Theme.UiBold,
+            ForeColor = Theme.Text,
+            Dock = DockStyle.Top,
+            Height = 26,
+        };
+        var recentHint = new Label
+        {
+            Text = "클릭하면 바로 열립니다.",
+            Font = Theme.UiSmall,
+            ForeColor = Theme.Muted,
+            Dock = DockStyle.Top,
+            Height = 20,
+        };
+        _recentList.Dock = DockStyle.Fill;
+        _recentList.View = View.Details;
+        _recentList.FullRowSelect = true;
+        _recentList.MultiSelect = false;
+        _recentList.HideSelection = false;
+        _recentList.ShowItemToolTips = true;
+        _recentList.Font = Theme.Ui;
+        _recentList.BorderStyle = BorderStyle.FixedSingle;
+        _recentList.Columns.Add("프로젝트", 120);
+        _recentList.Columns.Add("위치", 240);
+        _recentList.Resize += (_, _) =>
+        {
+            // Location column takes the remaining width; the
+            // full path is always in the row tooltip.
+            if (_recentList.Columns.Count > 1)
+                _recentList.Columns[1].Width = Math.Max(80,
+                    _recentList.ClientSize.Width -
+                    _recentList.Columns[0].Width - 4);
+        };
+        _recentList.MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            // Row click opens; a header/empty-area click must
+            // not open whatever happens to be selected.
+            if (_recentList.GetItemAt(e.X, e.Y) is { } row)
+            {
+                row.Selected = true;
+                OpenSelectedRecent();
+            }
+        };
+        _recentList.DoubleClick += (_, _) =>
+        {
+            var point = _recentList.PointToClient(MousePosition);
+            if (_recentList.GetItemAt(point.X, point.Y) is { } row)
+            {
+                row.Selected = true;
+                OpenSelectedRecent();
+            }
+        };
+        _recentList.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                OpenSelectedRecent();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Delete)
+            {
+                RemoveSelectedRecent();
+                e.Handled = true;
+            }
+        };
+        _recentEmpty.Text =
+            "최근 프로젝트가 없습니다.\n" +
+            "오른쪽에서 새로 만들거나\n" +
+            "\"Open Existing…\"으로 여세요.";
+        _recentEmpty.Font = Theme.UiSmall;
+        _recentEmpty.ForeColor = Theme.Muted;
+        _recentEmpty.Dock = DockStyle.Bottom;
+        _recentEmpty.Height = 52;
+        recentPanel.Controls.Add(_recentList);
+        recentPanel.Controls.Add(_recentEmpty);
+        recentPanel.Controls.Add(recentHint);
+        recentPanel.Controls.Add(recentTitle);
+
+        // Right: create a new project.
+        var createPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Surface,
+            Padding = new Padding(20, 8, 20, 12),
+        };
+        var createTitle = new Label
+        {
+            Text = "새 프로젝트 만들기",
+            Font = Theme.UiBold,
+            ForeColor = Theme.Text,
+            Location = new Point(20, 8),
             AutoSize = true,
         };
         var templateLabel = DialogHelpers.MakeLabel("Template");
-        templateLabel.Location = new Point(20, 56);
-        _templates.Location = new Point(20, 80);
-        _templates.Size = new Size(240, 120);
+        templateLabel.Location = new Point(20, 40);
+        _templates.Location = new Point(20, 64);
+        _templates.Size = new Size(220, 96);
+        _templates.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                            AnchorStyles.Right;
         _templates.Font = Theme.Ui;
         _templates.BorderStyle = BorderStyle.FixedSingle;
         _templates.Items.Add("Standard EXE");
         _templates.SelectedIndex = 0;
         var templateHint = new Label
         {
-            Text = "A Windows Forms application:\none form (Form1) with a label\nand a button, ready to run (F5).",
+            Text = "A Windows Forms application: one form " +
+                   "(Form1) with a label and a button, " +
+                   "ready to run (F5).",
             Font = Theme.UiSmall,
             ForeColor = Theme.Muted,
-            Location = new Point(280, 84),
-            AutoSize = true,
+            Location = new Point(20, 168),
+            Size = new Size(380, 32),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                     AnchorStyles.Right,
         };
 
         var nameLabel = DialogHelpers.MakeLabel("Project name");
-        nameLabel.Location = new Point(20, 216);
+        nameLabel.Location = new Point(20, 208);
         _name.Text = "Project1";
         _name.Font = Theme.Ui;
-        _name.Location = new Point(20, 240);
-        _name.Width = 240;
+        _name.Location = new Point(20, 232);
+        _name.Width = 380;
+        _name.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                       AnchorStyles.Right;
         _name.TextChanged += (_, _) => UpdatePreview();
 
         var locationLabel = DialogHelpers.MakeLabel("Location");
-        locationLabel.Location = new Point(280, 216);
+        locationLabel.Location = new Point(20, 268);
         _location.Text = DefaultLocation();
         _location.Font = Theme.Ui;
-        _location.Location = new Point(280, 240);
-        _location.Width = 180;
+        _location.Location = new Point(20, 292);
+        _location.Width = 296;
+        _location.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                           AnchorStyles.Right;
         _location.TextChanged += (_, _) => UpdatePreview();
         var browse = DialogHelpers.MakeButton("Browse…");
-        browse.Width = 72;
-        browse.Location = new Point(468, 238);
+        browse.Width = 76;
+        browse.Location = new Point(324, 290);
+        browse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         browse.Click += (_, _) =>
         {
             using var picker = new FolderBrowserDialog
@@ -218,12 +350,22 @@ internal sealed class NewProjectDialog : Form
 
         _preview.Font = Theme.UiSmall;
         _preview.ForeColor = Theme.Muted;
-        _preview.Location = new Point(20, 276);
-        _preview.AutoSize = true;
+        _preview.Location = new Point(20, 328);
+        _preview.Size = new Size(380, 36);
+        _preview.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                          AnchorStyles.Right;
         _error.Font = Theme.UiSmall;
         _error.ForeColor = Color.FromArgb(0xB9, 0x1C, 0x1C);
-        _error.Location = new Point(20, 318);
-        _error.AutoSize = true;
+        _error.Location = new Point(20, 368);
+        _error.Size = new Size(380, 32);
+        _error.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                        AnchorStyles.Right;
+        createPanel.Controls.AddRange(new Control[]
+        {
+            createTitle, templateLabel, _templates, templateHint,
+            nameLabel, _name, locationLabel, _location, browse,
+            _preview, _error,
+        });
 
         var create = DialogHelpers.MakeButton("Create", primary: true);
         create.Click += (_, _) =>
@@ -263,7 +405,7 @@ internal sealed class NewProjectDialog : Form
                 Title = "Open project",
                 InitialDirectory =
                     StartupFlow.OpenProjectInitialDirectory(
-                        null, null,
+                        null, _recent.Items,
                         Environment.GetFolderPath(
                             Environment.SpecialFolder.MyDocuments))
                     ?? "",
@@ -277,30 +419,122 @@ internal sealed class NewProjectDialog : Form
         var cancel = DialogHelpers.MakeButton("Cancel");
         cancel.DialogResult = DialogResult.Cancel;
 
+        Controls.Add(createPanel);
+        Controls.Add(recentPanel);
+        Controls.Add(title);
         Controls.Add(DialogHelpers.ButtonBar(
             create, openExisting, cancel));
-        Controls.AddRange(new Control[]
-        {
-            title, templateLabel, _templates, templateHint,
-            nameLabel, _name, locationLabel, _location, browse,
-            _preview, _error,
-        });
         AcceptButton = create;
         CancelButton = cancel;
+        RefreshRecentList();
         UpdatePreview();
         Shown += (_, _) =>
         {
-            _name.Focus();
-            _name.SelectAll();
+            // A recent project to reopen is the common case:
+            // focus the list so Enter opens the most recent.
+            if (_recentList.Items.Count > 0)
+            {
+                _recentList.Focus();
+                _recentList.Items[0].Selected = true;
+                _recentList.Items[0].Focused = true;
+            }
+            else
+            {
+                _name.Focus();
+                _name.SelectAll();
+            }
         };
+    }
+
+    /// <summary>Enter in the recent list opens the selected
+    /// project — it must not fall through to the Create accept
+    /// button. Delete removes the entry from the list.</summary>
+    protected override bool ProcessCmdKey(ref Message msg,
+        Keys keyData)
+    {
+        if (_recentList.ContainsFocus)
+        {
+            if (keyData == Keys.Enter)
+            {
+                OpenSelectedRecent();
+                return true;
+            }
+            if (keyData == Keys.Delete)
+            {
+                RemoveSelectedRecent();
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    /// <summary>Rebuild the recent list, pruning entries whose
+    /// file is gone first so a dead path never sits there.</summary>
+    private void RefreshRecentList()
+    {
+        _recent.PruneMissing();
+        _recentList.BeginUpdate();
+        try
+        {
+            _recentList.Items.Clear();
+            foreach (var path in _recent.Items)
+            {
+                var (name, directory) =
+                    RecentProjects.Describe(path);
+                var row = new ListViewItem(name)
+                {
+                    Tag = path,
+                    ToolTipText = path,
+                };
+                row.SubItems.Add(directory);
+                _recentList.Items.Add(row);
+            }
+        }
+        finally
+        {
+            _recentList.EndUpdate();
+        }
+        _recentEmpty.Visible = _recentList.Items.Count == 0;
+    }
+
+    private string? SelectedRecentPath =>
+        _recentList.SelectedItems.Count > 0
+            ? _recentList.SelectedItems[0].Tag as string
+            : null;
+
+    private void OpenSelectedRecent()
+    {
+        if (SelectedRecentPath is not { } path) return;
+        if (!File.Exists(path))
+        {
+            // Vanished while the dialog was open: drop it and
+            // stay, instead of erroring out of the dialog.
+            _recent.Remove(path);
+            RefreshRecentList();
+            _error.Text =
+                "프로젝트 파일이 없어 최근 목록에서 제거했습니다: " +
+                path;
+            return;
+        }
+        SelectedProjectPath = path;
+        Choice = StartupAction.OpenExisting;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    private void RemoveSelectedRecent()
+    {
+        if (SelectedRecentPath is not { } path) return;
+        _recent.Remove(path);
+        RefreshRecentList();
     }
 
     /// <summary>What the user chose; StartEmpty when cancelled.</summary>
     public StartupAction Choice { get; private set; } =
         StartupAction.StartEmpty;
 
-    /// <summary>The .vbp picked via Open Existing (Choice =
-    /// OpenExisting), else null.</summary>
+    /// <summary>The .vbp picked via Open Existing or the recent
+    /// list (Choice = OpenExisting), else null.</summary>
     public string? SelectedProjectPath { get; private set; }
 
     /// <summary>True when the user confirmed overwriting an

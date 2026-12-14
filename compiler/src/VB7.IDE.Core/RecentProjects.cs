@@ -65,12 +65,66 @@ public sealed class RecentProjects
         return removed;
     }
 
+    /// <summary>Drop every entry whose file no longer exists
+    /// (the startup dialog calls this before showing the list,
+    /// so a deleted/moved project never sits there erroring).
+    /// Returns the removed paths, most-recent-first; persisted
+    /// once when anything was removed.</summary>
+    public IReadOnlyList<string> PruneMissing(
+        Func<string, bool>? fileExists = null)
+    {
+        fileExists ??= File.Exists;
+        var removed = new List<string>();
+        _items.RemoveAll(p =>
+        {
+            if (fileExists(p)) return false;
+            removed.Add(p);
+            return true;
+        });
+        if (removed.Count > 0) Persist();
+        return removed;
+    }
+
+    /// <summary>Display split of one recent path for the startup
+    /// dialog: project name (file name without .vbp) + its
+    /// folder. String-based, accepting both separators, because
+    /// recent paths are Windows paths even when this logic is
+    /// headless-tested on Linux.</summary>
+    public static (string Name, string Directory) Describe(
+        string projectPath)
+    {
+        var trimmed = projectPath.TrimEnd('\\', '/');
+        var cut = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+        var fileName = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;
+        var directory = cut > 0 ? trimmed[..cut]
+            : cut == 0 ? trimmed[..1]
+            : "";
+        if (directory.EndsWith(':'))
+            directory += trimmed[cut];
+        var name = fileName.EndsWith(".vbp",
+                StringComparison.OrdinalIgnoreCase)
+            ? fileName[..^4]
+            : fileName;
+        return (name.Length > 0 ? name : fileName, directory);
+    }
+
     private void Persist()
     {
-        var directory = Path.GetDirectoryName(
-            Path.GetFullPath(_filePath));
-        if (directory is not null) Directory.CreateDirectory(directory);
-        File.WriteAllText(_filePath, JsonSerializer.Serialize(_items));
+        // Best-effort: the MRU must never block opening or
+        // closing the IDE (unwritable app-data folder, ...).
+        try
+        {
+            var directory = Path.GetDirectoryName(
+                Path.GetFullPath(_filePath));
+            if (directory is not null)
+                Directory.CreateDirectory(directory);
+            File.WriteAllText(_filePath,
+                JsonSerializer.Serialize(_items));
+        }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>%APPDATA%/VB7/recent.json (per-user app data on

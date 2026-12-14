@@ -4598,6 +4598,249 @@ Check("catalog: CommonDialog shim palette/tray/descriptors", () =>
         "methods are not inspector rows");
 });
 
+
+// ---- VB6 toolbox placement (2026-12-15) ---------------------------------
+//
+// Toolbox click selects the tool (no immediate add); click/drag on
+// the form places it; double-click adds centered; Esc/Pointer
+// cancels; placement returns to the Pointer. Pure state/rect math
+// here, WinForms translation in ComponentPalette/DesignCanvas.
+
+Check("toolbox placement: tool state + drawn/centered rect math", () =>
+{
+    var button = ControlCatalog.FindPaletteItem("CommandButton")!;
+    var textBox = ControlCatalog.FindPaletteItem("TextBox")!;
+    var state = new ToolboxToolState();
+    Assert(!state.IsArmed && state.Selected is null,
+        "starts on the Pointer tool");
+    Assert(state.Select(button) && state.IsArmed &&
+           state.Selected == button, "click arms the tool");
+    Assert(!state.Select(button), "re-selecting is no change");
+    Assert(state.Select(textBox) &&
+           state.Selected == textBox, "another tool replaces it");
+    Assert(state.Cancel() == textBox && !state.IsArmed,
+        "Esc/Pointer cancels back to Pointer");
+    Assert(state.Cancel() is null, "cancel on Pointer is a no-op");
+    state.Select(button);
+    Assert(state.CompletePlacement() == button && !state.IsArmed,
+        "completed placement returns to Pointer");
+
+    // Plain click (below threshold both ways): default size at
+    // the click point, snapped to the 120-twip grid.
+    // 16px = 240 twips, 24px = 360 twips at zoom 1.
+    var click = ToolboxPlacement.DrawnRectTwips(
+        16, 24, 18, 26, 0, 0,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true);
+    Assert(click == new TwipRect(240, 360,
+               button.DefaultWidth, button.DefaultHeight),
+        "click places default size at point: " + click);
+    // Drag: drawn size wins, any direction, snapped.
+    // (16,24)->(96,64) px = (240,360)->(1440,960) twips.
+    var drag = ToolboxPlacement.DrawnRectTwips(
+        16, 24, 96, 64, 0, 0,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true);
+    Assert(drag == new TwipRect(240, 360, 1200, 600),
+        "drag places drawn rectangle: " + drag);
+    var reverse = ToolboxPlacement.DrawnRectTwips(
+        96, 64, 16, 24, 0, 0,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true);
+    Assert(reverse == drag, "reverse drag normalizes");
+    // Nested container origin: coordinates are parent-relative.
+    var nested = ToolboxPlacement.DrawnRectTwips(
+        116, 124, 196, 164, 100, 100,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true);
+    Assert(nested == drag, "container origin subtracted");
+    // One thin dimension: minimum one grid step (Line may be flat).
+    var thin = ToolboxPlacement.DrawnRectTwips(
+        16, 24, 96, 25, 0, 0,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true);
+    Assert(thin.Width == 1200 && thin.Height == 120,
+        "thin drag floors at one grid step: " + thin);
+    var flatLine = ToolboxPlacement.DrawnRectTwips(
+        16, 24, 96, 25, 0, 0, 1215, 1215,
+        zoom: 1.0, gridTwips: 120, snapEnabled: true,
+        allowFlat: true);
+    Assert(flatLine.Height == 0, "line may be drawn flat");
+    // Zoom: same twips at half the pixels.
+    var zoomed = ToolboxPlacement.DrawnRectTwips(
+        32, 48, 192, 128, 0, 0,
+        button.DefaultWidth, button.DefaultHeight,
+        zoom: 2.0, gridTwips: 120, snapEnabled: true);
+    Assert(zoomed == drag, "zoom-invariant twip rectangle");
+    // Centered (double-click): default size, form center, snapped.
+    var centered = ToolboxPlacement.CenteredRectTwips(
+        4800, 3600, button.DefaultWidth, button.DefaultHeight,
+        gridTwips: 120, snapEnabled: true);
+    Assert(centered.Width == button.DefaultWidth &&
+           centered.Height == button.DefaultHeight &&
+           Math.Abs(centered.Left -
+               (4800 - button.DefaultWidth) / 2) <= 120 &&
+           Math.Abs(centered.Top -
+               (3600 - button.DefaultHeight) / 2) <= 120,
+        "centered default-size rectangle: " + centered);
+    var oversized = ToolboxPlacement.CenteredRectTwips(
+        600, 480, button.DefaultWidth, button.DefaultHeight,
+        gridTwips: 120, snapEnabled: true);
+    Assert(oversized.Left == 0 && oversized.Top == 0,
+        "oversized control clamps to parent top-left");
+});
+
+Check("toolbox placement: session drawn size, centered, tray/menu/child/OCX/custom", () =>
+{
+    var session = DesignerSession.NewForm();
+    // Drawn rectangle size is stored, not the default.
+    var drawn = session.AddControl(
+        ControlCatalog.FindPaletteItem("CommandButton")!,
+        session.Document.Root, 240, 360, 1800, 720);
+    var drawnBounds = session.GetBounds(drawn);
+    Assert(drawnBounds == new TwipRect(240, 360, 1800, 720),
+        "drawn size stored: " + drawnBounds);
+    // Double-click: centered at default size on the form.
+    var centered = session.AddControlCentered(
+        ControlCatalog.FindPaletteItem("TextBox")!);
+    var centeredBounds = session.GetBounds(centered);
+    Assert(centeredBounds.Width == 1215 &&
+           centeredBounds.Height == 285 &&
+           centeredBounds.Left > 1200 &&
+           centeredBounds.Top > 1200,
+        "double-click centers default size: " + centeredBounds);
+    Assert(centered.Parent == session.Document.Root,
+        "centered on the form");
+    // Classification per kind.
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("CommandButton")!) ==
+           ToolboxPlacementKind.Draw, "button draws");
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("Timer")!) ==
+           ToolboxPlacementKind.FixedSize, "timer fixed size");
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("CommonDialog")!) ==
+           ToolboxPlacementKind.Tray, "CommonDialog tray");
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("AdoConnection")!) ==
+           ToolboxPlacementKind.Tray, "ADO connection tray");
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("Menu")!) ==
+           ToolboxPlacementKind.Menu, "menu kind");
+    Assert(session.PlacementKindFor(
+               ControlCatalog.FindPaletteItem("TabPage")!) ==
+           ToolboxPlacementKind.ChildItem, "TabPage child item");
+    Assert(session.PlacementKindFor(
+               PaletteItem.ForOcx("fpSpread")) ==
+           ToolboxPlacementKind.Draw, "OCX draws like a visual");
+    // Timer ignores a drawn size (fixed icon).
+    var timer = session.AddControl(
+        ControlCatalog.FindPaletteItem("Timer")!,
+        session.Document.Root, 240, 240, 2400, 2400);
+    Assert(session.GetBounds(timer).Width == 480 &&
+           session.GetBounds(timer).Height == 480,
+        "timer keeps fixed size");
+    // Tray item via centered path still lands in the tray.
+    var dialog = session.AddControlCentered(
+        ControlCatalog.FindPaletteItem("CommonDialog")!);
+    Assert(ControlCatalog.IsNonVisual(dialog) &&
+           dialog.Parent == session.Document.Root,
+        "tray item placed in tray");
+    // Menu via centered path nests at the root; child item
+    // finds its TabControl parent.
+    var menu = session.AddControlCentered(
+        ControlCatalog.FindPaletteItem("Menu")!);
+    Assert(menu.IsMenu && menu.Parent == session.Document.Root,
+        "menu placed at root");
+    var tabs = session.AddControlCentered(
+        ControlCatalog.FindPaletteItem("TabControl")!);
+    var page = session.AddControlCentered(
+        ControlCatalog.FindPaletteItem("TabPage")!);
+    Assert(page.Parent == tabs, "TabPage inside TabControl");
+    // OCX drawn size + custom visual/non-visual classification.
+    var ocx = session.AddControl(PaletteItem.ForOcx("fpSpread"),
+        session.Document.Root, 480, 480, 3000, 1800);
+    Assert(session.GetBounds(ocx) ==
+           new TwipRect(480, 480, 3000, 1800),
+        "OCX drawn size stored");
+    var visualInfo = new CustomControlInfo(
+        "AcmeControls", "Acme.Controls.Gauge", IsVisual: true,
+        Array.Empty<CustomPropertyInfo>(), Array.Empty<string>(),
+        "/tmp/AcmeControls.dll");
+    var trayInfo = new CustomControlInfo(
+        "AcmeControls", "Acme.Controls.TrayThing",
+        IsVisual: false,
+        Array.Empty<CustomPropertyInfo>(), Array.Empty<string>(),
+        "/tmp/AcmeControls.dll");
+    session.CustomControls = new[] { visualInfo, trayInfo };
+    Assert(session.PlacementKindFor(
+               PaletteItem.ForCustom(visualInfo)) ==
+           ToolboxPlacementKind.Draw, "custom visual draws");
+    Assert(session.PlacementKindFor(
+               PaletteItem.ForCustom(trayInfo)) ==
+           ToolboxPlacementKind.Tray, "custom non-visual tray");
+    Assert(session.IsTrayItem(PaletteItem.ForCustom(trayInfo)),
+        "IsTrayItem sees custom non-visual");
+    var gauge = session.AddControl(
+        PaletteItem.ForCustom(visualInfo),
+        session.Document.Root, 240, 1200, 1500, 900);
+    Assert(session.GetBounds(gauge) ==
+           new TwipRect(240, 1200, 1500, 900),
+        "custom control drawn size stored");
+    var trayThing = session.AddControlCentered(
+        PaletteItem.ForCustom(trayInfo));
+    Assert(session.IsCustomNonVisual(trayThing),
+        "custom tray component placed");
+    // Everything placed still round-trips.
+    var text = session.SaveToString();
+    Assert(FrmSerializer.Serialize(FrmParser.Parse(text)) == text,
+        "placed controls .frm round-trips byte-stable");
+});
+
+Check("toolbox groups: collapse state, filtering, persisted form", () =>
+{
+    var groups = new ToolboxGroupState();
+    Assert(groups.CollapsedGroups.Count == 0 &&
+           groups.IsExpanded(ControlCatalog.NetGroup,
+               filtering: false),
+        "groups start expanded");
+    Assert(groups.Toggle(ControlCatalog.NetGroup),
+        "toggle collapses");
+    Assert(groups.IsCollapsed(ControlCatalog.NetGroup) &&
+           !groups.IsExpanded(ControlCatalog.NetGroup,
+               filtering: false),
+        "collapsed group hides items");
+    Assert(groups.IsExpanded(ControlCatalog.NetGroup,
+               filtering: true),
+        "search filtering force-expands collapsed groups");
+    Assert(!groups.Toggle(ControlCatalog.NetGroup) &&
+           groups.IsExpanded(ControlCatalog.NetGroup,
+               filtering: false),
+        "toggle re-expands");
+    // Persisted form: palette group order, deduped, trimmed.
+    var restored = new ToolboxGroupState(new[]
+    {
+        ControlCatalog.DialogsGroup, " standard ",
+        ControlCatalog.DialogsGroup, "",
+    });
+    Assert(restored.CollapsedGroups.SequenceEqual(new[]
+           {
+               ControlCatalog.StandardGroup,
+               ControlCatalog.DialogsGroup,
+           }),
+        "collapsed groups normalized to palette order: " +
+        string.Join(",", restored.CollapsedGroups));
+    Assert(!restored.SetCollapsed(new[]
+           {
+               ControlCatalog.DialogsGroup,
+               ControlCatalog.StandardGroup,
+           }),
+        "same set in another order is no change");
+    Assert(restored.SetCollapsed(null) &&
+           restored.CollapsedGroups.Count == 0,
+        "restore with none expands all");
+});
+
 Console.WriteLine(failures == 0
     ? $"DesignerCheck: {checks}/{checks} passed"
     : $"DesignerCheck: {checks - failures}/{checks} passed, {failures} failed");

@@ -20,6 +20,11 @@ namespace VB7.Ide;
 //           the palette is enabled while a Design tab is active and
 //           shows a hint otherwise — hiding it outside Design view
 //           made it undiscoverable in the first Windows user test.
+//           Toolbox click selects the tool (VB6), then click/drag
+//           on the form places it; double-click adds centered.
+//           Panel widths, the Toolbox/inspector split, Toolbox
+//           visibility and collapsed toolbox groups are remembered
+//           with the window placement (IdeWindowState).
 //   Center bottom  Document status bar (document name, Ln/Col,
 //           Insert/Overwrite, CRLF/LF, encoding — belongs to the
 //           Form/Code tab area, not the whole IDE)
@@ -56,8 +61,19 @@ internal sealed class MainForm : Form
     private readonly Panel _emptyHint = new();
     private readonly Label _emptyHintText = new();
     private bool _toolboxVisible = true;
+    // Remembered placement + panel layout (IdeWindowState);
+    // _layoutReady gates saving until the shown window has been
+    // clamped to the actual client area, so startup layout
+    // passes cannot overwrite the saved sizes with defaults.
+    private IdeWindowState _placement = IdeWindowState.Default;
+    private bool _layoutReady;
+    private DesignCanvas? _armedCanvas;
+    private readonly Panel _leftPanel = new();
+    private readonly Splitter _leftSplitter = new();
     private readonly Panel _rightPanel = new();
     private readonly Splitter _rightSplitter = new();
+    private readonly Panel _paletteHost = new();
+    private readonly Splitter _paletteSplitter = new();
     private readonly Panel _outputPanel = new();
     private readonly Splitter _outputSplitter = new();
     private readonly TabControl _outputTabs = new();
@@ -115,19 +131,25 @@ internal sealed class MainForm : Form
         Font = Theme.Ui;
         BackColor = Theme.Background;
         MinimumSize = new Size(1024, 640);
-        // Remembered placement; first run opens maximized
-        // (IdeWindowState.Default) instead of a fixed window.
-        var placement = IdeWindowStateStore.Load();
+        // Remembered placement + panel layout; first run opens
+        // maximized (IdeWindowState.Default) instead of a fixed
+        // window, with default panel widths.
+        _placement = IdeWindowStateStore.Load();
         StartPosition = FormStartPosition.Manual;
         Bounds = ClampToScreen(new Rectangle(
-            placement.X, placement.Y,
-            placement.Width, placement.Height));
-        if (placement.Maximized)
+            _placement.X, _placement.Y,
+            _placement.Width, _placement.Height));
+        if (_placement.Maximized)
             WindowState = FormWindowState.Maximized;
         KeyPreview = true;
         AutoScaleMode = AutoScaleMode.Dpi;
 
-        _palette.AddRequested += OnPaletteAddRequested;
+        _toolboxVisible = _placement.ToolboxVisible;
+        _palette.SetCollapsedGroups(
+            _placement.CollapsedToolboxGroups);
+        _palette.ToolSelected += OnPaletteToolSelected;
+        _palette.ToolDoubleClicked += OnPaletteToolDoubleClicked;
+        _palette.CollapsedGroupsChanged += _ => SaveLayoutState();
         _inspector.HandlerRequested += (control, eventName) =>
             _activeView?.EnsureHandlerAndJump(control, eventName);
 
@@ -144,8 +166,16 @@ internal sealed class MainForm : Form
         }
         FormClosing += OnFormClosing;
         // Re-sync once handles exist and the first document tab is
-        // really selected (palette/inspector activation).
-        Shown += (_, _) => UpdateRightPanel();
+        // really selected (palette/inspector activation); fit
+        // the remembered panels into the actual client area
+        // (maximized size is only known now), then layout saves
+        // are live.
+        Shown += (_, _) =>
+        {
+            ApplyLayoutClamp();
+            _layoutReady = true;
+            UpdateRightPanel();
+        };
         UpdateRightPanel();
 
         if (project is not null)
@@ -245,13 +275,10 @@ internal sealed class MainForm : Form
         _languageStatus.ToolTipText = "Language mode";
         docStatusStrip.Items.Add(_languageStatus);
 
-        // Left: Project Explorer.
-        var leftPanel = new Panel
-        {
-            Dock = DockStyle.Left,
-            Width = 260,
-            BackColor = Theme.Surface,
-        };
+        // Left: Project Explorer (remembered width).
+        _leftPanel.Dock = DockStyle.Left;
+        _leftPanel.Width = _placement.LeftPanelWidth;
+        _leftPanel.BackColor = Theme.Surface;
         var explorerTitle = new Label
         {
             Text = "Project Explorer",
@@ -274,24 +301,26 @@ internal sealed class MainForm : Form
         };
         _explorerMenu.Opening += (_, _) => BuildExplorerMenu();
         _explorer.ContextMenuStrip = _explorerMenu;
-        leftPanel.Controls.Add(_explorer);
-        leftPanel.Controls.Add(explorerTitle);
-        var leftSplitter = new Splitter
-        {
-            Dock = DockStyle.Left, Width = 4, BackColor = Theme.Border,
-        };
+        _leftPanel.Controls.Add(_explorer);
+        _leftPanel.Controls.Add(explorerTitle);
+        _leftSplitter.Dock = DockStyle.Left;
+        _leftSplitter.Width = 4;
+        _leftSplitter.BackColor = Theme.Border;
+        // Splitter has MinSize but no MaxSize: the upper panel
+        // limits are enforced when the layout is saved/loaded
+        // (IdeWindowState.Sanitized), so an over-wide drag is
+        // remembered at the limit, not beyond it.
+        _leftSplitter.MinSize = IdeWindowState.MinLeftPanelWidth;
+        _leftSplitter.SplitterMoved += (_, _) => SaveLayoutState();
 
         // Right: Toolbox + inspector. Always visible by default
         // (View > Toolbox hides it); palette enabled in Design view.
         _rightPanel.Dock = DockStyle.Right;
-        _rightPanel.Width = 300;
+        _rightPanel.Width = _placement.RightPanelWidth;
         _rightPanel.BackColor = Theme.Surface;
-        var paletteHost = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 404,
-            BackColor = Theme.Surface,
-        };
+        _paletteHost.Dock = DockStyle.Top;
+        _paletteHost.Height = _placement.ToolboxHeight;
+        _paletteHost.BackColor = Theme.Surface;
         var paletteTitle = new Label
         {
             Text = "Toolbox",
@@ -311,20 +340,25 @@ internal sealed class MainForm : Form
         _toolboxHint.Height = 52;
         _toolboxHint.Padding = new Padding(10, 2, 6, 0);
         _palette.Dock = DockStyle.Fill;
-        paletteHost.Controls.Add(_palette);
-        paletteHost.Controls.Add(_toolboxHint);
-        paletteHost.Controls.Add(paletteTitle);
-        var paletteSplitter = new Splitter
-        {
-            Dock = DockStyle.Top, Height = 4, BackColor = Theme.Border,
-        };
+        _paletteHost.Controls.Add(_palette);
+        _paletteHost.Controls.Add(_toolboxHint);
+        _paletteHost.Controls.Add(paletteTitle);
+        _paletteSplitter.Dock = DockStyle.Top;
+        _paletteSplitter.Height = 4;
+        _paletteSplitter.BackColor = Theme.Border;
+        _paletteSplitter.MinSize = IdeWindowState.MinToolboxHeight;
+        _paletteSplitter.SplitterMoved +=
+            (_, _) => SaveLayoutState();
         _inspector.Dock = DockStyle.Fill;
         _rightPanel.Controls.Add(_inspector);
-        _rightPanel.Controls.Add(paletteSplitter);
-        _rightPanel.Controls.Add(paletteHost);
+        _rightPanel.Controls.Add(_paletteSplitter);
+        _rightPanel.Controls.Add(_paletteHost);
         _rightSplitter.Dock = DockStyle.Right;
         _rightSplitter.Width = 4;
         _rightSplitter.BackColor = Theme.Border;
+        _rightSplitter.MinSize = IdeWindowState.MinRightPanelWidth;
+        _rightSplitter.SplitterMoved +=
+            (_, _) => SaveLayoutState();
 
         // Center: document tabs, with an empty-state hint overlay
         // while nothing is open (startup cancel lands here).
@@ -354,7 +388,7 @@ internal sealed class MainForm : Form
 
         // Bottom: Output / Error List.
         _outputPanel.Dock = DockStyle.Bottom;
-        _outputPanel.Height = 190;
+        _outputPanel.Height = _placement.OutputPanelHeight;
         _outputPanel.Visible = false;
         _outputPanel.BackColor = Theme.Surface;
         _outputTabs.Dock = DockStyle.Fill;
@@ -387,6 +421,10 @@ internal sealed class MainForm : Form
         _outputSplitter.Height = 4;
         _outputSplitter.BackColor = Theme.Border;
         _outputSplitter.Visible = false;
+        _outputSplitter.MinSize =
+            IdeWindowState.MinOutputPanelHeight;
+        _outputSplitter.SplitterMoved +=
+            (_, _) => SaveLayoutState();
 
         // Dock order: fill first, then edges (last added = outermost).
         root.Controls.Add(centerHost);
@@ -394,8 +432,8 @@ internal sealed class MainForm : Form
         root.Controls.Add(_outputPanel);
         root.Controls.Add(_rightSplitter);
         root.Controls.Add(_rightPanel);
-        root.Controls.Add(leftSplitter);
-        root.Controls.Add(leftPanel);
+        root.Controls.Add(_leftSplitter);
+        root.Controls.Add(_leftPanel);
         root.Controls.Add(statusStrip);
         root.Controls.Add(toolbar);
         return root;
@@ -540,13 +578,14 @@ internal sealed class MainForm : Form
         _toolboxMenuItem = new ToolStripMenuItem("Toolbox")
         {
             CheckOnClick = true,
-            Checked = true,
+            Checked = _toolboxVisible,
             ShortcutKeyDisplayString = "Ctrl+Alt+X",
         };
         _toolboxMenuItem.CheckedChanged += (_, _) =>
         {
             _toolboxVisible = _toolboxMenuItem.Checked;
             UpdateRightPanel();
+            SaveLayoutState();
         };
         _outputMenuItem = new ToolStripMenuItem("Output")
         {
@@ -688,7 +727,7 @@ internal sealed class MainForm : Form
     private void NewProject()
     {
         if (!ConfirmDiscardIfDirty()) return;
-        using var dialog = new NewProjectDialog();
+        using var dialog = new NewProjectDialog(_recent);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
@@ -1159,6 +1198,50 @@ internal sealed class MainForm : Form
         };
     }
 
+    /// <summary>Current placement + panel layout, for
+    /// IdeWindowStateStore. Panel sizes are read even while a
+    /// panel is hidden (Toolbox toggled off, Output closed), so
+    /// hiding a panel never resets its remembered size.</summary>
+    private IdeWindowState CaptureWindowState(Rectangle bounds) =>
+        new(bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            WindowState == FormWindowState.Maximized,
+            LeftPanelWidth: _leftPanel.Width,
+            RightPanelWidth: _rightPanel.Width,
+            ToolboxHeight: _paletteHost.Height,
+            OutputPanelHeight: _outputPanel.Height,
+            ToolboxVisible: _toolboxVisible,
+            CollapsedToolboxGroups: _palette.CollapsedGroups);
+
+    /// <summary>Persist placement + layout now (splitter moved,
+    /// group collapsed, Toolbox toggled), so a crash or kill
+    /// does not lose the layout. Gated until the shown window
+    /// has been clamped, and skipped while minimized.</summary>
+    private void SaveLayoutState()
+    {
+        if (!_layoutReady ||
+            WindowState == FormWindowState.Minimized)
+            return;
+        var bounds = WindowState == FormWindowState.Normal
+            ? Bounds
+            : RestoreBounds;
+        _placement = CaptureWindowState(bounds);
+        IdeWindowStateStore.Save(_placement);
+    }
+
+    /// <summary>Fit remembered panels into the actual client
+    /// area once shown: a layout saved on a large monitor must
+    /// not squeeze the document area away on a smaller one
+    /// (IdeWindowState.ClampLayoutToWindow, headless-tested).</summary>
+    private void ApplyLayoutClamp()
+    {
+        var fitted = _placement.ClampLayoutToWindow(
+            ClientSize.Width, ClientSize.Height);
+        _leftPanel.Width = fitted.LeftPanelWidth;
+        _rightPanel.Width = fitted.RightPanelWidth;
+        _paletteHost.Height = fitted.ToolboxHeight;
+        _outputPanel.Height = fitted.OutputPanelHeight;
+    }
+
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (!ConfirmDiscardIfDirty())
@@ -1169,9 +1252,7 @@ internal sealed class MainForm : Form
         var bounds = WindowState == FormWindowState.Normal
             ? Bounds
             : RestoreBounds;
-        IdeWindowStateStore.Save(new IdeWindowState(
-            bounds.X, bounds.Y, bounds.Width, bounds.Height,
-            WindowState == FormWindowState.Maximized));
+        IdeWindowStateStore.Save(CaptureWindowState(bounds));
         _findDialog?.Dispose();
     }
 
@@ -1199,6 +1280,9 @@ internal sealed class MainForm : Form
                 _output.SelectionStart = _output.TextLength;
                 _output.ScrollToCaret();
             };
+            if (view.Canvas is { } canvas)
+                canvas.ToolboxToolChanged += item =>
+                    OnCanvasToolboxToolChanged(canvas, item);
             _views[document] = view;
             _docs.TabPages.Add(view.Page);
         }
@@ -1224,6 +1308,9 @@ internal sealed class MainForm : Form
 
     private void CloseView(DocumentView view)
     {
+        if (_armedCanvas is not null &&
+            _armedCanvas == view.Canvas)
+            _armedCanvas.CancelToolboxTool();
         view.FlushCode();
         _views.Remove(view.Document);
         _docs.TabPages.Remove(view.Page);
@@ -1234,6 +1321,7 @@ internal sealed class MainForm : Form
 
     private void CloseAllViews()
     {
+        _armedCanvas?.CancelToolboxTool();
         foreach (var view in _views.Values.ToList())
         {
             _docs.TabPages.Remove(view.Page);
@@ -1326,6 +1414,15 @@ internal sealed class MainForm : Form
             { IsForm: true } => ActiveViewKind.FormCode,
             _ => ActiveViewKind.CodeOnly,
         };
+        // An armed toolbox tool belongs to one canvas: switching
+        // documents or to the Code tab returns to the Pointer
+        // instead of leaving a tool armed on a hidden canvas.
+        var activeCanvas = kind == ActiveViewKind.FormDesign
+            ? _activeView?.Canvas
+            : null;
+        if (_armedCanvas is not null &&
+            _armedCanvas != activeCanvas)
+            _armedCanvas.CancelToolboxTool();
         var state = RightPanelState.Resolve(_toolboxVisible, kind);
         _rightPanel.Visible = state.PanelVisible;
         _rightSplitter.Visible = state.PanelVisible;
@@ -1358,12 +1455,59 @@ internal sealed class MainForm : Form
               "in the Project Explorer.";
     }
 
-    private void OnPaletteAddRequested(PaletteItem item)
+    /// <summary>Toolbox click (VB6): select the tool, do not
+    /// add yet. The active canvas arms it; click/drag on the
+    /// form places it, Esc/right-click/Pointer cancels, and a
+    /// completed placement returns to the Pointer.</summary>
+    private void OnPaletteToolSelected(PaletteItem? item)
     {
-        if (ActiveDesigner is { } designer)
-            designer.AddControl(item);
-        else
-            SetStatus("Open a form in Design view to add controls.");
+        if (item is null)
+        {
+            _armedCanvas?.CancelToolboxTool();
+            return;
+        }
+        if (_activeView is not { IsDesignActive: true } view ||
+            view.Canvas is not { } canvas)
+        {
+            _palette.SyncToolSelection(null);
+            SetStatus(
+                "Open a form in Design view to add controls.");
+            return;
+        }
+        if (_armedCanvas is not null && _armedCanvas != canvas)
+            _armedCanvas.CancelToolboxTool();
+        _armedCanvas = canvas;
+        canvas.ArmToolboxTool(item);
+        SetStatus(
+            $"{item.DisplayName} 도구 선택됨 — 폼에 드래그해 " +
+            "그리거나 클릭해 배치하세요. Esc: 선택 도구");
+    }
+
+    /// <summary>Toolbox double-click (VB6): add centered at
+    /// the default size.</summary>
+    private void OnPaletteToolDoubleClicked(PaletteItem item)
+    {
+        if (_activeView is not { IsDesignActive: true } view ||
+            view.Canvas is not { } canvas)
+        {
+            _palette.SyncToolSelection(null);
+            SetStatus(
+                "Open a form in Design view to add controls.");
+            return;
+        }
+        _armedCanvas = canvas;
+        canvas.PlaceToolboxToolCentered(item);
+    }
+
+    /// <summary>Canvas-side tool change (placement completed /
+    /// cancelled on the canvas): sync the palette highlight
+    /// back to the Pointer.</summary>
+    private void OnCanvasToolboxToolChanged(
+        DesignCanvas canvas, PaletteItem? item)
+    {
+        if (item is null && _armedCanvas == canvas)
+            _armedCanvas = null;
+        _palette.SyncToolSelection(item);
     }
 
     private void AddReference()
