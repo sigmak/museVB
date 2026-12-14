@@ -166,6 +166,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private static object? ReadLiveOcxValue(VbAxHost host,
         AxProperty property)
     {
+        // Snapshot/sync reads every eligible property through
+        // IDispatch: breadcrumb each one so a native crash in a
+        // getter names the exact property.
+        OcxBreadcrumb.Mark(
+            $"snapshot read {host.Name}.{property.Name} " +
+            $"(dispid={property.DispId})");
         if (property.Type.IsFont)
             return host.GetOcxFont(property.Name,
                     property.DispId) is { } font
@@ -367,6 +373,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (host is null || _gesture.IsActive) return false;
         if (!_internalEdit.TryEnter(control, hostedOcx: true))
             return false;
+        OcxBreadcrumb.Mark(
+            $"EnterOcxInternalEdit({control.Name}) begin; " +
+            $"breadcrumb log: {OcxBreadcrumb.FilePath}");
         try
         {
             if (!_session.IsSelected(control) ||
@@ -376,7 +385,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // Full OLE UI activation + focus on the OCX window:
             // mouse pass-through alone leaves sheet cells dead
             // (F1Book 2026-12-14, scrollbar only).
+            OcxBreadcrumb.Mark(
+                $"EnterOcxInternalEdit({control.Name}) -> " +
+                "SetOcxInternalEditActive(true)");
             host.SetOcxInternalEditActive(true);
+            OcxBreadcrumb.Mark(
+                $"EnterOcxInternalEdit({control.Name}) -> " +
+                "CaptureOcxSnapshot");
             // Snapshot AFTER activation, under the same
             // conditions the exit capture runs in: a sheet OCX
             // may refuse IPersistStream.Save while not
@@ -386,6 +401,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 CaptureOcxSnapshot(control, host);
             LogOcx($"ActiveX: {control.Name} internal edit " +
                 "mode (Esc or click outside to exit and sync)");
+            OcxBreadcrumb.Mark(
+                $"EnterOcxInternalEdit({control.Name}) done");
             return true;
         }
         catch (Exception ex)
@@ -416,6 +433,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         var control = _internalEdit.Exit(reason);
         if (control is null) return;
+        OcxBreadcrumb.Mark(
+            $"ExitOcxInternalEdit({control.Name}, {reason}) begin");
         var snapshot = _internalEditSnapshot;
         _internalEditSnapshot = null;
         var deferred = _rebuildDeferredWhileEditing;

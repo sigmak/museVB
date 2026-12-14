@@ -406,7 +406,14 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       재구성 시 라이브 호스트 보존을 추가. fpSpread/F1Book
       내부 편집 입력 → 종료 → 재진입 유지와, Output 로그의
       persist 캡처 줄에서 어느 인터페이스가 상태를 맡았는지
-      재확인)
+      재확인. 2026-12-14 재재후속: 내부 편집 진입 시 IDE
+      종료가 IID 수정 후에도 재발 — 전체 COM 선언 감사에서
+      IPicture가 IDispatch 베이스 없이 선언돼 SaveAsFile이
+      SelectPicture 슬롯을 호출하던 것과 EXCEPINFO 지연
+      채움 포인터 읽기를 수정하고, 위험한 COM 호출 직전마다
+      `%LOCALAPPDATA%\VB7\ocx-breadcrumb.log`에 fsync로
+      한 줄씩 남기게 함. 그래도 종료되면 그 파일의 마지막
+      줄이 정확한 호출을 가리키므로 그 줄을 알려줄 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX
