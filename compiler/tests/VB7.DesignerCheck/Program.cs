@@ -3932,6 +3932,86 @@ Check("ocx notify: live-dirty marks, coalesces, clears on save",
     }
 });
 
+
+Check("ocx sync: observed write-only remembered, summarized once",
+    () =>
+{
+    // vaSpread 2026-12-14: typelib declares propget for ~130
+    // cell-context properties whose getter refuses 0x80020009.
+    var props = new List<AxProperty>
+    {
+        new("MaxRows", 2, AxType.Long),
+    };
+    for (var i = 0; i < 20; i++)
+        props.Add(new AxProperty("CellProp" + i, 100 + i,
+            AxType.Long));
+    var library = new AxTypeLibrary("FPSpread",
+        Bitness: AxBitness.X86,
+        CoClasses: new[]
+        {
+            new AxCoClass("vaSpread", Guid.NewGuid(),
+                Properties: props),
+        });
+    var session = DesignerSession.NewForm();
+    session.ActiveXTypeLibraries = new[] { library };
+    var spread = session.AddControl(
+        PaletteItem.ForOcx(library.Classes[0]),
+        left: 240, top: 240);
+    var reads = new List<string>();
+    object? Getter(AxProperty property)
+    {
+        reads.Add(property.Name);
+        if (property.Name.StartsWith("CellProp"))
+            throw new InvalidOperationException(
+                "FPSpread.vaSpread." + property.Name +
+                " failed (HRESULT 0x80020009: " +
+                "특성은 쓰기전용임, argument 0)");
+        return 100;
+    }
+    var snapshot = session.CaptureOcxSnapshot(spread, Getter,
+        () => throw new InvalidOperationException(
+            "saving the OleObjectBlob failed " +
+            "(HRESULT 0x80004005)"));
+    Assert(snapshot is not null &&
+           snapshot.WriteOnly is { Count: 20 },
+        "snapshot classifies write-only failures");
+    Assert(session.IsOcxWriteOnly(spread, "CellProp0"),
+        "session remembers observed write-only");
+    var result = session.SyncOcxProperties(spread, Getter,
+        () => throw new InvalidOperationException(
+            "saving the OleObjectBlob failed " +
+            "(HRESULT 0x80004005)"), snapshot);
+    Assert(result.Diagnostics.Count(d =>
+               d.Contains("write-only at design time")) == 1 &&
+           result.Diagnostics.Any(d =>
+               d.Contains("20 properties")),
+        "one summary line, not 20: " +
+        string.Join(" | ", result.Diagnostics));
+    Assert(!result.Diagnostics.Any(d =>
+               d.Contains("CellProp5: read-back")),
+        "no per-property log spam");
+    // Second dialog: write-only properties are never read again.
+    reads.Clear();
+    var snapshot2 = session.CaptureOcxSnapshot(spread, Getter,
+        () => null);
+    var result2 = session.SyncOcxProperties(spread, Getter,
+        () => null, snapshot2);
+    Assert(!reads.Any(n => n.StartsWith("CellProp")),
+        "remembered write-only never retried: " +
+        string.Join(",", reads));
+    Assert(!result2.Diagnostics.Any(d =>
+               d.Contains("write-only")),
+        "no repeat summary on later dialogs");
+    Assert(session.ClassifyOcxNotify(spread, 100) ==
+           DesignerSession.OcxNotifyDisposition.Ignore,
+        "notify for write-only property ignored");
+    Assert(OcxPropertySync.IsWriteOnlyReadFailure(
+               "x (HRESULT 0x80020009)") &&
+           !OcxPropertySync.IsWriteOnlyReadFailure(
+               "control refuses"),
+        "write-only failure classifier");
+});
+
 Console.WriteLine(failures == 0
     ? $"DesignerCheck: {checks}/{checks} passed"
     : $"DesignerCheck: {checks - failures}/{checks} passed, {failures} failed");

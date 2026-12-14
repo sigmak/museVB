@@ -82,6 +82,14 @@ public sealed class DesignerSession
     // an explicit inspector edit of the property clears it.
     private readonly HashSet<string> _ocxUnappliable =
         new(StringComparer.OrdinalIgnoreCase);
+    // OCX properties proven write-only at design time by an
+    // observed 0x80020009 read-back failure, although the type
+    // library declares a getter (vaSpread's ~130 cell-context
+    // properties: BlockMode, CellType, Type*, Print*, ...).
+    // Remembered per control so snapshot/sync/notify never read
+    // them again (no retry, no log spam). IDE state only.
+    private readonly HashSet<string> _ocxWriteOnly =
+        new(StringComparer.OrdinalIgnoreCase);
     // Live OCX state changed outside a property-page/verb dialog
     // (IPropertyNotifySink OnChanged with an unknown/hidden
     // dispid, IAdviseSink data change) in a way that cannot be
@@ -108,13 +116,26 @@ public sealed class DesignerSession
         string name) =>
         _ocxUnappliable.Contains(UnappliableKey(control, name));
 
+    /// <summary>Record properties proven write-only at design
+    /// time (observed 0x80020009). They are excluded from every
+    /// later snapshot/read-back/notify sync for this control.</summary>
+    public void NoteOcxWriteOnly(FrmControl control,
+        IEnumerable<string> names)
+    {
+        foreach (var name in names)
+            _ocxWriteOnly.Add(UnappliableKey(control, name));
+    }
+
+    public bool IsOcxWriteOnly(FrmControl control, string name) =>
+        _ocxWriteOnly.Contains(UnappliableKey(control, name));
+
     private IReadOnlySet<string> OcxSyncExcluded(
         FrmControl control)
     {
         var excluded = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase);
         var prefix = control.Name + "\n";
-        foreach (var key in _ocxUnappliable)
+        foreach (var key in _ocxUnappliable.Concat(_ocxWriteOnly))
             if (key.StartsWith(prefix,
                     StringComparison.OrdinalIgnoreCase))
                 excluded.Add(key[prefix.Length..]);
@@ -1779,9 +1800,12 @@ public sealed class DesignerSession
     {
         if (ActiveXInfoFor(control) is not { } model)
             return null;
-        return OcxPropertySync.CaptureSnapshot(
+        var snapshot = OcxPropertySync.CaptureSnapshot(
             model.CoClass, getter, blobGetter,
             OcxSyncExcluded(control));
+        if (snapshot.WriteOnly is { Count: > 0 } writeOnly)
+            NoteOcxWriteOnly(control, writeOnly);
+        return snapshot;
     }
 
     /// <summary>Read-back sync after the OCX's own property pages
@@ -1823,6 +1847,8 @@ public sealed class DesignerSession
             control, model.Library, model.CoClass, getter,
             blobGetter, ReadFrxBlob, snapshot,
             OcxSyncExcluded(control));
+        if (result.WriteOnlyObserved is { Count: > 0 } observed)
+            NoteOcxWriteOnly(control, observed);
         if (edits.Count == 0) return result;
         ApplyOcxSyncEdits(control, edits);
         // The live state is now in the model/.frx.
@@ -1898,6 +1924,8 @@ public sealed class DesignerSession
             p => p.DispId == dispid);
         if (property is null)
             return OcxNotifyDisposition.MarkLiveDirty;
+        if (IsOcxWriteOnly(control, property.Name))
+            return OcxNotifyDisposition.Ignore;
         if (OcxPropertySync.IsSyncEligible(property, out _))
             return OcxNotifyDisposition.SyncProperty;
         // Hidden/restricted/non-browsable state belongs to the
@@ -1959,6 +1987,8 @@ public sealed class DesignerSession
             control, model.Library, model.CoClass, getter,
             blobGetter: null, ReadFrxBlob, snapshot,
             OcxSyncExcluded(control));
+        if (result.WriteOnlyObserved is { Count: > 0 } observed)
+            NoteOcxWriteOnly(control, observed);
         if (edits.Count > 0)
         {
             ApplyOcxSyncEdits(control, edits);

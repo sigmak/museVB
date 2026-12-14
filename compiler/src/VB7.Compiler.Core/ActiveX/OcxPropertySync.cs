@@ -69,7 +69,8 @@ public sealed record OcxSyncResult(
     int Unchanged,
     IReadOnlyList<(string Name, string Reason)> Skipped,
     IReadOnlyList<string> Diagnostics,
-    bool BlobChanged)
+    bool BlobChanged,
+    IReadOnlyList<string>? WriteOnlyObserved = null)
 {
     public bool AnyChange => Changed.Count > 0;
 }
@@ -85,7 +86,8 @@ public sealed record OcxPropertySnapshot(
     IReadOnlyDictionary<string, object?> Values,
     IReadOnlyDictionary<string, string> Failures,
     byte[]? Blob = null,
-    string? BlobFailure = null);
+    string? BlobFailure = null,
+    IReadOnlySet<string>? WriteOnly = null);
 
 public static class OcxPropertySync
 {
@@ -125,6 +127,29 @@ public static class OcxPropertySync
     /// polluted by the pre-snapshot sync still opens hosted.</summary>
     public static bool IsVolatile(string name) =>
         VolatileNames.Contains(name);
+
+    /// <summary>True when a read-back failure proves the property
+    /// is write-only in practice, whatever the type library
+    /// declares. vaSpread (FPSpread) declares propget for ~130
+    /// cell-context properties (BlockMode, CellType, Type*,
+    /// Print*, Font*, Value, Text, BackColor, ...) whose getter
+    /// refuses at design time with DISP_E_EXCEPTION
+    /// (0x80020009, "property is write-only" / 특성는 쓰기전용임):
+    /// they apply to the current cell/block, so there is no
+    /// design-time value to read. Such properties are remembered
+    /// per control and never read again; their state persists
+    /// only through the OleObjectBlob / property bag.</summary>
+    public static bool IsWriteOnlyReadFailure(string failure) =>
+        failure.Contains("0x80020009",
+            StringComparison.OrdinalIgnoreCase) ||
+        failure.Contains("DISP_E_EXCEPTION",
+            StringComparison.OrdinalIgnoreCase) ||
+        failure.Contains("write-only",
+            StringComparison.OrdinalIgnoreCase) ||
+        failure.Contains("write only",
+            StringComparison.OrdinalIgnoreCase) ||
+        failure.Contains("쓰기전용") ||
+        failure.Contains("쓰기 전용");
 
     /// <summary>Whether a property may take part in read-back
     /// sync at all. Excluded: extender/persistence keys (the
@@ -173,6 +198,8 @@ public static class OcxPropertySync
             StringComparer.OrdinalIgnoreCase);
         var failures = new Dictionary<string, string>(
             StringComparer.OrdinalIgnoreCase);
+        var writeOnly = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
         foreach (var property in coclass.Props)
         {
             if (!IsSyncEligible(property, out _)) continue;
@@ -191,6 +218,8 @@ public static class OcxPropertySync
             {
                 failures[property.Name] =
                     ex.Message.Split('\n')[0];
+                if (IsWriteOnlyReadFailure(failures[property.Name]))
+                    writeOnly.Add(property.Name);
             }
         }
         byte[]? blob = null;
@@ -205,7 +234,7 @@ public static class OcxPropertySync
             }
         }
         return new OcxPropertySnapshot(values, failures, blob,
-            blobFailure);
+            blobFailure, writeOnly);
     }
 
     /// <summary>Semantic equality of two live read-back values
@@ -288,6 +317,7 @@ public static class OcxPropertySync
         var changed = new List<string>();
         var skipped = new List<(string, string)>();
         var diagnostics = new List<string>();
+        var readFailures = new List<(string Name, string Failure)>();
         var unchanged = 0;
 
         foreach (var property in coclass.Props)
@@ -319,9 +349,7 @@ public static class OcxPropertySync
                 // then skip — never an activation failure.
                 if (snapshot.Failures.TryGetValue(name,
                         out var failure))
-                    diagnostics.Add(
-                        $"{control.Name}.{name}: read-back " +
-                        $"failed: {failure}");
+                    readFailures.Add((name, failure));
                 skipped.Add((name,
                     "no pre-dialog snapshot value"));
                 continue;
@@ -340,9 +368,8 @@ public static class OcxPropertySync
                 // model over-declares) never loses the rest and
                 // never fails activation / placeholders the
                 // control.
-                diagnostics.Add(
-                    $"{control.Name}.{name}: read-back failed: " +
-                    ex.Message.Split('\n')[0]);
+                readFailures.Add((name,
+                    ex.Message.Split('\n')[0]));
                 skipped.Add((name, "read-back failed"));
                 continue;
             }
@@ -437,8 +464,49 @@ public static class OcxPropertySync
             }
         }
 
+        // Log hygiene: read-back failures are ONE summary line
+        // per class, never one line per property (vaSpread
+        // produced ~130 identical write-only lines).
+        var writeOnlyObserved = readFailures
+            .Where(f => IsWriteOnlyReadFailure(f.Failure))
+            .Select(f => f.Name).Distinct(
+                StringComparer.OrdinalIgnoreCase).ToList();
+        if (snapshot?.WriteOnly is { } snapshotWriteOnly)
+            foreach (var name in snapshotWriteOnly)
+                if (!writeOnlyObserved.Contains(name,
+                        StringComparer.OrdinalIgnoreCase))
+                    writeOnlyObserved.Add(name);
+        if (writeOnlyObserved.Count > 0)
+            diagnostics.Add(
+                $"{control.Name}: {writeOnlyObserved.Count} " +
+                "properties are write-only at design time " +
+                "(type library declares a getter that refuses, " +
+                "0x80020009: " +
+                string.Join(", ", writeOnlyObserved.Take(8)) +
+                (writeOnlyObserved.Count > 8
+                    ? $", +{writeOnlyObserved.Count - 8} more"
+                    : "") +
+                "); not read back again — their state " +
+                "persists only via OleObjectBlob/property bag");
+        var otherFailures = readFailures
+            .Where(f => !IsWriteOnlyReadFailure(f.Failure))
+            .ToList();
+        if (otherFailures.Count == 1)
+            diagnostics.Add(
+                $"{control.Name}.{otherFailures[0].Name}: " +
+                $"read-back failed: {otherFailures[0].Failure}");
+        else if (otherFailures.Count > 1)
+            diagnostics.Add(
+                $"{control.Name}: read-back failed for " +
+                $"{otherFailures.Count} properties (" +
+                string.Join(", ",
+                    otherFailures.Take(8).Select(f => f.Name)) +
+                (otherFailures.Count > 8
+                    ? $", +{otherFailures.Count - 8} more"
+                    : "") + "); first: " +
+                otherFailures[0].Failure);
         return (edits, new OcxSyncResult(changed, unchanged,
-            skipped, diagnostics, blobChanged));
+            skipped, diagnostics, blobChanged, writeOnlyObserved));
     }
 
     /// <summary>Convert one live value to a planned edit, or null

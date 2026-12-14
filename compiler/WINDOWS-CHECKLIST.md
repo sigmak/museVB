@@ -248,6 +248,19 @@ Windows 10/11에서 직접 확인해야 하는 항목을 한곳에 모은 것이
       여러 번 골라도 TypeOwnerDrawStyle 동기화 로그와
       OleObjectBlob 캡처 실패 로그가 반복되지 않고 문서가
       dirty가 되지 않는지 확인
+- [ ] **vaSpread 쓰기 전용 속성** (2026-12-14: BlockMode/
+      CellType/Type*/Print* 등 약 130개가 속성 페이지 동기화
+      때마다 0x80020009 읽기 실패 로그를 속성별로 찍던 문제
+      수정 — 관찰된 쓰기 전용 속성은 기억해 다시 읽지 않고
+      요약 한 줄만 기록; IPersistPropertyBag vtable
+      (GetClassID 슬롯 누락) 수정으로 가방 폴백이 실제로
+      동작하고, 블롭 저장은 clear-dirty로 한 번 재시도).
+      x86 IDE에서 vaSpread 우클릭 동사/속성 페이지를 열고
+      닫으면 Output에 쓰기 전용 요약 한 줄만 뜨고, 두 번째
+      열기에서는 그 로그도 없으며, 셀 서식 등 내부 디자이너
+      변경이 저장·재열기 후 유지되는지(블롭/가방 캡처 성공
+      여부) 확인. F5/만든 exe에서는 셀 선택·편집 등 내부
+      조작이 정상 동작하는지 확인
 - [ ] DLL/OCX를 선택하고 OK를 눌러도 IDE가 죽지 않는다
       (2026-12-13 StackOverflow 수정 재확인: .NET dll 선택→OK,
       등록된 OCX 체크→OK, .ocx 찾아보기→Add→OK 각각, 폼 디자인

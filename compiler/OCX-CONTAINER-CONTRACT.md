@@ -52,3 +52,17 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   배치 불가, 비트수(32비트 OCX는 win-x86 IDE/exe).
 - facade 속성이 같은 라이브러리 helper coclass 타입이면 코드가
   그 coclass도 참조해야 wrapper가 emit된다.
+
+
+## 2026-12-14 vaSpread 후속
+
+- 타입 라이브러리가 getter를 선언했지만 0x80020009로 거부하는
+  셀-컨텍스트 속성은 관찰 기반 쓰기 전용으로 기억해 재읽기/
+  로그 반복을 없앴다(요약 한 줄).
+- `IPersistPropertyBag` 선언에 `IPersist.GetClassID` 슬롯이
+  빠져 있어 Save가 Load 슬롯을 호출하던 vtable 버그 수정 —
+  속성 가방 폴백이 실제로 동작한다. 블롭 저장은
+  clear-dirty 형태로 한 번 재시도한다.
+- 남은 한계: 스트림·가방 저장을 둘 다 거부하는 컨트롤의
+  쓰기 전용 셀 속성은 디자이너 내부 변경이 유지되지 않는다
+  (코드 설정은 런타임 정상). Windows 재확인 필요.
