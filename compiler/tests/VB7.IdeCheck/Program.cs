@@ -4897,6 +4897,81 @@ Check("typelib interop: native struct layouts (USHORT flags, VARIANT)", () =>
     }
 });
 
+Check("axhost interop: VARIANT/DISPPARAMS/EXCEPINFO layouts", () =>
+{
+    // Native sizes (oaidl.h): VARIANT 16 both bitnesses (union
+    // at offset 8); DISPPARAMS x86 16 / x64 24; EXCEPINFO
+    // x86 32 / x64 64. A wrong size/offset here is a native
+    // AccessViolation inside IDispatch::Invoke (MSACAL
+    // internal-edit entry, 2026-12-15). Metadata-level:
+    // loading VbAxHost on Linux pulls in System.Windows.Forms.
+    var path = Path.Combine(AppContext.BaseDirectory,
+        "VB7.WinForms.dll");
+    using var stream = File.OpenRead(path);
+    using var pe = new System.Reflection.PortableExecutable
+        .PEReader(stream);
+    var reader = System.Reflection.Metadata
+        .PEReaderExtensions.GetMetadataReader(pe);
+    var provider = new SignatureNameProvider(reader);
+    (List<(string Name, string Type, int Offset)> Fields,
+     int ClassSize) Struct(string name)
+    {
+        foreach (var handle in reader.TypeDefinitions)
+        {
+            var type = reader.GetTypeDefinition(handle);
+            if (reader.GetString(type.Name) != name) continue;
+            var fields = new List<(string, string, int)>();
+            foreach (var fieldHandle in type.GetFields())
+            {
+                var field = reader.GetFieldDefinition(fieldHandle);
+                if ((field.Attributes &
+                     System.Reflection.FieldAttributes.Static) != 0)
+                    continue;
+                fields.Add((reader.GetString(field.Name),
+                    field.DecodeSignature(provider, null),
+                    field.GetOffset()));
+            }
+            return (fields, type.GetLayout().Size);
+        }
+        throw new InvalidOperationException(name + " not found");
+    }
+    var variant = Struct("Variant");
+    Assert(variant.ClassSize == 16,
+        "VARIANT explicit size 16");
+    Assert(variant.Fields.Single(f => f.Name == "VarType")
+               .Offset == 0 &&
+           variant.Fields.Where(f => f.Name != "VarType")
+               .All(f => f.Offset == 8),
+        "VARIANT vt at 0, union at offset 8");
+    // Sequential structs: pin field order/types; native size
+    // follows from these (IntPtr = pointer-sized).
+    Assert(Struct("DispParams").Fields
+               .Select(f => f.Name + ":" + f.Type)
+               .SequenceEqual(new[]
+               {
+                   "Args:IntPtr",
+                   "NamedArgs:IntPtr",
+                   "ArgCount:UInt32",
+                   "NamedArgCount:UInt32",
+               }),
+        "DISPPARAMS fields (x86 16 / x64 24 bytes)");
+    Assert(Struct("ExcepInfo").Fields
+               .Select(f => f.Name + ":" + f.Type)
+               .SequenceEqual(new[]
+               {
+                   "Code:UInt16",
+                   "Reserved:UInt16",
+                   "SourcePtr:IntPtr",
+                   "DescriptionPtr:IntPtr",
+                   "HelpFilePtr:IntPtr",
+                   "HelpContext:UInt32",
+                   "ReservedPtr:IntPtr",
+                   "DeferredFillIn:IntPtr",
+                   "SCode:Int32",
+               }),
+        "EXCEPINFO fields (x86 32 / x64 64 bytes)");
+});
+
 Check("typelib GetNames buffer: BSTR array read + count clamped", () =>
 {
     // Synthetic BSTR: int32 byte-length prefix, UTF-16 chars, NUL.
