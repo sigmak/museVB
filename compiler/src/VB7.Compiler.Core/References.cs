@@ -89,8 +89,54 @@ public sealed class ProjectReference
                 : System.IO.Path.Combine(projectDirectory, normalized));
     }
 
+    /// <summary>The reference file as it exists on THIS PC, or null.
+    /// One resolution rule for every consumer (type-library model
+    /// loading, made-exe bitness, setup packaging, and the IDE's
+    /// "(missing)" marker): stored path first; for OCX/COM
+    /// references also the Windows system folders (VB6 Object=
+    /// lines usually carry a bare file name — "TTF16.OCX" lives in
+    /// SysWOW64, not in the project folder) and the registered
+    /// type-library path for the GUID. Before this was unified the
+    /// explorer marked such references "(missing)" even though the
+    /// model had loaded from SysWOW64 (2026-12-14 user test).</summary>
+    public string? ResolveExistingPath(string projectDirectory) =>
+        ResolveExistingPathCore(projectDirectory, File.Exists,
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows),
+            RegisteredPath);
+
+    internal string? ResolveExistingPathCore(
+        string projectDirectory,
+        Func<string, bool> fileExists,
+        string windowsDirectory,
+        Func<string?> registeredPath)
+    {
+        var resolved = ResolvePath(projectDirectory);
+        if (resolved is not null && fileExists(resolved))
+            return resolved;
+        if (Kind == ReferenceKind.DotNetAssembly) return null;
+        var fileName = System.IO.Path.GetFileName(
+            Path.Replace('\\', '/'));
+        if (fileName.Length > 0 && windowsDirectory.Length > 0)
+            foreach (var folder in new[] { "SysWOW64", "System32" })
+            {
+                var candidate = System.IO.Path.Combine(
+                    windowsDirectory, folder, fileName);
+                if (fileExists(candidate)) return candidate;
+            }
+        var registered = registeredPath();
+        return registered is not null && fileExists(registered)
+            ? registered : null;
+    }
+
+    private string? RegisteredPath() =>
+        Guid is not null && System.Guid.TryParse(Guid, out var guid)
+            ? ActiveX.AxTypeLibReader.RegisteredTypeLibPath(
+                guid, Version)
+            : null;
+
     public bool FileExists(string projectDirectory) =>
-        ResolvePath(projectDirectory) is { } p && File.Exists(p);
+        ResolveExistingPath(projectDirectory) is not null;
 
     /// <summary>Identity for duplicate detection / removal.</summary>
     public string Identity =>

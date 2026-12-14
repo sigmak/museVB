@@ -94,4 +94,43 @@
     <Copy SourceFiles="..\VB7.TypeLibHelper\bin\$(Configuration)\net10.0\VB7.TypeLibHelper.runtimeconfig.json"
           DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
+
+  <!-- Dual-bitness IDE build (2026-12-14 user requirement):
+       building this project in Visual Studio 2026 produces BOTH
+       IDEs side by side under bin\$(Configuration)\ide\
+       (win-x86\VB7.IDE.dll + win-x64\VB7.IDE.dll, framework-
+       dependent, UseAppHost=false so no RID host-pack download),
+       plus VB7.Launcher.exe beside them. Opening a .vbp through
+       the launcher starts the matching IDE (32-bit OCX project ->
+       win-x86, otherwise win-x64); no publish-on-demand at open
+       time. VB7IdeDualInner=true marks the inner publishes so
+       they do not recurse into this target. -->
+  <PropertyGroup>
+    <Vb7IdeDualRoot>$(MSBuildProjectDirectory)\bin\$(Configuration)\ide</Vb7IdeDualRoot>
+  </PropertyGroup>
+  <Target Name="BuildBothBitnessIdes" AfterTargets="Build"
+          Condition="'$(VB7IdeDualInner)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x86 --self-contained false -p:UseAppHost=false -p:VB7IdeDualInner=true -o &quot;$(Vb7IdeDualRoot)\win-x86&quot;" />
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x64 --self-contained false -p:UseAppHost=false -p:VB7IdeDualInner=true -o &quot;$(Vb7IdeDualRoot)\win-x64&quot;" />
+    <MSBuild Projects="..\VB7.Launcher\VB7.Launcher.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+    <!-- Launcher apphost exists only on Windows builds; on Linux
+         (EnableWindowsTargeting) only the dll is produced. -->
+    <Copy SourceFiles="..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Launcher.exe"
+          DestinationFolder="$(Vb7IdeDualRoot)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Launcher.exe')" />
+    <Copy SourceFiles="..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Launcher.dll;..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Launcher.runtimeconfig.json;..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Launcher.deps.json"
+          DestinationFolder="$(Vb7IdeDualRoot)"
+          SkipUnchangedFiles="true" />
+    <!-- Launcher dependencies (IDE.Core and below, incl. the
+         ANTLR runtime) beside it, from the launcher's own output. -->
+    <Copy SourceFiles="..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.IDE.Core.dll;..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Designer.Core.dll;..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\VB7.Compiler.Core.dll;..\VB7.Launcher\bin\$(Configuration)\net10.0-windows\Antlr4.Runtime.Standard.dll"
+          DestinationFolder="$(Vb7IdeDualRoot)"
+          SkipUnchangedFiles="true" />
+    <Message Importance="high"
+             Text="VB7 IDE (both bitnesses): $(Vb7IdeDualRoot)\VB7.Launcher.exe [Project1.vbp]  (win-x86 + win-x64 IDE beside it)" />
+  </Target>
 </Project>

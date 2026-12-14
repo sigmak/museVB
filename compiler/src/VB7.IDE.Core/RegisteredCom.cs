@@ -517,6 +517,23 @@ public sealed class RegisteredComLoader
         }
     }
 
+    /// <summary>Seed/replace the catalog from the shared cache
+    /// (RegisteredComCache): the dialog renders cached rows
+    /// immediately, then a background refresh may seed fresher
+    /// rows. False when closed.</summary>
+    public bool Seed(RegisteredComCatalog catalog)
+    {
+        lock (_gate)
+        {
+            if (_closed) return false;
+            Catalog = catalog;
+            Error = null;
+            _hasLoaded = true;
+            _shownCache.Clear();
+            return true;
+        }
+    }
+
     /// <summary>Dialog dismissed: any in-flight completion is
     /// dropped and no new load starts.</summary>
     public void Close()

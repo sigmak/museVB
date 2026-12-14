@@ -408,21 +408,10 @@ static void GenerateSetupPackage(ProjectInputs project,
 /// then the Windows system folders for bare VB6 file names
 /// (MSCOMCTL.OCX lives in SysWOW64).</summary>
 static string? ResolveOcxPath(ProjectReference reference,
-    string projectDirectory)
-{
-    var resolved = reference.ResolvePath(projectDirectory);
-    if (resolved is not null && File.Exists(resolved)) return resolved;
-    var fileName = Path.GetFileName(reference.Path.Replace('\\', '/'));
-    if (fileName.Length == 0) return null;
-    var windows = Environment.GetFolderPath(
-        Environment.SpecialFolder.Windows);
-    foreach (var folder in new[] { "SysWOW64", "System32" })
-    {
-        var candidate = Path.Combine(windows, folder, fileName);
-        if (File.Exists(candidate)) return candidate;
-    }
-    return null;
-}
+    string projectDirectory) =>
+    // Same rule as the IDE (stored path, system folders for bare
+    // VB6 file names, registered type-library path by GUID).
+    reference.ResolveExistingPath(projectDirectory);
 
 static async Task<ProjectInputs> LoadInputs(string inputPath)
 {

@@ -1018,6 +1018,31 @@ Check("activex: .frx property bag round-trip + frm bridge", () =>
         "blob slice to next offset");
     Assert(FrxFile.ParseOffset("08CA") == 0x08CA, "hex offset");
     Assert(FrxFile.FormatOffset(0x08CA) == "08CA", "offset format");
+
+    // Genuine VB6 OleObjectBlob entries are length-prefixed; the
+    // persist payload is tried first (F1Book design-time sheet
+    // state, 2026-12-14), raw VB7 stream second.
+    var payload = new byte[] { 9, 8, 7, 6, 5 };
+    var prefixed = BitConverter.GetBytes(payload.Length)
+        .Concat(payload).ToArray();
+    var candidates = OleObjectBlob.Candidates(prefixed);
+    Assert(candidates.Count == 2 &&
+           candidates[0].SequenceEqual(payload) &&
+           candidates[1].SequenceEqual(prefixed),
+        "length-prefixed blob: payload first, raw second");
+    var prefixedTotal = BitConverter
+        .GetBytes(payload.Length + 4).Concat(payload).ToArray();
+    Assert(OleObjectBlob.Candidates(prefixedTotal)[0]
+               .SequenceEqual(payload),
+        "total-size prefix also stripped");
+    var trailing = prefixed.Concat(new byte[] { 1, 1, 1 })
+        .ToArray();
+    Assert(OleObjectBlob.Candidates(trailing)
+               .Any(c => c.SequenceEqual(payload)),
+        "trailing bytes: declared-size payload offered");
+    Assert(OleObjectBlob.Candidates(payload)[0]
+               .SequenceEqual(payload),
+        "raw VB7 blob tried as-is");
 });
 
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>

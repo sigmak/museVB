@@ -3051,6 +3051,47 @@ Check("registered COM stability: async completion ordering (stale/closed/error)"
                .GetAwaiter().GetResult() &&
            unavailableLoader.Error == "registry unavailable here",
         "unavailable reason published");
+
+    // Immediate list (2026-12-14): shared cache serves memory,
+    // then disk, background refresh only when stale; a failing
+    // refresh never empties the cached list.
+    var cacheDir = NewTempDir();
+    var diskPath = Path.Combine(cacheDir, "registered-com.json");
+    var now = DateTimeOffset.UtcNow;
+    var scans = 0;
+    var counting = new FixtureComSource(() =>
+    {
+        scans++;
+        return OneControl("CachedGauge");
+    });
+    var cache = new RegisteredComCache(diskPath, () => now);
+    Assert(cache.Catalog is null, "no cache before first scan");
+    var fresh = cache.RefreshAsync(counting)
+        .GetAwaiter().GetResult();
+    Assert(fresh is not null && scans == 1 &&
+           ReferenceEquals(cache.Catalog, fresh),
+        "first refresh scans and caches");
+    Assert(ReferenceEquals(
+               cache.RefreshAsync(counting)
+                   .GetAwaiter().GetResult(), fresh) &&
+           scans == 1,
+        "fresh cache: reopening does not rescan");
+    var reopened = new RegisteredComCache(diskPath, () => now);
+    Assert(reopened.Catalog is { } fromDisk &&
+           fromDisk.Components.Any(
+               c => c.Name.Contains("CachedGauge")),
+        "disk cache serves first dialog after IDE restart");
+    now = now.AddMinutes(11);
+    Assert(reopened.IsStale, "cache stale after 10 minutes");
+    var failing = new FixtureComSource(
+        () => throw new InvalidOperationException("boom"));
+    Assert(reopened.RefreshAsync(failing, force: true)
+               .GetAwaiter().GetResult() is not null,
+        "failing refresh keeps cached list");
+    var seededLoader = new RegisteredComLoader();
+    Assert(seededLoader.Seed(reopened.Catalog!) &&
+           seededLoader.Shown("", controlsOnly: false).Count > 0,
+        "dialog loader seeds cached rows immediately");
 });
 
 
@@ -3525,6 +3566,175 @@ Check("ocx: model load failure surfaces as diagnostic", () =>
     {
         Directory.Delete(dir, recursive: true);
     }
+});
+
+Check("ocx: existing VB6 control resolves despite library-name mismatch", () =>
+{
+    // 2026-12-14 user test: x64 IDE -> publish/restart x86 IDE ->
+    // pre-existing OCX controls were rectangle placeholders and the
+    // reference showed "(missing)"; only a freshly placed toolbox
+    // control hosted for real. Two identity mismatches:
+    //  (1) .frm library part != type library internal name
+    //      (FPUSpreadADO.fpSpread vs library FPSpreadADO,
+    //       F1BookCtl.F1Book vs library TTF160) — exact match
+    //      failed, VB7Ocx.<Name> toolbox type matched anyway.
+    //  (2) Object= bare file name (TTF16.OCX) resolved only
+    //      against the project folder for the "(missing)" marker,
+    //      while model loading searched SysWOW64.
+    static AxTypeLibrary Lib(string name, params string[] classes) =>
+        new(name, Guid.NewGuid(), "1.0",
+            $@"C:\Windows\SysWOW64\{name}.OCX", AxBitness.X86,
+            classes.Select(c => new AxCoClass(c, Guid.NewGuid()))
+                .ToList());
+    var libraries = new[]
+    {
+        Lib("FPSpreadADO", "fpSpread"),
+        Lib("TTF160", "F1Book"),
+        Lib("MSFlexGridLib", "MSFlexGrid"),
+    };
+    Assert(AxModelLookup.Find(libraries, "FPUSpreadADO.fpSpread")
+               is { Library.Name: "FPSpreadADO" },
+        "library-name variant resolves by unique coclass name");
+    Assert(AxModelLookup.Find(libraries, "F1BookCtl.F1Book")
+               is { Library.Name: "TTF160" },
+        "F1BookCtl.F1Book resolves to TTF160 library");
+    Assert(AxModelLookup.Find(libraries, "MSFlexGridLib.MSFlexGrid")
+               is { Library.Name: "MSFlexGridLib" },
+        "exact library+coclass still resolves");
+    Assert(AxModelLookup.Find(libraries, "VB7Ocx.F1Book")
+               is { Library.Name: "TTF160" },
+        "toolbox VB7Ocx type still resolves");
+    Assert(AxModelLookup.Find(libraries, "Acme.NoSuchControl")
+               is null,
+        "unknown coclass stays unresolved (placeholder + reason)");
+
+    // Exact match wins; ambiguous short name does not guess.
+    var ambiguous = new[]
+    {
+        Lib("LibA", "Grid"), Lib("LibB", "Grid"),
+    };
+    Assert(AxModelLookup.Find(ambiguous, "LibB.Grid")
+               is { Library.Name: "LibB" },
+        "exact match wins among same-named coclasses");
+    Assert(AxModelLookup.Find(ambiguous, "OtherLib.Grid") is null,
+        "ambiguous coclass short name does not guess");
+
+    // Reference file resolution: bare Object= name found in the
+    // (fake) Windows system folder -> not "(missing)".
+    var root = Directory.CreateDirectory(Path.Combine(
+        Path.GetTempPath(),
+        "vb7-ocx-resolve-" + Guid.NewGuid().ToString("N"))).FullName;
+    try
+    {
+        var projectDir = Directory.CreateDirectory(
+            Path.Combine(root, "proj")).FullName;
+        var windowsDir = Directory.CreateDirectory(
+            Path.Combine(root, "Windows")).FullName;
+        var sysWow = Directory.CreateDirectory(
+            Path.Combine(windowsDir, "SysWOW64")).FullName;
+        var ocx = Path.Combine(sysWow, "TTF16.OCX");
+        File.WriteAllBytes(ocx, new byte[] { 0x4D, 0x5A });
+        Assert(ProjectReference.TryParseVbpLine("Object",
+                   "{11111111-2222-3333-4444-555555555555}#1.0#0; " +
+                   "TTF16.OCX", out var reference),
+            "VB6 Object= line parses");
+        var resolved = reference.ResolveExistingPathCore(
+            projectDir, File.Exists, windowsDir, () => null);
+        Assert(resolved == ocx,
+            "bare OCX name resolves in SysWOW64: " + resolved);
+        // Registered type-library path is the last resort.
+        var registered = Path.Combine(root, "elsewhere.ocx");
+        File.WriteAllBytes(registered, new byte[] { 0x4D, 0x5A });
+        File.Delete(ocx);
+        Assert(reference.ResolveExistingPathCore(
+                   projectDir, File.Exists, windowsDir,
+                   () => registered) == registered,
+            "registered typelib path resolves when file moved");
+        Assert(reference.ResolveExistingPathCore(
+                   projectDir, File.Exists, windowsDir,
+                   () => null) is null,
+            "truly absent OCX stays missing");
+        // .NET references never resolve through system folders.
+        var dll = new ProjectReference(
+            ReferenceKind.DotNetAssembly, "TTF16", "TTF16.OCX");
+        File.WriteAllBytes(ocx, new byte[] { 0x4D, 0x5A });
+        Assert(dll.ResolveExistingPathCore(
+                   projectDir, File.Exists, windowsDir,
+                   () => registered) is null,
+            ".NET reference does not use OCX resolution");
+    }
+    finally
+    {
+        Directory.Delete(root, recursive: true);
+    }
+});
+
+Check("ide: launcher picks IDE bitness from project OCX references", () =>
+{
+    // 2026-12-14: VS2026 build produces both IDEs side by side
+    // (ide\win-x86 + ide\win-x64 + VB7.Launcher.exe); opening a
+    // project selects win-x86 for 32-bit OCX, win-x64 otherwise.
+    // No publish-on-demand.
+    Assert(IdeLauncher.DecideBitness(
+               new[] { AxBitness.X86 }) == AxBitness.X86,
+        "32-bit OCX project -> win-x86 IDE");
+    Assert(IdeLauncher.DecideBitness(
+               new[] { AxBitness.X64 }) == AxBitness.X64,
+        "64-bit OCX project -> win-x64 IDE");
+    Assert(IdeLauncher.DecideBitness(
+               Array.Empty<AxBitness>()) == AxBitness.X64,
+        "no OCX -> win-x64 IDE");
+    Assert(IdeLauncher.DecideBitness(
+               new[] { AxBitness.Unknown }) == AxBitness.X64,
+        "unknown bitness alone does not force win-x86");
+
+    var root = @"C:\vb7\ide";
+    string[] Existing(params string[] paths) => paths;
+    bool Exists(string p) => Existing(
+        Path.Combine(root, "win-x86", "VB7.IDE.dll"),
+        Path.Combine(root, "win-x64", "VB7.IDE.dll"),
+        @"C:\Program Files (x86)\dotnet\dotnet.exe",
+        @"C:\Program Files\dotnet\dotnet.exe").Contains(p);
+    string? Env(string name) => name switch
+    {
+        "VB7_DOTNET_X86" => @"C:\Program Files (x86)\dotnet\dotnet.exe",
+        "VB7_DOTNET_X64" => @"C:\Program Files\dotnet\dotnet.exe",
+        "ProgramFiles(x86)" => @"C:\Program Files (x86)",
+        "ProgramFiles" => @"C:\Program Files",
+        _ => null,
+    };
+    var x86 = IdeLauncher.Plan(root,
+        new[] { AxBitness.X86 }, Exists, Env);
+    Assert(x86.RuntimeId == "win-x86" && x86.Error is null &&
+           x86.IdePath!.Contains("win-x86") &&
+           x86.LaunchViaDotnetHost &&
+           x86.DotnetHostPath!.Contains("(x86)"),
+        "32-bit OCX launches sibling win-x86 IDE dll via x86 host");
+    var x64 = IdeLauncher.Plan(root,
+        Array.Empty<AxBitness>(), Exists, Env);
+    Assert(x64.RuntimeId == "win-x64" && x64.Error is null &&
+           x64.IdePath!.Contains("win-x64"),
+        "plain project launches sibling win-x64 IDE");
+    var missing = IdeLauncher.Plan(root,
+        new[] { AxBitness.X86 }, _ => false, Env);
+    Assert(missing.Error is not null &&
+           missing.Error.Contains("Visual Studio 2026"),
+        "missing IDE build says exactly how to produce both IDEs");
+
+    // Relaunch from inside one IDE finds the sibling dll build
+    // (no publish) instead of the cache/publish path.
+    var plan = OcxIdeRelaunch.Plan(
+        new[] { AxBitness.X86 }, AxBitness.X64,
+        Path.Combine(root, "win-x64"),
+        fileExists: Exists, getEnvironmentVariable: Env,
+        cacheDirectory: @"C:\cache",
+        dotnetHostPath: @"C:\Program Files (x86)\dotnet\dotnet.exe",
+        dotnetHostChecked: true);
+    Assert(plan.Action == OcxRelaunchAction.Relaunch &&
+           plan.IdeExePath!.Contains("win-x86") &&
+           plan.LaunchViaDotnetHost &&
+           plan.PublishCommand is null,
+        "x64 IDE relaunches into sibling win-x86 dll, no publish");
 });
 
 Check("ocx: synthetic PE bitness detection", () =>

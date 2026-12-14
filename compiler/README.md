@@ -90,6 +90,15 @@ publish\designer\VB7.Designer.exe ..\examples\01-Calculator\Form1.frm
 # (퍼블리시/빌드 시 자동으로 복사됨). .frm 옆의 .vbp가 있으면
 # 프로젝트 단위로, 없으면 폼 단독으로 컴파일한다.
 # 통합 IDE (Windows + .NET 10 Desktop Runtime에서 실행):
+# Visual Studio 2026: compiler\VB7.slnx를 열고 VB7.IDE를 빌드하면
+# 32비트/64비트 IDE가 함께 만들어진다
+# (src\VB7.IDE\bin\<구성>\ide\win-x86 + ide\win-x64, 런처 포함).
+# 프로젝트는 런처로 여는 것이 기본이다: 32비트 OCX 프로젝트는
+# win-x86 IDE, 그 외에는 win-x64 IDE가 자동으로 열린다
+# (열 때 publish하지 않는다). 32비트 OCX 디자인에는 32비트
+# .NET 10 Desktop Runtime도 설치되어 있어야 한다.
+src\VB7.IDE\bin\Debug\ide\VB7.Launcher.exe ..\examples\01-Calculator\Calculator.vbp
+# 명령줄 publish도 그대로 된다:
 dotnet publish src/VB7.IDE -c Release -r win-x64 --self-contained false -o publish/ide
 publish\ide\VB7.IDE.exe ..\examples\01-Calculator\Calculator.vbp
 # 인자 없이 실행하면 새 프로젝트 대화상자가 뜬다 (Create /
@@ -309,7 +318,7 @@ File.WriteAllText("a.txt", names(0))
   162,304 bytes + `VB7.Designer.dll` 56,832 + `VB7.Designer.Core.dll`
   54,272. 폴더 전체는 약 11.4MB인데 대부분 Roslyn(9.7MB, 컴파일러
   코어 참조 때문)이다.
-- IdeCheck 97/97: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
+- IdeCheck 99/99: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
   보존, 새 프로젝트 템플릿 WinForms 컴파일, 폼/모듈/클래스 추가·
   삭제·이름 변경(파일+.vbp+Attribute 동시), 시작 폼/프로젝트 속성,
   Save All 후 재열기, 토크나이저(무손실, 겹따옴표 문자열, &H),

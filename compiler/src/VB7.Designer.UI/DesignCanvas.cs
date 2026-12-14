@@ -1657,7 +1657,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             control.Name, control.TypeName,
             ModelPresent: model is not null,
             ModelDiagnostic: model is null
-                ? string.Join("; ", _session.ActiveXDiagnostics)
+                ? _session.ActiveXDiagnostics.Count > 0
+                    ? string.Join("; ", _session.ActiveXDiagnostics)
+                    : _session.ActiveXTypeLibraries.Count > 0
+                        // Models loaded but none provides this type:
+                        // name them, so the placeholder says what is
+                        // actually referenced instead of a generic
+                        // "add the OCX and reopen".
+                        ? $"no referenced type library provides " +
+                          $"'{control.TypeName}' (loaded: " +
+                          string.Join(", ", _session
+                              .ActiveXTypeLibraries
+                              .Select(l => l.Name)) + ")"
+                        : null
                 : null,
             OcxBitness: bitness,
             ProcessBitness: PeBitness.CurrentProcess,

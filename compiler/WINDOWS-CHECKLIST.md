@@ -164,6 +164,10 @@ Windows 10/11에서 직접 확인해야 하는 항목을 한곳에 모은 것이
       오류를 명확히 낸다
 - [ ] 코드에서 `DotNet.Call("내.타입", "메서드", ...)`로 참조
       어셈블리 타입을 호출해 동작한다
+- [ ] COM/OCX 탭을 열면 설치된 OCX/DLL 목록이 즉시 뜬다
+      (2026-12-14: 메모리/디스크 캐시 + IDE 시작 시 백그라운드
+      레지스트리 갱신; 이미 쓰는 항목 미리 체크, 매번 로딩
+      대기 없음). IDE 재시작 후 첫 열람도 즉시인지 확인
 - [ ] COM/OCX 탭을 열면 잠시 후 등록된 COM/OCX 목록이 뜬다
       (이름/버전/32-bit·64-bit 표시/경로). MSCOMCTL.OCX 같은
       32비트 OCX가 32-bit로 보이고, 검색(예: "common controls")과
@@ -388,6 +392,16 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       알림+OCX 창 포커스를 하도록 수정. F1Book 내부 편집에서
       셀 클릭 선택, 헤더, 시트명 탭 전환, 키보드 입력이
       되는지 재확인)
+- [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
+      VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
+      IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX
+      프로젝트(F1Book/TTF16, fpSpread)를 런처로 열면 win-x86
+      IDE가 바로 열리고(publish 대기 없음), 기존 컨트롤이
+      placeholder가 아닌 실제 모습으로 표시되며 참조에
+      "(missing)"이 붙지 않는지 확인. 일반 프로젝트는 win-x64
+      IDE로 열리는지, x64 IDE에서 32비트 OCX 프로젝트를 열면
+      옆 폴더 win-x86 IDE로 재시작 제안이 publish 없이
+      동작하는지 확인)
 - [ ] **OCX 컨테이너 계약** (2026-12-14: 계약 전체 점검 —
       `OCX-CONTAINER-CONTRACT.md`). x86 IDE에서 fpSpread 폼을
       열면 실제 Spread가 표시되고(UserMode=False ambient),
@@ -409,7 +423,12 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       ByRef Cancel 이벤트에서 Cancel=True가 편집을 막는다
 - [ ] 폼을 저장했다 다시 열면 OCX 속성값이 유지된다(.frm 왕복)
 - [ ] VB6에서 만든 .frm+.frx(OleObjectBlob 있음)를 열면 디자인
-      타임 속성 상태가 실제 컨트롤에 로드된다
+      타임 속성 상태가 실제 컨트롤에 로드된다. 특히 F1Book
+      시트에 엑셀 폼이 로드되어 보이는 VB6 프로젝트를 win-x86
+      IDE로 열면 그 모습 그대로 표시되고(빈 시트 아님),
+      저장 후 다시 열어도 유지되는지 확인 (2026-12-14 수용
+      기준: VB6 .frx 길이 접두사를 벗긴 payload를
+      IPersistStreamInit에 로드하도록 수정)
 - [ ] 64비트 IDE로 같은 프로젝트를 열면 32비트 OCX는 이유와
       win-x86 안내 배너가 있는 플레이스홀더로 그려지고 IDE가
       죽지 않는다. Make 결과 exe는 그래도 win-x86이다
