@@ -30,6 +30,75 @@ public
 #endif
 static class OleObjectBlob
 {
+    // VB7-tagged persisted state for the persistence interfaces
+    // whose bytes are not self-identifying. IPersistStorage
+    // produces an OLE compound file (magic below, stored raw so
+    // a genuine VB6 storage blob is recognised too) and
+    // IPersistStreamInit/IPersistStream produce the raw stream
+    // VB6 stored; IPersistFile produces an arbitrary vendor file
+    // (F1Book workbook, fpSpread sheet file, ...), so VB7 wraps
+    // it: "VB7OCX1" + kind byte 'F' + payload. LoadOcxBlob
+    // unwraps before handing the payload to IPersistFile::Load.
+    private static readonly byte[] TagMagic =
+        "VB7OCX1"u8.ToArray();
+    private static readonly byte[] CompoundMagic =
+        { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+
+    /// <summary>True when the payload is an OLE compound file
+    /// (IPersistStorage state), allowing for the VB6 .frx
+    /// length prefix in front of it.</summary>
+    public static bool IsCompoundFile(byte[] slice) =>
+        Candidates(slice).Any(candidate =>
+            candidate.Length >= CompoundMagic.Length &&
+            candidate.AsSpan(0, CompoundMagic.Length)
+                .SequenceEqual(CompoundMagic));
+
+    /// <summary>The compound-file payload (length prefix
+    /// stripped), or null when this is not storage state.</summary>
+    public static byte[]? CompoundPayload(byte[] slice) =>
+        Candidates(slice).FirstOrDefault(candidate =>
+            candidate.Length >= CompoundMagic.Length &&
+            candidate.AsSpan(0, CompoundMagic.Length)
+                .SequenceEqual(CompoundMagic));
+
+    /// <summary>Wrap IPersistFile bytes for .frx storage.</summary>
+    public static byte[] WrapFileState(byte[] payload)
+    {
+        var result = new byte[TagMagic.Length + 1 + payload.Length];
+        TagMagic.CopyTo(result, 0);
+        result[TagMagic.Length] = (byte)'F';
+        payload.CopyTo(result, TagMagic.Length + 1);
+        return result;
+    }
+
+    /// <summary>Unwrap IPersistFile bytes; null when the blob
+    /// is not VB7-tagged file state.</summary>
+    public static byte[]? UnwrapFileState(byte[] slice)
+    {
+        foreach (var candidate in Candidates(slice))
+            if (candidate.Length > TagMagic.Length + 1 &&
+                candidate.AsSpan(0, TagMagic.Length)
+                    .SequenceEqual(TagMagic) &&
+                candidate[TagMagic.Length] == (byte)'F')
+                return candidate[(TagMagic.Length + 1)..];
+        return null;
+    }
+
+    /// <summary>Short content fingerprint for Output-log
+    /// comparison of entry/exit/stored blobs (FNV-1a; identity
+    /// check only, not security).</summary>
+    public static string Fingerprint(byte[]? bytes)
+    {
+        if (bytes is null) return "none";
+        var hash = 14695981039346656037UL;
+        foreach (var b in bytes)
+        {
+            hash ^= b;
+            hash *= 1099511628211UL;
+        }
+        return $"{bytes.Length} bytes #{hash:x16}";
+    }
+
     public static IReadOnlyList<byte[]> Candidates(byte[] slice)
     {
         var result = new List<byte[]>();

@@ -3941,6 +3941,12 @@ Check("ocx sync: internal-edit blob survives exit + reopen",
                result.BlobChanged,
             "exit capture retried and blob synced: " +
             string.Join(",", result.Changed));
+        Assert(result.Diagnostics.Any(d =>
+                   d.Contains("exit capture") &&
+                   d.Contains(OleObjectBlob.Fingerprint(edited)) &&
+                   d.Contains("snapshot capture failed")),
+               "blob decision logged with fingerprints: " +
+               string.Join(" | ", result.Diagnostics));
         Assert(session.ReadFrxBlob(
                    sheet.GetProperty("OleObjectBlob")!)!
                    .SequenceEqual(edited),

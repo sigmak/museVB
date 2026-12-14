@@ -398,7 +398,15 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       종료 동기화를 UIDeactivate 전에 하도록 수정. F1Book
       내부 편집에서 셀 입력 → Esc/바깥 클릭 → 재진입 시
       입력이 남아 있는지, 디자이너 창 입력도 같은지,
-      저장 후 다시 열어도 유지되는지 재확인)
+      저장 후 다시 열어도 유지되는지 재확인. 2026-12-14
+      재후속: fpSpread 로그에서 IPersistStream Save가
+      E_FAIL(0x80004005)로 확정돼 IPersistStorage →
+      스트림 → IPersistPropertyBag → IPersistFile 폴백
+      체인과 시도별 로그(인터페이스/HRESULT/바이트/지문),
+      재구성 시 라이브 호스트 보존을 추가. fpSpread/F1Book
+      내부 편집 입력 → 종료 → 재진입 유지와, Output 로그의
+      persist 캡처 줄에서 어느 인터페이스가 상태를 맡았는지
+      재확인)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX

@@ -448,20 +448,59 @@ public static class OcxPropertySync
                     var provenChange = snapshot is null ||
                         changed.Count > 0 || differsFromSnapshot ||
                         snapshot.Blob is null;
+                    diagnostics.Add(
+                        $"{control.Name}.OleObjectBlob: exit " +
+                        $"capture {OleObjectBlob.Fingerprint(blob)}; " +
+                        "snapshot " +
+                        OleObjectBlob.Fingerprint(snapshot?.Blob) +
+                        (snapshot?.BlobFailure is { } blobFailure
+                            ? $" (snapshot capture failed: " +
+                              $"{blobFailure})"
+                            : "") +
+                        "; stored " +
+                        OleObjectBlob.Fingerprint(existingBytes) +
+                        $"; differsFromModel={differsFromModel} " +
+                        $"differsFromSnapshot=" +
+                        $"{differsFromSnapshot} " +
+                        $"provenChange={provenChange} " +
+                        $"scalarChanged={changed.Count}");
                     if (differsFromModel && provenChange)
                     {
                         edits.Add(new OcxSyncEdit("OleObjectBlob",
                             OcxSyncAction.SetBlob, Blob: blob));
                         changed.Add("OleObjectBlob");
                         blobChanged = true;
+                        diagnostics.Add(
+                            $"{control.Name}.OleObjectBlob: " +
+                            "captured state will be written to " +
+                            ".frx (document dirty until save)");
                     }
-                    else unchanged++;
+                    else
+                    {
+                        unchanged++;
+                        diagnostics.Add(
+                            $"{control.Name}.OleObjectBlob: " +
+                            "captured state NOT written (" +
+                            (!differsFromModel
+                                ? "identical to stored blob"
+                                : "no proven change versus " +
+                                  "snapshot") +
+                            "); live host state is preserved " +
+                            "in-session regardless");
+                    }
                 }
                 else
                 {
+                    diagnostics.Add(
+                        $"{control.Name}.OleObjectBlob: capture " +
+                        "produced no state (storage/stream/bag/" +
+                        "file all unavailable or empty); stored " +
+                        "blob left alone, live host preserved " +
+                        "in-session");
                     skipped.Add(("OleObjectBlob",
-                        "control has no IPersistStream/" +
-                        "IPersistPropertyBag state"));
+                        "control has no IPersistStorage/" +
+                        "IPersistStream/IPersistPropertyBag/" +
+                        "IPersistFile state"));
                 }
             }
             catch (Exception ex)
