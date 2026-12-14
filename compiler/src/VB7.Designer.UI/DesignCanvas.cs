@@ -11,7 +11,9 @@ namespace VB7.Designer;
 // like the compiled program. All edits go through DesignerSession in
 // twips; this class only converts twips<->pixels (15 twips/px at
 // 96 DPI, times zoom) and translates mouse gestures into session
-// calls (select / drag-move / handle-resize / rubber-band / drop).
+// calls (select / drag-move / handle-resize / rubber-band / drop /
+// VB6 toolbox placement: tool click arms, click/drag on the form
+// places the drawn rectangle, Esc/right-click back to Pointer).
 //
 // Menus and timers have no runtime visual: menus render as a menu bar
 // strip under the form title bar, timers as a labeled placeholder.
@@ -87,6 +89,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     // OLE palette drag in progress: mouse messages belong to
     // the drag-drop machinery, not the gesture filter.
     private bool _paletteDragActive;
+    // VB6 toolbox placement (2026-12-15): a toolbox click arms
+    // a tool here; the next click/drag on the form places it
+    // (drawn rectangle, or default size on a plain click), then
+    // the tool returns to the Pointer. Esc/right-click cancels.
+    // State + rectangle math: ToolboxPlacement (Designer.Core).
+    private readonly ToolboxToolState _toolboxTool = new();
+    private Panel? _placementPanel;
+    private Point _placementStartPx;   // form-client pixels
+    private FrmControl? _placementParent;
+    private Point _placementOriginPx;  // parent top-left, client px
+    private FrmControl? _placementClicked;
+    private bool _placementDragging;
+    private DateTime _lastPlacementAt = DateTime.MinValue;
     // OCX internal-edit mode (VB6-like): state machine in
     // Designer.Core; snapshot taken on entry, synced on exit.
     private readonly OcxInternalEditMachine _internalEdit = new();
@@ -121,6 +136,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// <summary>Context-menu "Properties": the shell focuses the
     /// Object Inspector for this control.</summary>
     public event Action<FrmControl>? PropertiesRequested;
+
+    /// <summary>The armed toolbox tool changed (null = Pointer):
+    /// placement completed/cancelled, or a tool was armed. The
+    /// shell syncs the palette highlight and status text.</summary>
+    public event Action<PaletteItem?>? ToolboxToolChanged;
 
     /// <summary>OCX hosting attempt results (hosted real control /
     /// placeholder + specific reason / activation failure). The IDE
@@ -370,7 +390,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private bool EnterOcxInternalEdit(FrmControl control,
         VbAxHost? host)
     {
-        if (host is null || _gesture.IsActive) return false;
+        if (host is null || _gesture.IsActive ||
+            _toolboxTool.IsArmed)
+            return false;
         if (!_internalEdit.TryEnter(control, hostedOcx: true))
             return false;
         OcxBreadcrumb.Mark(
@@ -538,6 +560,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         BackColor = Theme.Background;
         AllowDrop = true;
         TabStop = true; // keyboard focus for Esc-cancel during drags
+        MouseDown += OnCanvasMouseDown;
         MouseMove += OnMouseMove;
         MouseUp += OnMouseUp;
         _session.Changed += OnSessionChanged;
@@ -656,6 +679,18 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             }
             return false; // OCX owns mouse/keyboard/cursor
         }
+        // Toolbox placement: Esc returns to the Pointer tool
+        // wherever focus sits in this window (palette button,
+        // canvas, inspector) — VB6. A modal dialog keeps its Esc.
+        if (_toolboxTool.IsArmed &&
+            (m.Msg == 0x0100 || m.Msg == 0x0104) &&
+            m.WParam.ToInt64() == 0x1B &&
+            FindForm() is { } ownerForm &&
+            Form.ActiveForm == ownerForm)
+        {
+            CancelToolboxTool();
+            return true;
+        }
         var kind = m.Msg switch
         {
             WmSetCursor => DesignerMouseMessage.SetCursor,
@@ -673,6 +708,33 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // Palette drag-drop owns the mouse until the drop.
         if (_paletteDragActive && !_gesture.IsActive)
             return false;
+        // Placement drag running: same mouse ownership as a
+        // move/resize gesture — tracked by screen position over
+        // any window (a real OCX under the rectangle must not
+        // eat the move/up), crosshair locked, other buttons
+        // swallowed.
+        if (_placementDragging)
+        {
+            switch (kind)
+            {
+                case DesignerMouseMessage.Move:
+                    UpdatePlacement(
+                        _client.PointToClient(MousePosition),
+                        (m.WParam.ToInt64() & MkLButton) != 0
+                            ? MouseButtons.Left
+                            : MouseButtons.None);
+                    return true;
+                case DesignerMouseMessage.LeftUp:
+                    FinishPlacement(
+                        _client.PointToClient(MousePosition));
+                    return true;
+                case DesignerMouseMessage.SetCursor:
+                    Cursor.Current = Cursors.Cross;
+                    return true;
+                default:
+                    return true;
+            }
+        }
         if (_gesture.IsActive)
         {
             // Gesture running: the designer owns the mouse for
@@ -725,6 +787,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             if (kind == DesignerMouseMessage.SetCursor)
             {
+                if (_toolboxTool.IsArmed)
+                {
+                    Cursor.Current = Cursors.Cross;
+                    return true;
+                }
                 var adornPoint =
                     adornment.PointToClient(MousePosition);
                 UpdateHover(adornment, new MouseEventArgs(
@@ -738,6 +805,35 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (FindMouseOwner(m.HWnd, MousePosition) is not { } owner)
             return false; // not ours: normal delivery
         var (control, visual, target) = owner;
+        // Armed toolbox tool over a designed control (incl. a
+        // real OCX's foreign window): the click draws/places the
+        // new control instead of selecting/moving this one, the
+        // cursor is the placement crosshair, right-click cancels
+        // back to the Pointer (VB6).
+        if (_toolboxTool.IsArmed)
+        {
+            switch (kind)
+            {
+                case DesignerMouseMessage.LeftDown:
+                    TryBeginPlacement(MousePosition, control);
+                    return true;
+                case DesignerMouseMessage.RightDown:
+                    CancelToolboxTool();
+                    return true;
+                case DesignerMouseMessage.Move:
+                case DesignerMouseMessage.SetCursor:
+                    Cursor.Current = Cursors.Cross;
+                    return true;
+                case DesignerMouseMessage.LeftDoubleClick:
+                case DesignerMouseMessage.LeftUp:
+                case DesignerMouseMessage.RightUp:
+                case DesignerMouseMessage.ContextMenu:
+                case DesignerMouseMessage.Wheel:
+                    return true;
+                default:
+                    return false;
+            }
+        }
         var action = CanvasMouseRouting.Decide(kind, target,
             gestureActive: false);
         switch (action)
@@ -834,6 +930,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void ApplyDesignerCursor(FrmControl control,
         Control visual, Point screenPoint)
     {
+        if (_toolboxTool.IsArmed)
+        {
+            visual.Cursor = Cursors.Cross;
+            Cursor.Current = Cursors.Cross;
+            return;
+        }
         var point = visual.PointToClient(screenPoint);
         var handle = ResizeHitAt(visual, new MouseEventArgs(
             MouseButtons.None, 0, point.X, point.Y, 0), out _);
@@ -991,6 +1093,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void ShowDesignerContextMenu(FrmControl control,
         Control? visual)
     {
+        // Right-click with a tool armed cancels the tool (VB6);
+        // it never opens the designer menu mid-placement.
+        if (_toolboxTool.IsArmed)
+        {
+            CancelToolboxTool();
+            return;
+        }
         if (!_session.IsSelected(control))
             _session.Select(control);
         Focus();
@@ -1307,8 +1416,369 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         }
     }
 
+    // ---- VB6 toolbox placement -------------------------------------
+    //
+    // Toolbox click arms a tool; click/drag on the form places
+    // it; placement returns to the Pointer. Toolbox double-click
+    // adds centered. Drag-drop from the palette is unchanged
+    // (drop at cursor, default size) and also returns to the
+    // Pointer. Tray/menu/child items place by click on the
+    // form/tray/parent instead of a drawn rectangle, so OCX,
+    // custom and tray entries all keep working.
+
+    /// <summary>The armed toolbox tool, or null (Pointer).</summary>
+    public PaletteItem? ArmedToolboxTool => _toolboxTool.Selected;
+
+    /// <summary>Arm a toolbox tool (palette click), or disarm
+    /// with null (Pointer row). Any running gesture/placement
+    /// drag is abandoned first.</summary>
+    public void ArmToolboxTool(PaletteItem? item)
+    {
+        if (_internalEdit.IsEditing)
+            ExitOcxInternalEdit(
+                OcxInternalEditExit.SessionChanged);
+        if (_gesture.IsActive) CancelGesture();
+        AbandonPlacementDrag();
+        if (item is null)
+        {
+            if (_toolboxTool.Cancel() is not null)
+                ToolboxToolChanged?.Invoke(null);
+        }
+        else if (_toolboxTool.Select(item))
+        {
+            ToolboxToolChanged?.Invoke(item);
+        }
+        if (item is null) ResetPlacementCursors();
+        else
+        {
+            Cursor = Cursors.Cross;
+            Focus();
+        }
+    }
+
+    /// <summary>Esc/right-click: back to the Pointer tool,
+    /// abandoning any placement drag in progress.</summary>
+    public void CancelToolboxTool()
+    {
+        AbandonPlacementDrag();
+        if (_toolboxTool.Cancel() is not null)
+            ToolboxToolChanged?.Invoke(null);
+        ResetPlacementCursors();
+    }
+
+    /// <summary>Toolbox double-click: add centered at the
+    /// default size and return to the Pointer.</summary>
+    public void PlaceToolboxToolCentered(PaletteItem item)
+    {
+        AbandonPlacementDrag();
+        _toolboxTool.CompletePlacement();
+        _session.AddControlCentered(item);
+        _lastPlacementAt = DateTime.UtcNow;
+        ResetPlacementCursors();
+        ToolboxToolChanged?.Invoke(null);
+        Focus();
+    }
+
+    private void AbandonPlacementDrag()
+    {
+        _placementDragging = false;
+        _placementParent = null;
+        _placementClicked = null;
+        if (_placementPanel is not null)
+        {
+            _placementPanel.Parent?.Controls.Remove(
+                _placementPanel);
+            _placementPanel.Dispose();
+            _placementPanel = null;
+        }
+        Capture = false;
+    }
+
+    /// <summary>Clear placement crosshairs left on visuals by
+    /// hover routing; the next hover re-decides each cursor.</summary>
+    private void ResetPlacementCursors()
+    {
+        Cursor = Cursors.Default;
+        Cursor.Current = Cursors.Default;
+        foreach (var visual in _visuals.Values)
+            if (visual.Cursor == Cursors.Cross)
+                visual.Cursor = Cursors.Default;
+        foreach (var surface in new Control[]
+                 { _surface, _header, _menuBar, _client, _tray })
+            if (surface.Cursor == Cursors.Cross)
+                surface.Cursor = Cursors.Default;
+    }
+
+    /// <summary>Known placement containers: the form, Frame,
+    /// PictureBox, TabPage, SplitterPanel, and custom controls
+    /// whose base type is a container. An existing OCX/custom
+    /// control under the point is NOT a parent — drawing over
+    /// fpSpread places the new control on the form in front of
+    /// it, never nested inside the OCX.</summary>
+    private bool IsPlacementContainer(FrmControl control)
+    {
+        if (control.IsForm ||
+            control.ShortType is "Frame" or "PictureBox" or
+                "TabPage" or "SplitterPanel")
+            return true;
+        if (!CustomControlType.IsCustom(control.TypeName) ||
+            _session.IsCustomNonVisual(control))
+            return false;
+        var baseType = _session.CustomInfoFor(control)
+            ?.BaseTypeName ?? "";
+        return baseType.Contains("Panel") ||
+               baseType.Contains("UserControl") ||
+               baseType.Contains("ContainerControl") ||
+               baseType.Contains("GroupBox") ||
+               baseType.Contains("TabPage") ||
+               baseType.Contains("SplitContainer");
+    }
+
+    /// <summary>Innermost placement container under a
+    /// form-client point, with its origin in client pixels.
+    /// A point on a TabControl header strip resolves to its
+    /// selected page, as palette drop always did.</summary>
+    private (FrmControl Parent, Point OriginPx)
+        FindPlacementParent(Point clientPoint)
+    {
+        var parent = _session.Document.Root;
+        var origin = Point.Empty;
+        var bestArea = long.MaxValue;
+        foreach (var candidate in _session.Document.AllControls()
+                     .Where(IsPlacementContainer))
+        {
+            if (candidate.IsForm) continue;
+            if (!_visuals.TryGetValue(candidate, out var visual) ||
+                !IsShown(visual))
+                continue;
+            var candidateOrigin = _client.PointToClient(
+                visual.PointToScreen(Point.Empty));
+            var rect = new Rectangle(candidateOrigin, visual.Size);
+            var area = (long)rect.Width * rect.Height;
+            if (rect.Contains(clientPoint) && area < bestArea)
+            {
+                bestArea = area;
+                parent = candidate;
+                origin = candidateOrigin;
+            }
+        }
+        if (parent.IsForm)
+        {
+            foreach (var tabs in _session.Document.AllControls()
+                         .Where(c => c.ShortType == "TabControl"))
+            {
+                if (!_visuals.TryGetValue(tabs, out var tabsVisual) ||
+                    tabsVisual is not TabControl tabControl)
+                    continue;
+                var tabsOrigin = _client.PointToClient(
+                    tabsVisual.PointToScreen(Point.Empty));
+                if (!new Rectangle(tabsOrigin, tabsVisual.Size)
+                        .Contains(clientPoint))
+                    continue;
+                if (tabControl.SelectedTab?.Tag is FrmControl page &&
+                    _visuals.TryGetValue(page, out var pageVisual))
+                {
+                    parent = page;
+                    origin = _client.PointToClient(
+                        pageVisual.PointToScreen(Point.Empty));
+                }
+                break;
+            }
+        }
+        return (parent, origin);
+    }
+
+    /// <summary>Mouse-down with a tool armed: start the
+    /// placement drag (preview rectangle) when the point is a
+    /// legal placement spot for this kind. Returns false when
+    /// the spot does not apply (header, tray for a visual tool,
+    /// ...) — the tool stays armed and the click does nothing
+    /// else. The parent is decided at the start point, VB6-style:
+    /// drawing from inside a Frame parents into the Frame even
+    /// if the rectangle extends past it.</summary>
+    private bool TryBeginPlacement(Point screenPoint,
+        FrmControl? clicked)
+    {
+        if (_toolboxTool.Selected is not { } item ||
+            _placementDragging || _gesture.IsActive)
+            return false;
+        var kind = _session.PlacementKindFor(item);
+        var clientPoint = _client.PointToClient(screenPoint);
+        var inClient = new Rectangle(Point.Empty, _client.Size)
+            .Contains(clientPoint);
+        var inTray = _tray.Visible && _tray.IsHandleCreated &&
+            new Rectangle(_tray.PointToScreen(Point.Empty),
+                _tray.Size).Contains(screenPoint);
+        switch (kind)
+        {
+            case ToolboxPlacementKind.Draw:
+            case ToolboxPlacementKind.FixedSize:
+                if (!inClient) return false;
+                break;
+            case ToolboxPlacementKind.Tray:
+                if (!inClient && !inTray) return false;
+                break;
+            case ToolboxPlacementKind.ChildItem:
+            case ToolboxPlacementKind.Menu:
+                if (!inClient && clicked is null) return false;
+                break;
+        }
+        _placementStartPx = clientPoint;
+        _placementClicked = clicked;
+        (_placementParent, _placementOriginPx) =
+            FindPlacementParent(clientPoint);
+        _placementDragging = true;
+        _placementPanel = new Panel
+        {
+            BackColor = Theme.AccentSoft,
+            BorderStyle = BorderStyle.FixedSingle,
+            // Never eats mouse: tracking arrives through the
+            // message filter by screen position anyway.
+            Enabled = false,
+            Bounds = PlacementPreviewBounds(clientPoint),
+        };
+        _client.Controls.Add(_placementPanel);
+        _placementPanel.BringToFront();
+        Cursor.Current = Cursors.Cross;
+        Focus();
+        return true;
+    }
+
+    private Rectangle PlacementPreviewBounds(Point clientPoint)
+    {
+        var item = _toolboxTool.Selected;
+        if (item is not null &&
+            _session.PlacementKindFor(item) ==
+                ToolboxPlacementKind.FixedSize)
+            return new Rectangle(_placementStartPx,
+                new Size(Math.Max(8, TwipsToPx(item.DefaultWidth)),
+                    Math.Max(8, TwipsToPx(item.DefaultHeight))));
+        return Rectangle.FromLTRB(
+            Math.Min(_placementStartPx.X, clientPoint.X),
+            Math.Min(_placementStartPx.Y, clientPoint.Y),
+            Math.Max(_placementStartPx.X, clientPoint.X),
+            Math.Max(_placementStartPx.Y, clientPoint.Y));
+    }
+
+    private void UpdatePlacement(Point clientPoint,
+        MouseButtons buttons)
+    {
+        if (!_placementDragging) return;
+        if (buttons != MouseButtons.Left)
+        {
+            // Lost mouse-up: abandon the drag, keep the tool.
+            AbandonPlacementDrag();
+            return;
+        }
+        Cursor.Current = Cursors.Cross;
+        if (_placementPanel is not null)
+            _placementPanel.Bounds =
+                PlacementPreviewBounds(clientPoint);
+    }
+
+    /// <summary>Mouse-up ending a placement drag: place the
+    /// control and return to the Pointer. Releasing outside the
+    /// form client area (draw/fixed/tray) cancels just this
+    /// drag — the tool stays armed for another try.</summary>
+    private void FinishPlacement(Point clientPoint)
+    {
+        if (!_placementDragging ||
+            _toolboxTool.Selected is not { } item)
+        {
+            AbandonPlacementDrag();
+            return;
+        }
+        var kind = _session.PlacementKindFor(item);
+        var startPx = _placementStartPx;
+        var parent = _placementParent ?? _session.Document.Root;
+        var originPx = _placementOriginPx;
+        var clicked = _placementClicked;
+        var inClient = new Rectangle(Point.Empty, _client.Size)
+            .Contains(clientPoint);
+        AbandonPlacementDrag();
+        if (!inClient &&
+            kind is ToolboxPlacementKind.Draw or
+                ToolboxPlacementKind.FixedSize)
+            return; // released outside: tool stays armed
+        _toolboxTool.CompletePlacement();
+        switch (kind)
+        {
+            case ToolboxPlacementKind.Draw:
+            {
+                var rect = ToolboxPlacement.DrawnRectTwips(
+                    startPx.X, startPx.Y,
+                    clientPoint.X, clientPoint.Y,
+                    originPx.X, originPx.Y,
+                    item.DefaultWidth, item.DefaultHeight,
+                    _zoom, _session.GridTwips,
+                    _session.SnapEnabled,
+                    allowFlat: item.ShortType == "Line");
+                _session.AddControl(item, parent,
+                    rect.Left, rect.Top, rect.Width, rect.Height);
+                break;
+            }
+            case ToolboxPlacementKind.FixedSize:
+            {
+                var rect = ToolboxPlacement.DrawnRectTwips(
+                    startPx.X, startPx.Y, startPx.X, startPx.Y,
+                    originPx.X, originPx.Y,
+                    item.DefaultWidth, item.DefaultHeight,
+                    _zoom, _session.GridTwips,
+                    _session.SnapEnabled);
+                _session.AddControl(item, parent,
+                    rect.Left, rect.Top);
+                break;
+            }
+            case ToolboxPlacementKind.Tray:
+                // Next tray slot, wherever on the form/tray the
+                // click landed.
+                _session.AddControl(item);
+                break;
+            case ToolboxPlacementKind.Menu:
+                _session.AddControl(item,
+                    clicked is { IsMenu: true }
+                        ? clicked
+                        : _session.Document.Root);
+                break;
+            case ToolboxPlacementKind.ChildItem:
+            {
+                var wanted = ToolboxPlacement.WantedParentType(item);
+                FrmControl? host = null;
+                for (var c = clicked; c is not null; c = c.Parent)
+                    if (c.ShortType == wanted)
+                    {
+                        host = c;
+                        break;
+                    }
+                if (host is not null)
+                    _session.AddControl(item, host);
+                else
+                    // Clicked elsewhere on the form: the first
+                    // such parent, as the old click-add did.
+                    _session.AddControl(item);
+                break;
+            }
+        }
+        _lastPlacementAt = DateTime.UtcNow;
+        ResetPlacementCursors();
+        ToolboxToolChanged?.Invoke(null);
+        Focus();
+    }
+
+    /// <summary>Gray canvas area around the form: right-click
+    /// cancels an armed tool; left-click does nothing (the tool
+    /// stays armed until it is placed, Esc, or Pointer).</summary>
+    private void OnCanvasMouseDown(object? sender,
+        MouseEventArgs e)
+    {
+        if (_toolboxTool.IsArmed &&
+            e.Button == MouseButtons.Right)
+            CancelToolboxTool();
+    }
+
     public void SetSession(DesignerSession session)
     {
+        CancelToolboxTool();
         ExitOcxInternalEdit(OcxInternalEditExit.SessionChanged);
         _session.Changed -= OnSessionChanged;
         _session = session;
@@ -1390,6 +1860,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         HideSizeIndicator();
         _hoverHandle = null;
+        // The placement preview lives in the old client panel;
+        // the armed tool itself survives a rebuild.
+        _placementPanel = null;
+        _placementDragging = false;
         SuspendLayout();
         // Detach live OCX hosts before clearing: they survive
         // the rebuild (see _preservedOcxHosts) instead of being
@@ -1598,6 +2072,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 Location = new Point(8, 4),
                 AutoSize = true,
             });
+            _tray.MouseDown += OnTrayMouseDown;
             _tray.MouseMove += OnMouseMove;
             _tray.MouseUp += OnMouseUp;
             _surface.Controls.Add(_tray);
@@ -3337,8 +3812,34 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         _sizeIndicator = null;
     }
 
+    /// <summary>Mouse-down while a toolbox tool is armed: left
+    /// starts placement, right cancels to the Pointer. Returns
+    /// true when the click was consumed by placement (including
+    /// an illegal spot — the tool stays armed, nothing else
+    /// happens), false when no tool is armed.</summary>
+    private bool HandleArmedMouseDown(Control sender,
+        MouseEventArgs e, FrmControl? clicked)
+    {
+        if (!_toolboxTool.IsArmed) return false;
+        if (e.Button == MouseButtons.Right)
+            CancelToolboxTool();
+        else if (e.Button == MouseButtons.Left)
+            TryBeginPlacement(
+                sender.PointToScreen(e.Location), clicked);
+        return true;
+    }
+
+    private void OnTrayMouseDown(object? sender, MouseEventArgs e)
+    {
+        if (sender is Control control)
+            HandleArmedMouseDown(control, e, clicked: null);
+    }
+
     private void OnAdornmentMouseDown(Control sender, MouseEventArgs e)
     {
+        if (HandleArmedMouseDown(sender, e,
+                _session.PrimarySelection))
+            return;
         if (e.Button == MouseButtons.Right)
         {
             if (_session.PrimarySelection is { } selected)
@@ -3355,6 +3856,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void OnControlMouseDown(FrmControl control, MouseEventArgs e,
         Control sender)
     {
+        if (HandleArmedMouseDown(sender, e, control)) return;
         if (e.Button == MouseButtons.Right)
         {
             // Right-click: designer popup menu (selection inside).
@@ -3423,6 +3925,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void OnSurfaceMouseDown(Control sender, MouseEventArgs e,
         FrmControl root, bool rubberBand)
     {
+        if (HandleArmedMouseDown(sender, e, root)) return;
         if (e.Button == MouseButtons.Right)
         {
             ShowDesignerContextMenu(root, null);
@@ -3465,6 +3968,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void OnHandleMouseDown(FrmControl control, string handle,
         Control sender, MouseEventArgs e)
     {
+        if (HandleArmedMouseDown(sender, e, control)) return;
         if (e.Button == MouseButtons.Right)
         {
             ShowDesignerContextMenu(control,
@@ -3481,6 +3985,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// cursors other controls set deliberately, e.g. menu Hand).</summary>
     private void UpdateHover(Control sender, MouseEventArgs e)
     {
+        if (_toolboxTool.IsArmed)
+        {
+            sender.Cursor = Cursors.Cross;
+            Cursor.Current = Cursors.Cross;
+            return;
+        }
         var handle = ResizeHitAt(sender, e, out _);
         if (handle != _hoverHandle)
         {
@@ -3511,6 +4021,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private void OnMouseMove(object? sender, MouseEventArgs e)
     {
         if (sender is not Control control) return;
+        if (_placementDragging)
+        {
+            UpdatePlacement(ToClientPoint(control, e), e.Button);
+            return;
+        }
         if (!_gesture.IsActive)
         {
             UpdateHover(control, e);
@@ -3591,14 +4106,25 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private void OnMouseUp(object? sender, MouseEventArgs e)
     {
+        if (_placementDragging && sender is Control control)
+        {
+            FinishPlacement(ToClientPoint(control, e));
+            return;
+        }
         FinishGesture();
     }
 
     /// <summary>Esc during a drag/resize/rubber-band cancels it:
-    /// original bounds restored exactly, no undo step left.</summary>
+    /// original bounds restored exactly, no undo step left. Esc
+    /// with a toolbox tool armed returns to the Pointer.</summary>
     protected override bool ProcessCmdKey(ref Message msg,
         Keys keyData)
     {
+        if (keyData == Keys.Escape && _toolboxTool.IsArmed)
+        {
+            CancelToolboxTool();
+            return true;
+        }
         if (keyData == Keys.Escape &&
             _gesture.IsActive)
         {
@@ -3708,6 +4234,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private void RequestDefaultHandler(FrmControl control)
     {
+        // No handler jump while a tool is armed, nor from the
+        // second click of a double-click whose first click just
+        // placed a control.
+        if (_toolboxTool.IsArmed ||
+            DateTime.UtcNow - _lastPlacementAt <
+                TimeSpan.FromMilliseconds(600))
+            return;
         var defaultEvent = _session.EventDescriptorsFor(control)
             .FirstOrDefault(e => e.IsDefault)
             ?? _session.EventDescriptorsFor(control).FirstOrDefault();
@@ -3722,58 +4255,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (e.Data?.GetData(typeof(PaletteItem)) is not PaletteItem item)
             return;
         var clientPoint = _client.PointToClient(new Point(e.X, e.Y));
-        // Drop into the innermost container under the cursor, else
-        // the form. Position is centered on the cursor in the
-        // parent's twip coordinates (CanvasGeometry, tested).
-        var parent = _session.Document.Root;
-        var origin = Point.Empty;
-        var bestArea = long.MaxValue;
-        foreach (var candidate in _session.Document.AllControls()
-                     .Where(ControlCatalog.IsContainer))
-        {
-            if (!_visuals.TryGetValue(candidate, out var visual)) continue;
-            var candidateOrigin = _client.PointToClient(
-                visual.PointToScreen(Point.Empty));
-            var rect = new Rectangle(candidateOrigin, visual.Size);
-            var area = (long)rect.Width * rect.Height;
-            if (rect.Contains(clientPoint) && area < bestArea)
-            {
-                bestArea = area;
-                parent = candidate;
-                origin = candidateOrigin;
-            }
-        }
-        // Dropped on a TabControl's header strip (outside every
-        // TabPage rect): the parent is its selected page, never
-        // the TabControl itself — it accepts TabPages only.
-        if (parent.IsForm)
-        {
-            foreach (var tabs in _session.Document.AllControls()
-                         .Where(c => c.ShortType == "TabControl"))
-            {
-                if (!_visuals.TryGetValue(tabs, out var tabsVisual) ||
-                    tabsVisual is not TabControl tabControl)
-                    continue;
-                var tabsOrigin = _client.PointToClient(
-                    tabsVisual.PointToScreen(Point.Empty));
-                if (!new Rectangle(tabsOrigin, tabsVisual.Size)
-                        .Contains(clientPoint))
-                    continue;
-                if (tabControl.SelectedTab?.Tag is FrmControl page &&
-                    _visuals.TryGetValue(page, out var pageVisual))
-                {
-                    parent = page;
-                    origin = _client.PointToClient(
-                        pageVisual.PointToScreen(Point.Empty));
-                }
-                break;
-            }
-        }
-        if (item.ShortType == "Menu" ||
-            item.ShortType is "TabPage" or "ToolStripButton" or
-                "ToolStripStatusLabel" ||
-            ControlCatalog.IsNonVisual(
-                new FrmControl(item.TypeName, item.NameBase)))
+        // Drop into the innermost placement container under the
+        // cursor, else the form (never inside an existing OCX).
+        // Position is centered on the cursor in the parent's
+        // twip coordinates (CanvasGeometry, tested). Tray/menu/
+        // child items take their default placement, custom
+        // non-visual included.
+        var (parent, origin) = FindPlacementParent(clientPoint);
+        AbandonPlacementDrag();
+        _toolboxTool.CompletePlacement();
+        if (_session.PlacementKindFor(item) is
+            ToolboxPlacementKind.Tray or
+            ToolboxPlacementKind.Menu or
+            ToolboxPlacementKind.ChildItem)
             _session.AddControl(item);
         else
         {
@@ -3782,5 +4276,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 item.DefaultWidth, item.DefaultHeight, _zoom);
             _session.AddControl(item, parent, left, top);
         }
+        _lastPlacementAt = DateTime.UtcNow;
+        ResetPlacementCursors();
+        ToolboxToolChanged?.Invoke(null);
     }
 }

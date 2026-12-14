@@ -473,14 +473,33 @@ public sealed class DesignerSession
         }
     }
 
+    /// <summary>How this palette item is placed (draw a
+    /// rectangle / fixed size / tray / child item / menu) —
+    /// ToolboxPlacement.Classify with this session's custom
+    /// non-visual knowledge.</summary>
+    public ToolboxPlacementKind PlacementKindFor(PaletteItem item) =>
+        ToolboxPlacement.Classify(item,
+            IsCustomNonVisual(
+                new FrmControl(item.TypeName, item.NameBase)));
+
+    /// <summary>True when the item lands in the component tray
+    /// (built-in non-visual or custom non-visual).</summary>
+    public bool IsTrayItem(PaletteItem item) =>
+        PlacementKindFor(item) == ToolboxPlacementKind.Tray;
+
     /// <summary>
     /// Add a control from the palette. Parent defaults to the selected
     /// container (Frame/PictureBox) or the form; menus nest under the
     /// selected menu or the form. Position defaults to a cascading
     /// offset from the parent's top-left, snapped to the grid.
+    /// Width/height (twips) come from the rectangle drawn on the
+    /// form (VB6 toolbox placement); null = the item's default
+    /// size. Tray/menu/child items and the fixed-size Timer
+    /// ignore the drawn size.
     /// </summary>
     public FrmControl AddControl(PaletteItem item, FrmControl? parent = null,
-        int? left = null, int? top = null)
+        int? left = null, int? top = null,
+        int? width = null, int? height = null)
     {
         BeforeEdit();
         parent ??= DefaultParentFor(item);
@@ -533,21 +552,36 @@ public sealed class DesignerSession
             var cascade = 240 + 240 * (parent.Children.Count % 6);
             var x = Snap(left ?? cascade);
             var y = Snap(top ?? cascade);
+            // Drawn size (VB6 rectangle placement); the Timer is
+            // a fixed-size icon whatever rectangle was drawn.
+            // The size itself is not snapped here: a drawn
+            // rectangle arrives already snapped
+            // (ToolboxPlacement.DrawnRectTwips), while a click /
+            // double-click passes the exact VB6 default size
+            // (1215x285 etc., not grid multiples).
+            var w = shortType == "Timer" || width is null
+                ? item.DefaultWidth
+                : Math.Max(shortType == "Line" ? 0 : GridTwips,
+                    width.Value);
+            var h = shortType == "Timer" || height is null
+                ? item.DefaultHeight
+                : Math.Max(shortType == "Line" ? 0 : GridTwips,
+                    height.Value);
             if (shortType == "Line")
             {
                 control.SetProperty("X1", FrmValue.Number.Of(x));
                 control.SetProperty("Y1", FrmValue.Number.Of(y));
-                control.SetProperty("X2", FrmValue.Number.Of(x + item.DefaultWidth));
-                control.SetProperty("Y2", FrmValue.Number.Of(y + item.DefaultHeight));
+                control.SetProperty("X2", FrmValue.Number.Of(x + w));
+                control.SetProperty("Y2", FrmValue.Number.Of(y + h));
                 control.SetProperty("BorderColor",
                     new FrmValue.Number(0, ControlCatalog.FormatColor(0)));
             }
             else
             {
-                control.SetProperty("Height", FrmValue.Number.Of(item.DefaultHeight));
+                control.SetProperty("Height", FrmValue.Number.Of(h));
                 control.SetProperty("Left", FrmValue.Number.Of(x));
                 control.SetProperty("Top", FrmValue.Number.Of(y));
-                control.SetProperty("Width", FrmValue.Number.Of(item.DefaultWidth));
+                control.SetProperty("Width", FrmValue.Number.Of(w));
             }
             switch (shortType)
             {
@@ -635,6 +669,29 @@ public sealed class DesignerSession
         Select(control);
         RaiseChanged();
         return control;
+    }
+
+    /// <summary>
+    /// Toolbox double-click: add at the default size, centered
+    /// in the default parent (the selected container, else the
+    /// form) — VB6 behavior. Tray/menu/child items have no
+    /// centered geometry and take their normal default placement.
+    /// </summary>
+    public FrmControl AddControlCentered(PaletteItem item)
+    {
+        if (PlacementKindFor(item) is not
+            (ToolboxPlacementKind.Draw or
+             ToolboxPlacementKind.FixedSize))
+            return AddControl(item);
+        var parent = DefaultParentFor(item);
+        var size = ClientSizeOf(parent) ??
+                   (GetBounds(parent).Width, GetBounds(parent).Height);
+        var rect = ToolboxPlacement.CenteredRectTwips(
+            size.Width, size.Height,
+            item.DefaultWidth, item.DefaultHeight,
+            GridTwips, SnapEnabled);
+        return AddControl(item, parent,
+            rect.Left, rect.Top, rect.Width, rect.Height);
     }
 
     private FrmControl DefaultParentFor(PaletteItem item)
