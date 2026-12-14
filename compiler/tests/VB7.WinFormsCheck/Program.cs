@@ -1960,6 +1960,157 @@ Check("deploy: OCX wrapper builds under SDK with WFO1000 as error", () =>
     finally { Directory.Delete(dir, recursive: true); }
 });
 
+// Regression (2026-12-14 Windows test, F1Book/TTF16): a win-x86
+// self-contained-single-file exe compiled fine but Windows said
+// "This app can't run on your PC". Post-publish stamping appended
+// a new .rsrc section after the ~100MB bundle overlay (the
+// publish .rsrc holds a ~1.2MB RCDATA, so the version+icon tree
+// never fits in place). The icon must go in via ApplicationIcon
+// before bundling, version via assembly attributes, and the only
+// post-publish edit is the in-place InternalName patch.
+Check("deploy: win-x86 self-contained single file stays runnable-shaped", () =>
+{
+    var result = VbCompiler.CompileProject(
+        new[]
+        {
+            new ModuleInput(Program.SyntheticFrm, "frmSynthetic",
+                ModuleKind.Form),
+        },
+        "DeployApp",
+        new CompileOptions(WinForms: true,
+            StartupForm: "frmSynthetic",
+            Version: new VersionInfo(2, 3, 4,
+                Company: "Acme Corp", ProductName: "MyApp"),
+            ProjectIcon: DefaultIcon.Bytes));
+    var dir = Path.Combine(Path.GetTempPath(),
+        "vb7-sc-single-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var baseDir = AppContext.BaseDirectory;
+        File.WriteAllBytes(Path.Combine(dir, "vb7-app.ico"),
+            DefaultIcon.Bytes);
+        var projectPath = Path.Combine(dir, "DeployApp.csproj");
+        File.WriteAllText(projectPath,
+            DeploymentPublish.ProjectXml("DeployApp",
+                Path.Combine(baseDir, "VB7.Runtime.dll"),
+                Path.Combine(baseDir, "VB7.WinForms.dll"),
+                null, "win-x86", null, false, "vb7-app.ico"));
+        File.WriteAllText(Path.Combine(dir, "DeployApp.cs"),
+            result.GeneratedCSharp);
+        var publishDir = Path.Combine(dir, "publish");
+        var dotnet = Environment.ProcessPath is { Length: > 0 } host &&
+                     Path.GetFileNameWithoutExtension(host)
+                         .StartsWith("dotnet",
+                             StringComparison.OrdinalIgnoreCase)
+            ? host : "dotnet";
+        var start = new System.Diagnostics.ProcessStartInfo(dotnet)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            WorkingDirectory = dir,
+        };
+        foreach (var arg in DeploymentPublish.PublishArguments(
+                     DeploymentMode.SelfContainedSingleFile,
+                     projectPath, publishDir, "win-x86"))
+            start.ArgumentList.Add(arg);
+        start.Environment["DOTNET_SYSTEM_NET_DISABLEIPV6"] = "true";
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        using var process =
+            System.Diagnostics.Process.Start(start)!;
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(600_000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new InvalidOperationException(
+                "win-x86 single-file publish timed out");
+        }
+        var output = outputTask.Result + errorTask.Result;
+        Assert(process.ExitCode == 0,
+            "win-x86 self-contained-single-file publish succeeds: " +
+            string.Join(" / ", output.Split('\n').TakeLast(5)));
+
+        var exe = File.ReadAllBytes(
+            Path.Combine(publishDir, "DeployApp.exe"));
+        // PE machine must be I386 (win-x86 apphost + payload).
+        var peOffset = BitConverter.ToInt32(exe, 0x3C);
+        Assert(BitConverter.ToUInt16(exe, peOffset + 4) == 0x014C,
+            "exe machine type is I386");
+        Assert(PeVersionResource.HasSingleFileBundle(
+                   exe, out var bundleOffset) &&
+               bundleOffset > 0 && bundleOffset < exe.Length,
+            "single-file bundle header inside the file");
+        // No section raw data after the bundle header: nothing
+        // was appended after the bundle overlay.
+        var sectionCount = BitConverter.ToUInt16(exe, peOffset + 6);
+        var optionalSize = BitConverter.ToUInt16(exe, peOffset + 20);
+        var sectionTable = peOffset + 24 + optionalSize;
+        for (var i = 0; i < sectionCount; i++)
+        {
+            var o = sectionTable + i * 40;
+            var rawSize = BitConverter.ToUInt32(exe, o + 16);
+            var rawPointer = BitConverter.ToUInt32(exe, o + 20);
+            Assert(rawPointer + rawSize <= exe.Length,
+                $"section {i} raw range inside the file");
+            Assert(rawSize == 0 || rawPointer < bundleOffset,
+                $"section {i} not appended after the bundle");
+        }
+        // Icon + version + manifest stamped by the SDK pre-bundle.
+        var icon = PeVersionResource.TryReadIcon(exe);
+        Assert(icon is { ImageCount: 7 },
+            "exe carries the ApplicationIcon icon");
+        var info = PeVersionResource.TryRead(exe);
+        Assert(info is not null &&
+               info.Strings.TryGetValue("CompanyName",
+                   out var company) && company == "Acme Corp" &&
+               info.FixedFileVersion == "2.3.4.0",
+            "exe carries version info from assembly attributes");
+        Assert(info!.ResourceTypes.Contains(24),
+            "manifest present");
+        // In-place name patch: same length, bundle untouched.
+        var patched = PeVersionResource.PatchVersionFileNames(
+            exe, "DeployApp.exe");
+        Assert(patched.Length == exe.Length,
+            "name patch does not change file length");
+        var patchedInfo = PeVersionResource.TryRead(patched);
+        Assert(patchedInfo is not null &&
+               patchedInfo.Strings.TryGetValue("InternalName",
+                   out var internalName) &&
+               internalName == "DeployApp.exe" &&
+               patchedInfo.Strings.TryGetValue("OriginalFilename",
+                   out var original) && original == "DeployApp.exe",
+            "InternalName/OriginalFilename patched to exe name");
+        Assert(PeVersionResource.HasSingleFileBundle(
+                   patched, out var patchedBundle) &&
+               patchedBundle == bundleOffset,
+            "bundle header offset unchanged by patch");
+        // Full re-stamp of a bundled exe must never append a
+        // section after the bundle: it either fits in place
+        // (same length, bundle offset unchanged) or refuses.
+        try
+        {
+            var restamped = PeVersionResource.Stamp(exe,
+                new VersionInfo(), "DeployApp.exe", "DeployApp",
+                DefaultIcon.Bytes);
+            Assert(restamped.Length == exe.Length &&
+                   PeVersionResource.HasSingleFileBundle(
+                       restamped, out var restampedBundle) &&
+                   restampedBundle == bundleOffset,
+                "re-stamp in place keeps length + bundle offset");
+        }
+        catch (CompileException ex)
+        {
+            Assert(ex.Message.Contains("single-file bundle"),
+                "Stamp refuses to append after the bundle: " +
+                ex.Message);
+        }
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 Console.WriteLine(failures == 0
     ? $"WinFormsCheck: {checks}/{checks} passed"
     : $"WinFormsCheck: {checks - failures}/{checks} passed, {failures} failed");

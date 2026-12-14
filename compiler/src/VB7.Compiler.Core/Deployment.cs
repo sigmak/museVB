@@ -139,7 +139,16 @@ public static class DeploymentPublish
         // ADODB project: add Microsoft.Data.SqlClient so publish
         // copies it (and its dependencies) into bin/. Only then —
         // non-database programs never carry it (~7.8MB measured).
-        bool usesAdo = false)
+        bool usesAdo = false,
+        // Exe icon (.ico file in the temp project folder). The
+        // SDK must stamp it into the apphost BEFORE bundling:
+        // post-publish resource stamping of a single-file exe
+        // appended a new .rsrc section after the bundle overlay
+        // (the existing .rsrc holds a ~1.2MB RCDATA, so the new
+        // tree never fits in place), and Windows then refused
+        // the exe outright ("This app can't run on your PC",
+        // F1Book win-x86 self-contained-single-file, 2026-12-14).
+        string? applicationIconFileName = null)
     {
         var extraReferences = string.Concat(
             (referenceAssemblyPaths ?? Array.Empty<string>()).Select(path =>
@@ -150,6 +159,10 @@ public static class DeploymentPublish
         var adoPackage = usesAdo
             ? "\n            <PackageReference Include=\"Microsoft.Data.SqlClient\" Version=\"6.1.0\" />"
             : "";
+        var applicationIcon = applicationIconFileName is null
+            ? ""
+            : "\n            <ApplicationIcon>" +
+              Escape(applicationIconFileName) + "</ApplicationIcon>";
         var extraResources = string.Concat(
             (embeddedResources ??
              Array.Empty<(string, string)>()).Select(resource =>
@@ -165,7 +178,7 @@ public static class DeploymentPublish
             <EnableWindowsTargeting>true</EnableWindowsTargeting>
             <ImplicitUsings>disable</ImplicitUsings>
             <Nullable>enable</Nullable>
-            <AssemblyName>{Escape(assemblyName)}</AssemblyName>
+            <AssemblyName>{Escape(assemblyName)}</AssemblyName>{applicationIcon}
             <PlatformTarget>{(runtimeId == "win-x86" ? "x86" : "x64")}</PlatformTarget>
             <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
             <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
