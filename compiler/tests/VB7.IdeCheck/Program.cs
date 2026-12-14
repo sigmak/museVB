@@ -4998,6 +4998,106 @@ Check("COM interop scan: no array params on any COM declaration", () =>
         "GetIDsOfNames is LPOLESTR* + DISPID* IntPtr buffers");
 });
 
+// ---- COM IID pin: no shifted/duplicate interface GUIDs --------
+// Internal-edit entry terminated the IDE (2026-12-14): the
+// persist IIDs were shifted — IPersist declared IPersistStorage's
+// IID, IPersistStorage declared IPersistFile's, IStorage declared
+// IPersistFile's too. `ocx is IPersistStorage` therefore
+// QueryInterfaced IPersistFile and IsDirty() invoked
+// IPersistFile::Load(storagePtr as filename) natively. Pin every
+// shipped COM interface IID at metadata level + uniqueness.
+Check("COM interop scan: interface IIDs correct and unique", () =>
+{
+    var expected = new Dictionary<string, string>
+    {
+        ["IPersist"] = "0000010c-0000-0000-c000-000000000046",
+        ["IPersistStream"] = "00000109-0000-0000-c000-000000000046",
+        ["IPersistStreamInit"] =
+            "7fd52380-4e07-101b-ae2d-08002b2ec713",
+        ["IPersistStorage"] =
+            "0000010a-0000-0000-c000-000000000046",
+        ["IPersistFile"] = "0000010b-0000-0000-c000-000000000046",
+        ["IStorage"] = "0000000b-0000-0000-c000-000000000046",
+        ["IStream"] = "0000000c-0000-0000-c000-000000000046",
+        ["IOleObject"] = "00000112-0000-0000-c000-000000000046",
+        ["IOleInPlaceObject"] =
+            "00000113-0000-0000-c000-000000000046",
+        ["IDispatch"] = "00020400-0000-0000-c000-000000000046",
+    };
+    var seen = new Dictionary<string, string>();
+    var found = new Dictionary<string, string>();
+    foreach (var assemblyName in new[]
+             {
+                 "VB7.Compiler.Core.dll", "VB7.WinForms.dll",
+                 "VB7.IDE.Core.dll", "VB7.Designer.Core.dll",
+                 "VB7.Runtime.dll",
+             })
+    {
+        var path = Path.Combine(AppContext.BaseDirectory,
+            assemblyName);
+        using var stream = File.OpenRead(path);
+        using var pe = new System.Reflection.PortableExecutable
+            .PEReader(stream);
+        var reader = System.Reflection.Metadata
+            .PEReaderExtensions.GetMetadataReader(pe);
+        foreach (var typeHandle in reader.TypeDefinitions)
+        {
+            var type = reader.GetTypeDefinition(typeHandle);
+            var isComImport = (type.Attributes &
+                System.Reflection.TypeAttributes.Import) != 0;
+            if (!isComImport) continue;
+            var typeName = reader.GetString(type.Name);
+            string? guid = null;
+            foreach (var attrHandle in
+                     type.GetCustomAttributes())
+            {
+                var attr = reader.GetCustomAttribute(attrHandle);
+                // Attribute type name via constructor parent.
+                string? attrName = null;
+                if (attr.Constructor.Kind ==
+                    System.Reflection.Metadata.HandleKind
+                        .MemberReference)
+                {
+                    var ctor = reader.GetMemberReference(
+                        (System.Reflection.Metadata
+                            .MemberReferenceHandle)
+                        attr.Constructor);
+                    if (ctor.Parent.Kind ==
+                        System.Reflection.Metadata.HandleKind
+                            .TypeReference)
+                        attrName = reader.GetString(
+                            reader.GetTypeReference(
+                                (System.Reflection.Metadata
+                                    .TypeReferenceHandle)
+                                ctor.Parent).Name);
+                }
+                if (attrName != "GuidAttribute") continue;
+                // Blob: prolog(2) + compressed-length UTF8 string.
+                var blob = reader.GetBlobBytes(attr.Value);
+                var pos = 2;
+                int len = blob[pos++];
+                if ((len & 0x80) != 0)
+                    len = ((len & 0x7f) << 8) | blob[pos++];
+                guid = System.Text.Encoding.UTF8.GetString(
+                    blob, pos, len).ToLowerInvariant();
+            }
+            Assert(guid is not null,
+                $"{assemblyName} {typeName} has a Guid");
+            Assert(!seen.TryGetValue(guid!, out var other),
+                $"duplicate COM IID {guid}: {other} and " +
+                $"{assemblyName} {typeName} (shifted IID = " +
+                "wrong vtable slot = native crash)");
+            seen[guid!] = $"{assemblyName} {typeName}";
+            found[typeName] = guid!;
+        }
+    }
+    foreach (var (name, guid) in expected)
+        Assert(found.TryGetValue(name, out var actual) &&
+               actual == guid,
+            $"{name} IID is {guid} (found " +
+            $"{(found.TryGetValue(name, out var a) ? a : "missing")})");
+});
+
 Check("ComBuffers: name/dispid/pointer/byte buffer round-trips", () =>
 {
     var names = ComBuffers.AllocNameArray(

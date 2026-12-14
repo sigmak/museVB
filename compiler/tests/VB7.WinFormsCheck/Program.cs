@@ -1909,6 +1909,130 @@ Check("interop: project compile emits interop in generated C#", () =>
             $"generated C# should contain: {text}");
 });
 
+// fpSpread 8 (2026-12-14, Make Setup Package): the facade's event
+// delegates name helper coclasses (fpDataObject, CTAppearance)
+// that user code never places or Dims. Only form/code-referenced
+// coclasses got wrappers, so generated C# failed CS0234. The
+// generator must emit the transitive closure of referenced
+// non-control coclasses (event/property/method/record slots).
+Check("activex: event-arg helper coclasses emitted (closure)", () =>
+{
+    var library = new AxTypeLibrary(
+        "FPUSpreadADO", Guid.NewGuid(), "8.0", "FPSPRU80.ocx",
+        AxBitness.X86,
+        CoClasses: new[]
+        {
+            new AxCoClass("fpSpread", Guid.NewGuid(),
+                ProgId: "FPUSpreadADO.fpSpread",
+                Properties: new[]
+                {
+                    new AxProperty("MaxCols", 1, AxType.Long),
+                    new AxProperty("Appearance", 2,
+                        new AxType(AxVarType.Dispatch,
+                            "CTAppearance")),
+                },
+                Methods: new[]
+                {
+                    new AxMethod("GetDataObject", 3,
+                        new AxType(AxVarType.Dispatch,
+                            "fpDataObject")),
+                },
+                Events: new[]
+                {
+                    new AxEvent("OLEDragDrop", 4, new[]
+                    {
+                        new AxParameter("Data",
+                            new AxType(AxVarType.Dispatch,
+                                "fpDataObject")),
+                        new AxParameter("Effect",
+                            new AxType(AxVarType.Long,
+                                ByRef: true)),
+                    }),
+                    new AxEvent("CTInitializeControl", 5, new[]
+                    {
+                        new AxParameter("Name", AxType.String),
+                        new AxParameter("Appearance",
+                            new AxType(AxVarType.Dispatch,
+                                "CTAppearance")),
+                    }),
+                }),
+            // Helpers: referenced only from signatures above.
+            new AxCoClass("fpDataObject", Guid.NewGuid(),
+                IsControl: false,
+                Methods: new[]
+                {
+                    new AxMethod("GetData", 1, AxType.Variant,
+                        new[]
+                        {
+                            new AxParameter("Format", AxType.Long),
+                        }),
+                    // Transitive: helper referencing another helper.
+                    new AxMethod("GetAppearance", 2,
+                        new AxType(AxVarType.Dispatch,
+                            "CTAppearance")),
+                }),
+            new AxCoClass("CTAppearance", Guid.NewGuid(),
+                IsControl: false,
+                Properties: new[]
+                {
+                    new AxProperty("BackColor", 1, AxType.Long),
+                }),
+        },
+        Records: new[]
+        {
+            new AxRecord("SpreadCell", new[]
+            {
+                new AxRecordField("Appearance",
+                    new AxType(AxVarType.Dispatch, "CTAppearance")),
+            }),
+        });
+    var referenced = AxWrapperGenerator.ReferencedCoClasses(
+        library, library.Classes[0])
+        .Select(c => c.Name).OrderBy(n => n).ToList();
+    Assert(referenced.SequenceEqual(
+               new[] { "CTAppearance", "fpDataObject" }),
+        "closure finds event/property/method helpers: " +
+        string.Join(",", referenced));
+    const string frm = """
+        VERSION 5.00
+        Begin VB.Form Form1
+           Caption = "Spread8"
+           ClientHeight = 4000
+           ClientWidth = 6000
+           Begin FPUSpreadADO.fpSpread spr
+              Height = 2000
+              Left = 120
+              Top = 120
+              Width = 4000
+              MaxCols = 10
+           End
+        End
+        Option Explicit
+        Private Sub Form_Load()
+            spr.MaxCols = 12
+        End Sub
+        """;
+    var result = VbCompiler.CompileProject(
+        new[] { new ModuleInput(frm, "Form1", ModuleKind.Form) },
+        "Spread8App",
+        new CompileOptions(WinForms: true, StartupForm: "Form1",
+            ActiveXTypeLibraries: new[] { library }));
+    var cs = result.GeneratedCSharp;
+    Assert(result.Dll.Length > 0, "dll produced (no CS0234)");
+    foreach (var text in new[]
+    {
+        "public sealed class AxfpSpread",
+        "public sealed class fpDataObject",
+        "public sealed class CTAppearance",
+        "VB7.ActiveX.Generated.fpDataObject data",
+        "VB7.ActiveX.Generated.CTAppearance appearance",
+        "fpDataObject.Wrap(",
+        "CTAppearance.Wrap(",
+    })
+        Assert(cs.Contains(text),
+            $"generated C# should contain: {text}");
+});
+
 // F1Book/TTF16 (2026-12-14): plain Make succeeded but every
 // non-default deployment failed publish with error WFO1000 on
 // generated OCX wrapper properties — the normal compile is a

@@ -2112,9 +2112,11 @@ public class VbAxHost : AxHost, IVbControl
                     AmbientDispId.UiDead);
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException
-                                       or COMException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
+            // Any managed failure (COMException, cast, disposed
+            // handle, ...) is a diagnostic, never an IDE crash.
             ok = false;
             ReportDiagnostic(
                 $"ActiveX: {DisplayName()} internal-edit " +
@@ -3253,10 +3255,11 @@ public class VbAxHost : AxHost, IVbControl
             }
             finally { Marshal.ReleaseComObject(storage); }
         }
-        catch (Exception ex) when (ex is IOException or
-                                       UnauthorizedAccessException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            failures.Add("IPersistStorage temp file: " +
+            failures.Add("IPersistStorage: " +
+                         ex.GetType().Name + ": " +
                          ex.Message.Split('\n')[0]);
             return false;
         }
@@ -3282,10 +3285,11 @@ public class VbAxHost : AxHost, IVbControl
             failures.Add($"IPersistFile.Load {Hr(hr)}");
             return false;
         }
-        catch (Exception ex) when (ex is IOException or
-                                       UnauthorizedAccessException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            failures.Add("IPersistFile temp file: " +
+            failures.Add("IPersistFile: " +
+                         ex.GetType().Name + ": " +
                          ex.Message.Split('\n')[0]);
             return false;
         }
@@ -3365,10 +3369,11 @@ public class VbAxHost : AxHost, IVbControl
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
         }
-        catch (Exception ex) when (ex is IOException or
-                                       UnauthorizedAccessException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            failures.Add("IPersistStorage temp file: " +
+            failures.Add("IPersistStorage: " +
+                         ex.GetType().Name + ": " +
                          ex.Message.Split('\n')[0]);
             return null;
         }
@@ -3464,10 +3469,11 @@ public class VbAxHost : AxHost, IVbControl
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
         }
-        catch (Exception ex) when (ex is IOException or
-                                       UnauthorizedAccessException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            failures.Add("IPersistFile temp file: " +
+            failures.Add("IPersistFile: " +
+                         ex.GetType().Name + ": " +
                          ex.Message.Split('\n')[0]);
             return null;
         }
@@ -3481,8 +3487,8 @@ public class VbAxHost : AxHost, IVbControl
     private static void TryDeleteTemp(string path)
     {
         try { if (File.Exists(path)) File.Delete(path); }
-        catch (Exception ex) when (ex is IOException or
-                                       UnauthorizedAccessException)
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
             // Temp cleanup must never mask the persist result.
         }
@@ -3612,7 +3618,17 @@ public class VbAxHost : AxHost, IVbControl
             return null;
         }
         var bag = new CollectingPropertyBag();
-        var hr = persist.Save(bag, false, true);
+        int hr;
+        try { hr = persist.Save(bag, false, true); }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                "IPersistPropertyBag.Save threw " +
+                $"{ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0]);
+            return null;
+        }
         PersistLog(
             $"IPersistPropertyBag.Save(saveAllProperties=true) " +
             $"-> {Hr(hr)}; {bag.Entries.Count} entries written" +
@@ -3623,9 +3639,14 @@ public class VbAxHost : AxHost, IVbControl
                       ? $", +{bag.Entries.Count - 12} more" : "")
                 : ""));
         if (hr < 0)
-            throw new InvalidOperationException(
-                $"{DisplayName()}: IPersistPropertyBag.Save " +
-                $"failed (HRESULT 0x{hr:X8}).");
+        {
+            // Diagnostic, not an exception: the designer
+            // treats null as "no bag state" and continues.
+            PersistLog(
+                "IPersistPropertyBag.Save refused; " +
+                "no bag state captured");
+            return null;
+        }
         return bag.Entries;
     }
 
@@ -4321,7 +4342,13 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     [ComImport]
-    [Guid("0000010A-0000-0000-C000-000000000046")]
+    // IID_IPersist. (Was 0000010A — that is IPersistStorage;
+    // the shifted GUIDs below made `ocx is IPersistStorage`
+    // actually QueryInterface IPersistFile, so IsDirty() called
+    // IPersistFile::Load with a storage pointer as the filename
+    // and the process died natively on internal-edit entry,
+    // 2026-12-14. IdeCheck pins every COM IID now.)
+    [Guid("0000010C-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IPersist
     {
@@ -4359,7 +4386,7 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     [ComImport]
-    [Guid("0000010B-0000-0000-C000-000000000046")]
+    [Guid("0000010A-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IPersistStorage : IPersist
     {
@@ -4377,7 +4404,7 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     [ComImport]
-    [Guid("0000010B-0000-0000-C000-000000000046")]
+    [Guid("0000000B-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     // IStorage (only Commit is called; full vtable declared so
     // the slot is right). Pointer parameters only — no arrays.

@@ -161,11 +161,7 @@ public static class AxWrapperGenerator
         if (type.EnumName is not null &&
             library.FindEnum(type.EnumName) is not null)
             return EnumTypeNameFor(library, type.EnumName);
-        if (type.Kind is AxVarType.Dispatch or AxVarType.Unknown &&
-            type.ShortTypeName is { } shortName &&
-            library.Classes.FirstOrDefault(c =>
-                !c.IsControl && c.Name.Equals(shortName,
-                    StringComparison.OrdinalIgnoreCase)) is { } com)
+        if (ResolveComClass(library, type) is { } com)
             return FullTypeNameFor(com);
         if (type.Kind == AxVarType.Variant &&
             type.ShortTypeName is { } recordName &&
@@ -173,6 +169,119 @@ public static class AxWrapperGenerator
                 StringComparison.OrdinalIgnoreCase)))
             return RecordTypeNameFor(library, recordName);
         return type.ScalarCSharpType;
+    }
+
+    /// <summary>The non-control coclass a dispatch/unknown slot is
+    /// typed by, when the model carries it in this library. This is
+    /// the single predicate behind CSharpTypeFor's wrapper typing:
+    /// every slot it resolves must have its wrapper emitted, or the
+    /// generated C# names a type that does not exist (fpSpread 8:
+    /// event arguments typed fpDataObject / CTAppearance, helper
+    /// coclasses nobody placed on a form or Dimmed, CS0234).
+    /// Slots naming a control coclass, an interface, or a type from
+    /// another library resolve to null and fall back to object.</summary>
+    public static AxCoClass? ResolveComClass(
+        AxTypeLibrary library, AxType type)
+    {
+        if (type.IsArray)
+            return type.ElementType is { } element
+                ? ResolveComClass(library, element)
+                : null;
+        if (type.Kind is not (AxVarType.Dispatch or
+                              AxVarType.Unknown) ||
+            type.ShortTypeName is not { } shortName)
+            return null;
+        return library.Classes.FirstOrDefault(c =>
+            !c.IsControl && c.Name.Equals(shortName,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Transitive closure of the non-control coclasses a
+    /// coclass's generated facade/interop references: property and
+    /// indexed-property types, method returns/parameters, event
+    /// parameters, coclass constants, and recursively everything
+    /// those helpers reference. The project code generator emits a
+    /// wrapper for each of these alongside the used coclass, so
+    /// generated code always compiles even when user code never
+    /// names the helper types.</summary>
+    public static IReadOnlyList<AxCoClass> ReferencedCoClasses(
+        AxTypeLibrary library, AxCoClass coclass)
+    {
+        var result = new List<AxCoClass>();
+        var seen = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase) { coclass.Name };
+        var queue = new Queue<AxCoClass>();
+        queue.Enqueue(coclass);
+        while (queue.Count > 0)
+        {
+            foreach (var type in SlotTypes(queue.Dequeue()))
+            {
+                if (ResolveComClass(library, type) is { } com &&
+                    seen.Add(com.Name))
+                {
+                    result.Add(com);
+                    queue.Enqueue(com);
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Non-control coclasses referenced by the library
+    /// types GenerateTypes always emits (record fields, module and
+    /// library constants), transitively closed like
+    /// ReferencedCoClasses. Records/constants are emitted for every
+    /// supplied library, so their helper references need wrappers
+    /// even when no coclass of the library is used.</summary>
+    public static IReadOnlyList<AxCoClass> ReferencedByTypes(
+        AxTypeLibrary library)
+    {
+        var result = new List<AxCoClass>();
+        var seen = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<AxCoClass>();
+        void Consider(AxType? type)
+        {
+            if (type is not null &&
+                ResolveComClass(library, type) is { } com &&
+                seen.Add(com.Name))
+            {
+                result.Add(com);
+                queue.Enqueue(com);
+            }
+        }
+        foreach (var record in library.RecordDefs)
+            foreach (var field in record.FieldList)
+                Consider(field.Type);
+        foreach (var constant in library.AllConstants)
+            Consider(constant.Type);
+        while (queue.Count > 0)
+            foreach (var type in SlotTypes(queue.Dequeue()))
+                Consider(type);
+        return result;
+    }
+
+    /// <summary>Every typed slot a coclass facade can name.</summary>
+    private static IEnumerable<AxType> SlotTypes(AxCoClass coclass)
+    {
+        foreach (var property in coclass.Props)
+        {
+            yield return property.Type;
+            foreach (var index in property.Index)
+                yield return index.Type;
+        }
+        foreach (var method in coclass.Meths)
+        {
+            yield return method.ReturnType;
+            foreach (var param in method.Params)
+                yield return param.Type;
+        }
+        foreach (var ev in coclass.Evts)
+            foreach (var param in ev.Params)
+                yield return param.Type;
+        foreach (var constant in coclass.Consts)
+            if (constant.Type is { } type)
+                yield return type;
     }
 
     // ---- library types (enums / constants / records) -------------------
