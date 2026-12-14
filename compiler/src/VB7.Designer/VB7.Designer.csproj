@@ -18,6 +18,11 @@
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <!-- Keep the publish folder small: no satellite resource folders. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Default 32-bit, like the IDE (2026-12-14): most VB6 OCX
+         forms need the x86 designer to show the real control.
+         Applies only with no RID or win-x86, so a win-x64
+         publish stays 64-bit. -->
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x86'">x86</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
     <!-- Designer.Core + VB7.WinForms come transitively via Designer.UI. -->

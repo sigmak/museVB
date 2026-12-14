@@ -239,11 +239,11 @@ internal sealed class NewProjectDialog : Form
             if (conflicts.Count > 0)
             {
                 var answer = MessageBox.Show(this,
-                    "A project already exists there:\n" +
+                    "그 위치에 이미 프로젝트가 있습니다:\n" +
                     string.Join("\n", conflicts.Select(
                         c => "- " + Path.GetFileName(c))) +
-                    "\n\nOverwrite it? The existing project file " +
-                    "and Form1.frm will be replaced.",
+                    "\n\n덮어쓸까요? 기존 프로젝트 파일과 " +
+                    "Form1.frm이 교체됩니다.",
                     "New Project — VB7",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                 if (answer != DialogResult.Yes) return; // stay open
@@ -261,6 +261,12 @@ internal sealed class NewProjectDialog : Form
             {
                 Filter = "VB6 project (*.vbp)|*.vbp|All files (*.*)|*.*",
                 Title = "Open project",
+                InitialDirectory =
+                    StartupFlow.OpenProjectInitialDirectory(
+                        null, null,
+                        Environment.GetFolderPath(
+                            Environment.SpecialFolder.MyDocuments))
+                    ?? "",
             };
             if (picker.ShowDialog(this) != DialogResult.OK) return;
             SelectedProjectPath = picker.FileName;
@@ -321,9 +327,9 @@ internal sealed class NewProjectDialog : Form
     private string? ValidateInput()
     {
         if (!Regex.IsMatch(ProjectName, @"^[A-Za-z_][A-Za-z0-9_]*$"))
-            return $"'{ProjectName}' is not a valid VB6 project name.";
+            return $"'{ProjectName}'은(는) 올바른 VB6 프로젝트 이름이 아닙니다.";
         if (ProjectLocation.Length == 0)
-            return "Choose a location for the project.";
+            return "프로젝트 위치를 선택하세요.";
         return null;
     }
 
@@ -340,8 +346,8 @@ internal sealed class NewProjectDialog : Form
         if (ProjectTemplate.FindConflicts(
                 ProjectDirectory, ProjectName).Count > 0)
             _preview.Text +=
-                "\nA project already exists there — Create will " +
-                "ask before overwriting.";
+                "\n그 위치에 이미 프로젝트가 있어, Create를 누르면 " +
+                "덮어쓰기 전에 묻습니다.";
     }
 }
 
@@ -600,6 +606,7 @@ internal sealed class ProjectPropertiesDialog : Form
             Title = "Program icon",
             Filter = "Icon files (*.ico)|*.ico|All files (*.*)|*.*",
             CheckFileExists = true,
+            InitialDirectory = _session.ProjectDirectory,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
@@ -953,9 +960,9 @@ internal static class GoToLineDialog
 
 /// <summary>
 /// Add Reference dialog (external DLL/OCX, 2026-12-13; stabilized
-/// same day), VB6/Delphi style with three tabs:
-///   .NET      browse a .dll, see its assembly name/version/types,
-///             check WinForms controls for the toolbox Custom group.
+/// same day), VB6/Delphi style with three tabs (COM / OCX first
+/// and selected by default — that is what a VB6 project usually
+/// comes here for; proactive audit 2026-12-14):
 ///   COM / OCX registered components from the Windows registry
 ///             (HKCR CLSID/TypeLib, 32-bit WOW6432Node + 64-bit
 ///             views, searchable, VB6 Components-dialog style) with
@@ -965,6 +972,8 @@ internal static class GoToLineDialog
 ///             library); a placeholder with the reason is shown
 ///             only when the OCX is missing/unregistered or its
 ///             bitness does not match this IDE process.
+///   .NET      browse a .dll, see its assembly name/version/types,
+///             check WinForms controls for the toolbox Custom group.
 ///   Current   the staged references with remove.
 ///
 /// All state lives in ReferenceDialogState (IDE.Core), staged:
@@ -1040,8 +1049,8 @@ internal sealed class AddReferenceDialog : Form
             _comSearchTimer.Stop();
             switch (tabs.SelectedIndex)
             {
-                case 0: RefreshNetControls(); break;
-                case 1: RefreshComList(); break;
+                case 0: RefreshComList(); break;
+                case 1: RefreshNetControls(); break;
                 default: RefreshCurrent(); break;
             }
         };
@@ -1318,7 +1327,9 @@ internal sealed class AddReferenceDialog : Form
         currentLayout.Controls.Add(removeRow, 0, 1);
         currentPage.Controls.Add(currentLayout);
 
-        tabs.TabPages.AddRange(new[] { netPage, _comTab, currentPage });
+        tabs.TabPages.AddRange(new[] { _comTab, netPage, currentPage });
+        tabs.SelectedTab = _comTab;
+        Shown += (_, _) => _comSearch.Focus();
         var ok = DialogHelpers.MakeButton("OK", primary: true);
         ok.Click += (_, _) => ApplyAndClose();
         var cancel = DialogHelpers.MakeButton("Cancel");
@@ -1640,6 +1651,7 @@ internal sealed class AddReferenceDialog : Form
         {
             Filter = ".NET assembly (*.dll)|*.dll|All files (*.*)|*.*",
             Title = "Add .NET reference",
+            InitialDirectory = _project.ProjectDirectory,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
@@ -1664,6 +1676,13 @@ internal sealed class AddReferenceDialog : Form
             Filter = "OCX / COM library (*.ocx;*.dll;*.tlb)|" +
                      "*.ocx;*.dll;*.tlb|All files (*.*)|*.*",
             Title = "Add COM / OCX reference",
+            // OCXs live in the system folder of their bitness:
+            // SysWOW64 for the (default) 32-bit IDE, System32
+            // for the 64-bit IDE — not the IDE's bin folder.
+            InitialDirectory = Environment.GetFolderPath(
+                Environment.Is64BitProcess
+                    ? Environment.SpecialFolder.System
+                    : Environment.SpecialFolder.SystemX86),
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         _state.SetBrowsedOcx(dialog.FileName);
@@ -1675,17 +1694,18 @@ internal sealed class AddReferenceDialog : Form
         _state.OcxName = _ocxName.Text;
         if (!_state.StageBrowsedOcx())
         {
-            MessageBox.Show(this, "Browse for an OCX/COM file first.",
+            MessageBox.Show(this,
+                "먼저 OCX/COM 파일을 찾아 선택하세요.",
                 "Add Reference", MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
             return;
         }
         RefreshCurrent();
-        MessageBox.Show(this,
-            "Staged. It joins the toolbox Custom group when you " +
-            "click OK (Cancel discards it).",
-            "Add Reference", MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        // No modal confirmation: the Current tab already shows
+        // the staged row; a popup per add is pure friction.
+        _comStatus.Text =
+            "참조가 준비됐습니다. OK를 누르면 도구상자 Custom " +
+            "그룹에 들어갑니다(Cancel하면 버려집니다).";
     }
 
     private void RefreshCurrent()

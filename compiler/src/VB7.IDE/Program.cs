@@ -67,7 +67,7 @@ internal static class Program
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"Could not open {args[0]}:\n{ex.Message}",
+                    $"프로젝트를 열 수 없습니다:\n{args[0]}\n{ex.Message}",
                     "VB7 IDE", MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }

@@ -849,7 +849,7 @@ Check("open existing: missing .vbp / missing item files are clear", () =>
         }
         catch (FileNotFoundException ex)
         {
-            Assert(ex.Message.Contains("Project file not found"),
+            Assert(ex.Message.Contains("프로젝트 파일을 찾을 수 없습니다"),
                 "missing .vbp message: " + ex.Message.Split('\n')[0]);
         }
 
@@ -863,7 +863,7 @@ Check("open existing: missing .vbp / missing item files are clear", () =>
         catch (FileNotFoundException ex)
         {
             Assert(ex.Message.Contains("Form1.frm") &&
-                   ex.Message.Contains("missing"),
+                   ex.Message.Contains("파일이 없습니다"),
                 "missing item listed: " + ex.Message.Replace("\n", " / "));
         }
     }
@@ -2630,7 +2630,7 @@ Check("reference dialog: .NET+OCX staged, cancel discards, OK applies, reopen sh
         state.StageDotNetAssembly(Path.Combine(dir, "AcmeControls.dll"));
         Assert(state.IsDotNetControlChecked("Acme.Controls.Gauge"),
             "new assembly pre-checks its controls");
-        state.SelectedTabIndex = 1; // COM / OCX tab
+        state.SelectedTabIndex = 0; // COM / OCX tab (default)
         state.SetBrowsedOcx(Path.Combine(dir, "MSFLXGRD.OCX"));
         state.OcxName = "MSFlexGrid";
         Assert(state.StageBrowsedOcx(), "OCX staged");
@@ -3673,8 +3673,10 @@ Check("ide: launcher picks IDE bitness from project OCX references", () =>
 {
     // 2026-12-14: VS2026 build produces both IDEs side by side
     // (ide\win-x86 + ide\win-x64 + VB7.Launcher.exe); opening a
-    // project selects win-x86 for 32-bit OCX, win-x64 otherwise.
-    // No publish-on-demand.
+    // project selects win-x86 for 32-bit OCX, win-x64 for
+    // 64-bit-only/plain. No project argument opens win-x86
+    // first (most VB6 OCX examples are 32-bit). No
+    // publish-on-demand.
     Assert(IdeLauncher.DecideBitness(
                new[] { AxBitness.X86 }) == AxBitness.X86,
         "32-bit OCX project -> win-x86 IDE");
@@ -3687,6 +3689,10 @@ Check("ide: launcher picks IDE bitness from project OCX references", () =>
     Assert(IdeLauncher.DecideBitness(
                new[] { AxBitness.Unknown }) == AxBitness.X64,
         "unknown bitness alone does not force win-x86");
+    Assert(IdeLauncher.DecideBitness(
+               Array.Empty<AxBitness>(),
+               projectSpecified: false) == AxBitness.X86,
+        "no project specified -> win-x86 IDE first");
 
     var root = @"C:\vb7\ide";
     string[] Existing(params string[] paths) => paths;
@@ -3721,6 +3727,40 @@ Check("ide: launcher picks IDE bitness from project OCX references", () =>
            missing.Error.Contains("Visual Studio 2026"),
         "missing IDE build says exactly how to produce both IDEs");
 
+    // No project: win-x86 first...
+    var noProject = IdeLauncher.Plan(root,
+        Array.Empty<AxBitness>(), Exists, Env,
+        projectSpecified: false);
+    Assert(noProject.RuntimeId == "win-x86" &&
+           noProject.Error is null && noProject.Note is null,
+        "launcher with no project opens win-x86 IDE first");
+    // ...falling back to win-x64 when the 32-bit runtime is
+    // missing, instead of an error dialog.
+    string? EnvNoX86Host(string name) => name switch
+    {
+        "VB7_DOTNET_X64" => @"C:\Program Files\dotnet\dotnet.exe",
+        "ProgramFiles" => @"C:\Program Files",
+        _ => null,
+    };
+    bool ExistsNoX86Host(string path) => Existing(
+        Path.Combine(root, "win-x86", "VB7.IDE.dll"),
+        Path.Combine(root, "win-x64", "VB7.IDE.dll"),
+        @"C:\Program Files\dotnet\dotnet.exe").Contains(path);
+    var fallback = IdeLauncher.Plan(root,
+        Array.Empty<AxBitness>(), ExistsNoX86Host, EnvNoX86Host,
+        projectSpecified: false);
+    Assert(fallback.RuntimeId == "win-x64" &&
+           fallback.Error is null && fallback.Note is not null,
+        "no 32-bit runtime -> win-x64 fallback, no error");
+    // But a specified 32-bit OCX project never silently falls
+    // back: it needs the x86 IDE and says why.
+    var noFallback = IdeLauncher.Plan(root,
+        new[] { AxBitness.X86 }, ExistsNoX86Host, EnvNoX86Host);
+    Assert(noFallback.RuntimeId == "win-x86" &&
+           noFallback.Error is not null &&
+           noFallback.Error.Contains("32비트"),
+        "32-bit OCX project without runtime errors clearly");
+
     // Relaunch from inside one IDE finds the sibling dll build
     // (no publish) instead of the cache/publish path.
     var plan = OcxIdeRelaunch.Plan(
@@ -3735,6 +3775,103 @@ Check("ide: launcher picks IDE bitness from project OCX references", () =>
            plan.LaunchViaDotnetHost &&
            plan.PublishCommand is null,
         "x64 IDE relaunches into sibling win-x86 dll, no publish");
+});
+
+Check("ide: proactive defaults (auto-relaunch, picker folder, drop, window, errors)", () =>
+{
+    // 2026-12-14 proactive audit: defaults the user should not
+    // have to point out one by one.
+    var relaunch = new OcxRelaunchPlan(
+        OcxRelaunchAction.Relaunch, AxBitness.X86,
+        @"C:\vb7\ide\win-x86\VB7.IDE.dll", null, null, "msg",
+        LaunchViaDotnetHost: true,
+        DotnetHostPath: @"C:\Program Files (x86)\dotnet\dotnet.exe");
+    Assert(OcxIdeRelaunch.ShouldAutoRelaunch(
+               relaunch, projectDirty: false, _ => null),
+        "sibling IDE + clean project switches without asking");
+    Assert(!OcxIdeRelaunch.ShouldAutoRelaunch(
+               relaunch, projectDirty: true, _ => null),
+        "dirty project still asks before switching");
+    Assert(!OcxIdeRelaunch.ShouldAutoRelaunch(
+               relaunch with
+               { Action = OcxRelaunchAction.PublishThenRelaunch },
+               projectDirty: false, _ => null),
+        "publish-first still asks (expensive)");
+    Assert(!OcxIdeRelaunch.ShouldAutoRelaunch(
+               relaunch, projectDirty: false,
+               name => name == "VB7_NO_AUTO_RELAUNCH" ? "1" : null),
+        "VB7_NO_AUTO_RELAUNCH=1 opts out");
+
+    // Open picker starts where projects live, not the IDE bin.
+    bool DirExists(string path) => path is
+        @"C:\work\app" or @"C:\work\recent" or
+        @"C:\Users\u\Documents\VB7Projects" or
+        @"C:\Users\u\Documents";
+    Assert(StartupFlow.OpenProjectInitialDirectory(
+               @"C:\work\app\App.vbp",
+               new[] { @"C:\work\recent\R.vbp" },
+               @"C:\Users\u\Documents", DirExists) ==
+           @"C:\work\app",
+        "picker starts in the open project's folder");
+    Assert(StartupFlow.OpenProjectInitialDirectory(
+               null, new[] { @"C:\work\recent\R.vbp" },
+               @"C:\Users\u\Documents", DirExists) ==
+           @"C:\work\recent",
+        "else the most recent project's folder");
+    Assert(StartupFlow.OpenProjectInitialDirectory(
+               null, null, @"C:\Users\u\Documents", DirExists) ==
+           @"C:\Users\u\Documents\VB7Projects",
+        "else Documents\\VB7Projects");
+
+    // Drag-drop opens the first .vbp, refuses anything else.
+    Assert(StartupFlow.DroppedProjectPath(
+               new[] { @"C:\x\Form1.frm", @"C:\x\App.VBP" }) ==
+           @"C:\x\App.VBP",
+        "drop picks the .vbp");
+    Assert(StartupFlow.DroppedProjectPath(
+               new[] { @"C:\x\Form1.frm" }) is null,
+        "drop without .vbp refused");
+
+    // Window placement: default maximized, round-trip, sanitize.
+    var dir = NewTempDir();
+    try
+    {
+        var windowPath = Path.Combine(dir, "window.json");
+        Assert(IdeWindowStateStore.Load(windowPath).Maximized,
+            "first run opens maximized");
+        IdeWindowStateStore.Save(
+            new IdeWindowState(10, 20, 1280, 800, false),
+            windowPath);
+        var loaded = IdeWindowStateStore.Load(windowPath);
+        Assert(loaded == new IdeWindowState(10, 20, 1280, 800, false),
+            "placement round-trips");
+        IdeWindowStateStore.Save(
+            new IdeWindowState(0, 0, 10, 10, false), windowPath);
+        Assert(IdeWindowStateStore.Load(windowPath).Width >= 1024,
+            "degenerate bounds sanitized");
+
+        // Stale recent entry removal persists.
+        var recentPath = Path.Combine(dir, "recent.json");
+        var recent = new RecentProjects(recentPath);
+        recent.Add(Path.Combine(dir, "Gone.vbp"));
+        recent.Add(Path.Combine(dir, "Kept.vbp"));
+        Assert(recent.Remove(Path.Combine(dir, "Gone.vbp")) &&
+               recent.Items.Count == 1 &&
+               new RecentProjects(recentPath).Items.Count == 1,
+            "stale recent entry removed and persisted");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+
+    // Generated-C# errors: capped, no source dump.
+    var many = Enumerable.Range(1, 35)
+        .Select(i => $"App.cs({i},1): error CS{i}: boom")
+        .ToList();
+    var message = VbCompiler.FormatGeneratedCompileErrors(many);
+    Assert(message.Contains("error CS20") &&
+           !message.Contains("error CS21") &&
+           message.Contains("15 more") &&
+           !message.Contains("--- generated C# ---"),
+        "generated-C# errors capped at 20, no dump");
 });
 
 Check("ocx: synthetic PE bitness detection", () =>

@@ -4,7 +4,8 @@
          produces both IDEs (ide\win-x86 + ide\win-x64) and copies
          this launcher beside them. Opening a .vbp through the
          launcher inspects its OCX references and starts the
-         matching-bitness IDE (32-bit OCX -> win-x86, else win-x64).
+         matching-bitness IDE (32-bit OCX -> win-x86, 64-bit-only/plain
+         -> win-x64, no project -> win-x86 first).
          Thin shell; decision logic is IdeLauncher in VB7.IDE.Core. -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>

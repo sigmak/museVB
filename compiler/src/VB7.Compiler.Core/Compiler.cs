@@ -170,15 +170,31 @@ public static class VbCompiler
         {
             var errors = result.Diagnostics
                 .Where(d => d.Severity == DiagnosticSeverity.Error)
-                .Select(d => d.ToString());
+                .Select(d => d.ToString())
+                .ToList();
             throw new CompileException(
-                "Generated C# failed to compile:\n" + string.Join("\n", errors) +
-                "\n--- generated C# ---\n" + csharp);
+                FormatGeneratedCompileErrors(errors))
+            { GeneratedCSharp = csharp };
         }
         return new CompileResult(stream.ToArray(), csharp, assemblyName,
             options.WinForms, options.StartupForm, iconResources,
             codeGen.ActiveXDecision, codeGen.ActiveXWarnings,
             codeGen.UsesAdo);
+    }
+
+    /// <summary>Generated-C# compile failure message: the first
+    /// 20 Roslyn errors plus a count of the rest — never the
+    /// generated source itself (vb7c writes that to obj/).</summary>
+    public static string FormatGeneratedCompileErrors(
+        IReadOnlyList<string> errors, int maxShown = 20)
+    {
+        var shown = errors.Take(maxShown);
+        var text = "Generated C# failed to compile:\n" +
+                   string.Join("\n", shown);
+        if (errors.Count > maxShown)
+            text += $"\n... and {errors.Count - maxShown} more " +
+                    "error(s) (fix the first ones and rebuild)";
+        return text;
     }
 
     /// <summary>.frx blobs referenced by OCX controls on the forms,

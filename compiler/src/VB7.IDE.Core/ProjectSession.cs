@@ -173,7 +173,7 @@ public sealed class ProjectSession
         var fullPath = Path.GetFullPath(vbpPath);
         if (!File.Exists(fullPath))
             throw new FileNotFoundException(
-                $"Project file not found:\n{fullPath}", fullPath);
+                $"프로젝트 파일을 찾을 수 없습니다:\n{fullPath}", fullPath);
         var (vbpText, vbpFormat) = SourceText.ReadFile(fullPath);
         var project = VbpProject.Parse(vbpText);
         var session = new ProjectSession(fullPath, project, vbpFormat);
@@ -183,12 +183,12 @@ public sealed class ProjectSession
             .ToList();
         if (missing.Count > 0)
             throw new FileNotFoundException(
-                $"Cannot open {Path.GetFileName(fullPath)}: " +
-                "file(s) referenced by the project are missing:\n" +
+                $"{Path.GetFileName(fullPath)}을(를) 열 수 없습니다: " +
+                "프로젝트가 참조하는 파일이 없습니다:\n" +
                 string.Join("\n", missing.Select(x =>
                     $"- {x.item.RelativePath}")) +
-                "\nRestore the missing file(s), or remove their " +
-                "entries from the .vbp.",
+                "\n없는 파일을 복원하거나 .vbp에서 해당 항목을 " +
+                "제거하세요.",
                 missing[0].path);
         foreach (var item in project.Items)
             session._documents.Add(session.LoadDocument(item));
@@ -997,11 +997,11 @@ public static class ProjectTemplate
         projectName = projectName.Trim();
         if (!Regex.IsMatch(projectName, @"^[A-Za-z_][A-Za-z0-9_]*$"))
             throw new ArgumentException(
-                $"'{projectName}' is not a valid VB6 project name");
+                $"'{projectName}'은(는) 올바른 VB6 프로젝트 이름이 아닙니다");
         var conflicts = FindConflicts(directory, projectName);
         if (conflicts.Count > 0 && !overwrite)
             throw new IOException(
-                "A project already exists there:\n" +
+                "그 위치에 이미 프로젝트가 있습니다:\n" +
                 string.Join("\n", conflicts.Select(c => "- " + c)));
         Directory.CreateDirectory(directory);
         var vbpPath = Path.Combine(directory, projectName + ".vbp");
