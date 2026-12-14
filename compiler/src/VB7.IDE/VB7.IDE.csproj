@@ -20,6 +20,16 @@
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <!-- Keep the publish folder small: no satellite resource folders. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- VS2026 F5 default = 32-bit IDE (2026-12-14 user: most
+         VB6 OCX examples are 32-bit, so the IDE should start
+         x86 first and only switch to x64 for 64-bit-only
+         projects). PlatformTarget applies only when no RID is
+         given (plain build/F5) or the RID is win-x86; the
+         dual-bitness inner publish for win-x64 must not inherit
+         x86. F5 therefore needs the 32-bit .NET 10 Desktop
+         Runtime; build with -p:PlatformTarget=x64 to override
+         for a one-off 64-bit run. -->
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x86'">x86</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\VB7.IDE.Core\VB7.IDE.Core.csproj" />
@@ -102,7 +112,8 @@
        dependent, UseAppHost=false so no RID host-pack download),
        plus VB7.Launcher.exe beside them. Opening a .vbp through
        the launcher starts the matching IDE (32-bit OCX project ->
-       win-x86, otherwise win-x64); no publish-on-demand at open
+       win-x86, 64-bit-only/plain -> win-x64, no project ->
+       win-x86 first); no publish-on-demand at open
        time. VB7IdeDualInner=true marks the inner publishes so
        they do not recurse into this target. -->
   <PropertyGroup>

@@ -82,6 +82,8 @@ public sealed class ReferenceDialogState
 
     // ---- dialog field state (survives tab switches / rebuilds) ------
 
+    /// <summary>0 = COM / OCX (the default tab), 1 = .NET,
+    /// 2 = Current.</summary>
     public int SelectedTabIndex { get; set; }
     public string? NetPath { get; private set; }
     public AssemblyCatalogInfo? NetCatalog { get; private set; }

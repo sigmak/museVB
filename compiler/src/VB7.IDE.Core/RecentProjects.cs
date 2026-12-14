@@ -49,6 +49,24 @@ public sealed class RecentProjects
         _items.Insert(0, fullPath);
         if (_items.Count > MaxItems)
             _items.RemoveRange(MaxItems, _items.Count - MaxItems);
+        Persist();
+    }
+
+    /// <summary>Drop one entry (a recent project whose file is
+    /// gone): the menu must not keep offering a dead path that
+    /// errors on every click. Returns true when an entry was
+    /// removed. Persisted immediately, like Add.</summary>
+    public bool Remove(string projectPath)
+    {
+        var removed = _items.RemoveAll(p => p.Equals(
+            Path.GetFullPath(projectPath),
+            StringComparison.OrdinalIgnoreCase)) > 0;
+        if (removed) Persist();
+        return removed;
+    }
+
+    private void Persist()
+    {
         var directory = Path.GetDirectoryName(
             Path.GetFullPath(_filePath));
         if (directory is not null) Directory.CreateDirectory(directory);

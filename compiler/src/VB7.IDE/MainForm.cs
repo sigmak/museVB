@@ -97,17 +97,33 @@ internal sealed class MainForm : Form
     private readonly RecentProjects _recent =
         new(RecentProjects.DefaultPath());
 
+    /// <summary>IDE process bitness for the title bar: with both
+    /// IDEs installed the user must be able to tell at a glance
+    /// whether this is the 32-bit or 64-bit IDE (2026-12-14).</summary>
+    private static string IdeTitle =>
+        PeBitness.CurrentProcess == AxBitness.X86
+            ? "VB7 IDE (32비트)"
+            : "VB7 IDE (64비트)";
+
     public MainForm(ProjectSession? project)
     {
-        Text = "VB7 IDE";
+        Text = IdeTitle;
         // Window/taskbar icon: the shipped VB7 default icon (the
         // exe also carries it via ApplicationIcon).
         using (var iconStream = new MemoryStream(DefaultIcon.Bytes))
             Icon = new Icon(iconStream);
         Font = Theme.Ui;
         BackColor = Theme.Background;
-        Size = new Size(1440, 900);
         MinimumSize = new Size(1024, 640);
+        // Remembered placement; first run opens maximized
+        // (IdeWindowState.Default) instead of a fixed window.
+        var placement = IdeWindowStateStore.Load();
+        StartPosition = FormStartPosition.Manual;
+        Bounds = ClampToScreen(new Rectangle(
+            placement.X, placement.Y,
+            placement.Width, placement.Height));
+        if (placement.Maximized)
+            WindowState = FormWindowState.Maximized;
         KeyPreview = true;
         AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -117,6 +133,15 @@ internal sealed class MainForm : Form
 
         Controls.Add(BuildLayout());
         Controls.Add(BuildMenuStrip());
+        // Drop a .vbp anywhere on the IDE to open it (the child
+        // surfaces that cover the form get the handlers too).
+        foreach (var surface in new Control[]
+                 { this, _explorer, _docs, _emptyHint })
+        {
+            surface.AllowDrop = true;
+            surface.DragEnter += OnProjectDragEnter;
+            surface.DragDrop += OnProjectDragDrop;
+        }
         FormClosing += OnFormClosing;
         // Re-sync once handles exist and the first document tab is
         // really selected (palette/inspector activation).
@@ -127,6 +152,38 @@ internal sealed class MainForm : Form
             SetProject(project);
         else
             RefreshAll();
+    }
+
+    private static Rectangle ClampToScreen(Rectangle bounds)
+    {
+        var area = Screen.FromRectangle(bounds).WorkingArea;
+        var width = Math.Min(bounds.Width, area.Width);
+        var height = Math.Min(bounds.Height, area.Height);
+        return new Rectangle(
+            Math.Clamp(bounds.X, area.Left,
+                Math.Max(area.Left, area.Right - width)),
+            Math.Clamp(bounds.Y, area.Top,
+                Math.Max(area.Top, area.Bottom - height)),
+            width, height);
+    }
+
+    private void OnProjectDragEnter(object? sender, DragEventArgs e)
+    {
+        var paths = e.Data?.GetData(DataFormats.FileDrop)
+            as string[];
+        e.Effect = StartupFlow.DroppedProjectPath(paths) is not null
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private void OnProjectDragDrop(object? sender, DragEventArgs e)
+    {
+        var paths = e.Data?.GetData(DataFormats.FileDrop)
+            as string[];
+        if (StartupFlow.DroppedProjectPath(paths) is not { } path)
+            return;
+        if (!ConfirmDiscardIfDirty()) return;
+        OpenProjectPath(path);
     }
 
     // ---- layout -----------------------------------------------------------
@@ -674,9 +731,25 @@ internal sealed class MainForm : Form
         var plan = CurrentOcxRelaunchPlan();
         if (plan.Action == OcxRelaunchAction.None) return;
         _ocxRelaunchOfferedFor = _project.ProjectPath;
+        // Switch without asking when the other IDE is already
+        // built and nothing would be discarded; ask only for
+        // publish/instructions/dirty (ShouldAutoRelaunch).
+        if (OcxIdeRelaunch.ShouldAutoRelaunch(
+                plan, _project.IsDirty))
+        {
+            var rid = plan.NeededBitness == AxBitness.X86
+                ? "win-x86" : "win-x64";
+            LogRelaunch(
+                $"이 프로젝트는 {rid} IDE가 필요해서 자동으로 " +
+                "전환합니다.");
+            _ = RelaunchForOcxAsync(manual: false);
+            return;
+        }
         var answer = MessageBox.Show(this, plan.Message,
-            "VB7 IDE — 32-bit OCX", MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question);
+            plan.NeededBitness == AxBitness.X86
+                ? "VB7 IDE — 32비트 OCX"
+                : "VB7 IDE — 64비트 OCX",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer == DialogResult.Yes)
             _ = RelaunchForOcxAsync(manual: false);
     }
@@ -1014,6 +1087,12 @@ internal sealed class MainForm : Form
         {
             Filter = "VB6 project (*.vbp)|*.vbp|All files (*.*)|*.*",
             Title = "Open project",
+            InitialDirectory =
+                StartupFlow.OpenProjectInitialDirectory(
+                    _project?.ProjectPath, _recent.Items,
+                    Environment.GetFolderPath(
+                        Environment.SpecialFolder.MyDocuments))
+                ?? "",
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             OpenProjectPath(dialog.FileName);
@@ -1027,7 +1106,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            ShowError($"Could not open {path}:\n{ex.Message}");
+            ShowError($"프로젝트를 열 수 없습니다:\n{path}\n{ex.Message}");
         }
     }
 
@@ -1049,7 +1128,13 @@ internal sealed class MainForm : Form
                 if (!ConfirmDiscardIfDirty()) return;
                 if (!File.Exists(captured))
                 {
-                    ShowError($"Project file not found:\n{captured}");
+                    // Dead entry: drop it instead of erroring on
+                    // every click from now on.
+                    _recent.Remove(captured);
+                    RebuildRecentMenu();
+                    ShowError(
+                        "프로젝트 파일이 없어 최근 목록에서 " +
+                        $"제거했습니다:\n{captured}");
                     return;
                 }
                 OpenProjectPath(captured);
@@ -1063,7 +1148,7 @@ internal sealed class MainForm : Form
         FlushAllViews();
         if (_project is null || !_project.IsDirty) return true;
         var answer = MessageBox.Show(this,
-            "The project has unsaved changes. Save them first?",
+            "저장하지 않은 변경이 있습니다. 먼저 저장할까요?",
             "VB7 IDE", MessageBoxButtons.YesNoCancel,
             MessageBoxIcon.Question);
         return answer switch
@@ -1081,6 +1166,12 @@ internal sealed class MainForm : Form
             e.Cancel = true;
             return;
         }
+        var bounds = WindowState == FormWindowState.Normal
+            ? Bounds
+            : RestoreBounds;
+        IdeWindowStateStore.Save(new IdeWindowState(
+            bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            WindowState == FormWindowState.Maximized));
         _findDialog?.Dispose();
     }
 
@@ -1260,7 +1351,8 @@ internal sealed class MainForm : Form
             ? "No project open.\n\n" +
               "File ▸ New Project…\n" +
               "File ▸ Open Project…  (Ctrl+O)\n" +
-              "File ▸ Recent Projects"
+              "File ▸ Recent Projects\n" +
+              "or drop a .vbp file here"
             : "No document open.\n\n" +
               "Double-click a form, module or class\n" +
               "in the Project Explorer.";
@@ -1617,7 +1709,7 @@ internal sealed class MainForm : Form
                 catch (IOException ex)
                 {
                     if (MessageBox.Show(this,
-                            ex.Message + "\n\nOverwrite it?",
+                            ex.Message + "\n\n덮어쓸까요?",
                             "Project Properties",
                             MessageBoxButtons.YesNo,
                             MessageBoxIcon.Question) != DialogResult.Yes)
@@ -2052,8 +2144,8 @@ internal sealed class MainForm : Form
         _output.ScrollToCaret();
         MessageBox.Show(this,
             $"{ex.GetType().Name}: {ex.Message}\n\n" +
-            "The IDE recovered and keeps running. " +
-            "Details are in the Output panel.",
+            "IDE는 종료되지 않고 계속 실행됩니다. " +
+            "자세한 내용은 Output 패널에 있습니다.",
             "VB7 IDE", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
@@ -2207,8 +2299,8 @@ internal sealed class MainForm : Form
                                 Array.Empty<PaletteItem>());
         RefreshExplorer();
         Text = _project is null
-            ? "VB7 IDE"
-            : $"VB7 IDE — {_project.Project.Name}" +
+            ? IdeTitle
+            : $"{IdeTitle} — {_project.Project.Name}" +
               $"{(_project.IsDirty || _views.Values.Any(
                   v => v.HasUnflushedCode) ? " *" : "")}" +
               $"  ({_project.ProjectPath})";

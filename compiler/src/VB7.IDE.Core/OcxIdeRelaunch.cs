@@ -218,19 +218,51 @@ public static class OcxIdeRelaunch
     /// host (i.e. that bitness of the .NET 10 Desktop Runtime) is
     /// not installed: exact missing piece + where to get it.</summary>
     public static string RuntimeMissingMessage(
-        string runtimeId, string label)
+        string runtimeId, string label,
+        bool projectSpecified = true)
     {
         var bits = runtimeId == "win-x86" ? "32비트" : "64비트";
         var folder = runtimeId == "win-x86"
             ? @"C:\Program Files (x86)\dotnet\dotnet.exe"
             : @"C:\Program Files\dotnet\dotnet.exe";
-        return $"이 프로젝트는 {label}를 참조해서 {runtimeId} IDE가 " +
-            $"필요한데, {bits} .NET 10 Desktop Runtime이 설치되어 " +
+        // No project specified: the x86 IDE is only the default
+        // first choice, not something a project requires — do not
+        // claim a project references an OCX it never named.
+        var why = projectSpecified
+            ? $"이 프로젝트는 {label}를 참조해서 {runtimeId} IDE가 " +
+              "필요한데, "
+            : $"기본으로 {bits}({runtimeId}) IDE를 먼저 여는데, ";
+        return why +
+            $"{bits} .NET 10 Desktop Runtime이 설치되어 " +
             $"있지 않습니다({folder} 없음).\n\n" +
             "https://dotnet.microsoft.com/download/dotnet/10.0 에서 " +
             $"{bits} Desktop Runtime(.NET Desktop Runtime 10, " +
             $"{(runtimeId == "win-x86" ? "x86" : "x64")})을 설치한 뒤 " +
-            "다시 시도하세요. 만든 프로그램도 같은 런타임이 필요합니다.";
+            "다시 시도하세요." +
+            (projectSpecified
+                ? " 만든 프로그램도 같은 런타임이 필요합니다."
+                : "");
+    }
+
+    /// <summary>Auto-relaunch decision (2026-12-14 user: handle
+    /// it without being told each time): when a just-opened
+    /// project needs the other-bitness IDE and that IDE is already
+    /// built beside this one, switch without asking — the prompt
+    /// only remains where switching is expensive (publish first),
+    /// impossible (instructions), or would discard edits (dirty).
+    /// VB7_NO_AUTO_RELAUNCH=1 opts out (e.g. deliberately testing
+    /// the placeholder in the mismatched IDE).</summary>
+    public static bool ShouldAutoRelaunch(
+        OcxRelaunchPlan plan, bool projectDirty,
+        Func<string, string?>? getEnvironmentVariable = null)
+    {
+        getEnvironmentVariable ??= Environment.GetEnvironmentVariable;
+        if (plan.Action != OcxRelaunchAction.Relaunch ||
+            projectDirty)
+            return false;
+        var optOut = getEnvironmentVariable(
+            "VB7_NO_AUTO_RELAUNCH");
+        return optOut is not ("1" or "true" or "True");
     }
 
     /// <summary>Cache reuse decision: the published IDE dll is

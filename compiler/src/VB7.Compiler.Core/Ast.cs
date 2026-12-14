@@ -160,4 +160,11 @@ public sealed record CallArg(Expr? Value, bool ForceByVal, string? Name = null);
 public sealed record BinaryExpr(string Op, Expr Left, Expr Right) : Expr;
 public sealed record UnaryExpr(string Op, Expr Operand) : Expr;
 
-public sealed class CompileException(string message) : Exception(message);
+public sealed class CompileException(string message) : Exception(message)
+{
+    /// <summary>Generated C# when the failure is a generated-code
+    /// compile error: vb7c writes it to obj/ for inspection
+    /// instead of dumping thousands of lines into the error
+    /// message (2026-12-14 user paste).</summary>
+    public string? GeneratedCSharp { get; init; }
+}

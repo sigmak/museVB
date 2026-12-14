@@ -9,8 +9,13 @@ namespace VB7.Ide;
 // (bin\<config>\ide\win-x86 and ...\win-x64, plus VB7.Launcher.exe
 // at bin\<config>\ide\). Opening a project through the launcher
 // inspects the .vbp references: a 32-bit OCX project starts the
-// win-x86 IDE, everything else the win-x64 IDE. No publish-on-
-// demand at open time; the other-bitness IDE is already built.
+// win-x86 IDE, a 64-bit-only OCX project the win-x64 IDE, and a
+// plain project the win-x64 IDE. With NO project argument the
+// win-x86 IDE opens first (2026-12-14 user: most VB6 examples use
+// 32-bit OCXs, so starting x64 only to relaunch on open is the
+// wrong default); if that IDE or its 32-bit runtime is missing,
+// the win-x64 IDE opens instead of an error. No publish-on-demand
+// at open time; the other-bitness IDE is already built.
 // Decision logic here is pure/headless-tested; VB7.Launcher is a
 // thin shell that shows the error or starts the process.
 // ---------------------------------------------------------------------
@@ -24,18 +29,31 @@ public sealed record IdeLaunchPlan(
     bool LaunchViaDotnetHost,
     string? DotnetHostPath,
     /// <summary>Why the launch cannot proceed, or null.</summary>
-    string? Error);
+    string? Error,
+    /// <summary>Set when the preferred IDE was unavailable and a
+    /// fallback IDE is launched instead (no-project x86 default
+    /// falling back to x64). The IDE title bar shows the bitness,
+    /// so this is diagnostic, not a dialog.</summary>
+    string? Note = null);
 
 public static class IdeLauncher
 {
-    /// <summary>IDE bitness for a project: win-x86 when any OCX/COM
-    /// reference is 32-bit (designing with the real control needs
-    /// the matching process), win-x64 otherwise.</summary>
+    /// <summary>IDE bitness to start. A specified project decides
+    /// by its OCX references: any 32-bit OCX -&gt; win-x86,
+    /// 64-bit-only -&gt; win-x64, plain/unknown -&gt; win-x64.
+    /// No project specified -&gt; win-x86 first, because most
+    /// legacy OCX examples are 32-bit and the project the user is
+    /// about to open most likely needs the x86 designer.</summary>
     public static AxBitness DecideBitness(
-        IEnumerable<AxBitness> ocxBitnesses) =>
-        OcxIdeRelaunch.NeededIdeBitness(ocxBitnesses) == AxBitness.X86
+        IEnumerable<AxBitness> ocxBitnesses,
+        bool projectSpecified = true)
+    {
+        if (!projectSpecified) return AxBitness.X86;
+        return OcxIdeRelaunch.NeededIdeBitness(ocxBitnesses)
+            == AxBitness.X86
             ? AxBitness.X86
             : AxBitness.X64;
+    }
 
     /// <summary>PE bitness of every OCX/COM reference in a .vbp
     /// (header bytes only — the OCX is never loaded). References
@@ -66,15 +84,45 @@ public static class IdeLauncher
     /// matching IDE is &lt;rid&gt;\VB7.IDE.exe (release package) or
     /// &lt;rid&gt;\VB7.IDE.dll (VS build output, launched through
     /// the same-bitness dotnet host). Also accepts being run from
-    /// inside one of the rid folders (parent is searched).</summary>
+    /// inside one of the rid folders (parent is searched). With
+    /// no project specified the win-x86 IDE is preferred, falling
+    /// back to a usable win-x64 IDE rather than erroring.</summary>
     public static IdeLaunchPlan Plan(
         string launcherDirectory,
         IEnumerable<AxBitness> ocxBitnesses,
         Func<string, bool>? fileExists = null,
-        Func<string, string?>? getEnvironmentVariable = null)
+        Func<string, string?>? getEnvironmentVariable = null,
+        bool projectSpecified = true)
     {
         fileExists ??= File.Exists;
-        var bitness = DecideBitness(ocxBitnesses);
+        var bitness = DecideBitness(ocxBitnesses, projectSpecified);
+        var plan = PlanFor(launcherDirectory, bitness,
+            fileExists, getEnvironmentVariable, projectSpecified);
+        if (plan.Error is null || projectSpecified)
+            return plan;
+        // No project: x86 is a preference, not a requirement.
+        // A PC without the 32-bit runtime (or without the x86
+        // build) still gets an IDE, not an error dialog; opening
+        // a 32-bit OCX project there offers the relaunch path
+        // with the runtime guidance.
+        var fallback = PlanFor(launcherDirectory, AxBitness.X64,
+            fileExists, getEnvironmentVariable, projectSpecified);
+        return fallback.Error is null
+            ? fallback with
+            {
+                Note = "기본 32비트 IDE를 열 수 없어 64비트 IDE로 " +
+                       "대신 열었습니다.",
+            }
+            : plan;
+    }
+
+    private static IdeLaunchPlan PlanFor(
+        string launcherDirectory,
+        AxBitness bitness,
+        Func<string, bool> fileExists,
+        Func<string, string?>? getEnvironmentVariable,
+        bool projectSpecified)
+    {
         var rid = bitness == AxBitness.X86 ? "win-x86" : "win-x64";
         foreach (var root in CandidateRoots(launcherDirectory))
         {
@@ -91,7 +139,8 @@ public static class IdeLauncher
                     ? new IdeLaunchPlan(rid, bitness, dll, true, null,
                         OcxIdeRelaunch.RuntimeMissingMessage(rid,
                             bitness == AxBitness.X86
-                                ? "32-bit OCX" : "64-bit OCX"))
+                                ? "32-bit OCX" : "64-bit OCX",
+                            projectSpecified))
                     : new IdeLaunchPlan(
                         rid, bitness, dll, true, host, null);
             }
@@ -103,7 +152,8 @@ public static class IdeLauncher
             "VB7.IDE 프로젝트를 빌드하세요. 빌드하면 win-x86과 " +
             "win-x64 IDE가 bin 폴더 아래 ide\\win-x86, ide\\win-x64에 " +
             "함께 만들어지고, VB7.Launcher.exe가 프로젝트에 맞는 " +
-            "IDE를 골라 실행합니다.");
+            "IDE를 골라 실행합니다(프로젝트를 지정하지 않으면 " +
+            "32비트 IDE가 먼저 열립니다).");
     }
 
     private static IEnumerable<string> CandidateRoots(string directory)

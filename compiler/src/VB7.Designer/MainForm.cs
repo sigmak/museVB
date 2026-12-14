@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using VB7.Compiler;
+using VB7.Compiler.ActiveX;
 
 namespace VB7.Designer;
 
@@ -22,6 +23,11 @@ internal sealed class MainForm : Form
     private readonly ToolStripStatusLabel _status = new();
     private readonly ToolStripStatusLabel _selectionStatus = new();
 
+    private static string DesignerTitle =>
+        PeBitness.CurrentProcess == AxBitness.X86
+            ? "VB7 Designer (32비트)"
+            : "VB7 Designer (64비트)";
+
     public MainForm(DesignerSession session)
     {
         _session = session;
@@ -32,7 +38,7 @@ internal sealed class MainForm : Form
         _inspector.HandlerRequested += OnHandlerRequested;
         _inspector.SetSession(session);
 
-        Text = "VB7 Designer";
+        Text = DesignerTitle;
         using (var iconStream = new MemoryStream(DefaultIcon.Bytes))
             Icon = new Icon(iconStream);
         Font = Theme.Ui;
@@ -277,7 +283,7 @@ internal sealed class MainForm : Form
         var file = _session.FilePath is null
             ? _session.Document.Name + ".frm (new)"
             : Path.GetFileName(_session.FilePath);
-        Text = $"VB7 Designer — {file}{(_session.IsDirty ? " *" : "")}";
+        Text = $"{DesignerTitle} — {file}{(_session.IsDirty ? " *" : "")}";
         _status.Text = _session.FilePath ?? "Unsaved form";
         var primary = _session.PrimarySelection;
         _selectionStatus.Text = primary is null ? "" :

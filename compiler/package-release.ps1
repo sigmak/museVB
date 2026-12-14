@@ -4,14 +4,15 @@
 # deployment form) and zip them with the 10 samples and the docs.
 # Both IDE builds ship because most legacy OCX are 32-bit:
 # designing with a real 32-bit OCX needs the win-x86 IDE,
-# everything else uses win-x64. The x64 IDE offers one-click
-# relaunch into the sibling win-x86 folder when a project
-# references a 32-bit OCX.
+# everything else uses win-x64. VB7.Launcher.exe sits at the
+# package root: run it (no argument opens the 32-bit IDE first;
+# a .vbp argument picks the matching IDE), instead of guessing
+# which folder to open.
 #
 #   .\package-release.ps1 [-Version 0.2.0]
 #
-# Output: release\VB7-v<version>.zip containing win-x64\ and
-# win-x86\ IDE folders. Needs the matching .NET 10 Desktop
+# Output: release\VB7-v<version>.zip containing VB7.Launcher.exe
+# plus win-x86\ and win-x64\ IDE folders. Needs the matching .NET 10 Desktop
 # Runtime on Windows (x86 runtime for the win-x86 IDE / made
 # 32-bit OCX programs); see DEPLOYMENT.md.
 param([string]$Version = "0.2.0")
@@ -35,6 +36,11 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish win-x64 failed" }
 dotnet publish src/VB7.IDE -c Release -r win-x86 `
     --self-contained false -o (Join-Path $Stage "win-x86")
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish win-x86 failed" }
+
+# Launcher at the package root (the entry point users run).
+dotnet publish src/VB7.Launcher -c Release -r win-x64 `
+    --self-contained false -o $Stage
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish launcher failed" }
 
 # Samples (the same 10 projects the conformance harness compiles).
 $samplesDir = Join-Path $Stage "samples"

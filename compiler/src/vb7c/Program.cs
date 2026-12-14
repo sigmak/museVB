@@ -92,11 +92,14 @@ if (positional.Count < 2)
 
 var inputPath = Path.GetFullPath(positional[0]);
 var outDir = Path.GetFullPath(positional[1]);
+var assemblyNameForError =
+    Path.GetFileNameWithoutExtension(inputPath);
 Directory.CreateDirectory(outDir);
 
 try
 {
     var project = await LoadInputs(inputPath);
+    assemblyNameForError = project.AssemblyName;
     if (!deployFromCli) deploy = project.Deployment;
     if (!keepGeneratedFromCli) keepGenerated = project.KeepGenerated;
     var hasForms = project.Inputs.Any(i => i.KindHint == ModuleKind.Form);
@@ -333,6 +336,29 @@ try
 catch (CompileException ex)
 {
     Console.Error.WriteLine("vb7c: " + ex.Message);
+    if (ex.GeneratedCSharp is { } generated)
+    {
+        // Keep the generated source inspectable without dumping
+        // it into the error output: obj/ beside the input.
+        try
+        {
+            var csPath = BuildOutputLayout.GeneratedSourcePath(
+                inputPath, outDir, assemblyNameForError,
+                keepGenerated);
+            Directory.CreateDirectory(
+                Path.GetDirectoryName(csPath)!);
+            File.WriteAllText(csPath, generated);
+            Console.Error.WriteLine(
+                $"vb7c: generated C# written to {csPath}");
+        }
+        catch (Exception writeEx) when (writeEx is IOException or
+                                            UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(
+                "vb7c: could not write generated C#: " +
+                writeEx.Message);
+        }
+    }
     return 1;
 }
 

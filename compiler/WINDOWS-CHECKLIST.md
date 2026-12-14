@@ -422,8 +422,18 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       placeholder가 아닌 실제 모습으로 표시되며 참조에
       "(missing)"이 붙지 않는지 확인. 일반 프로젝트는 win-x64
       IDE로 열리는지, x64 IDE에서 32비트 OCX 프로젝트를 열면
-      옆 폴더 win-x86 IDE로 재시작 제안이 publish 없이
-      동작하는지 확인)
+      옆 폴더 win-x86 IDE로 자동 전환되는지(묻지 않음,
+      publish 없음) 확인)
+- [ ] **기본값 감사** (2026-12-14: 지적 전에 알아서 — 런처
+      인자 없이 실행하면 32비트 IDE가 먼저 열리고 제목에
+      (32비트) 표시, 32비트 런타임이 없으면 64비트 IDE로
+      대신 열림; VS2026 F5 기본 32비트 IDE; IDE 첫 실행
+      최대화 + 창 위치/크기 기억; .vbp 드래그-드롭으로 열기;
+      Open 대화상자가 최근 프로젝트 폴더에서 시작; 참조
+      대화상자는 COM/OCX 탭이 먼저 열리고 검색란에 포커스,
+      OCX 찾아보기는 SysWOW64(32비트 IDE)에서 시작; 없는
+      최근 프로젝트는 목록에서 제거; 생성 C# 컴파일 오류는
+      20개까지만 표시되고 생성 파일은 obj/에 남음)
 - [ ] **OCX 컨테이너 계약** (2026-12-14: 계약 전체 점검 —
       `OCX-CONTAINER-CONTRACT.md`). x86 IDE에서 fpSpread 폼을
       열면 실제 Spread가 표시되고(UserMode=False ambient),

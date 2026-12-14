@@ -47,4 +47,58 @@ public static class StartupFlow
     public static StartupOutcome Create(
         string directory, string projectName, bool overwrite = false) =>
         new(ProjectSession.CreateNew(directory, projectName, overwrite));
+
+    /// <summary>Where the Open Project picker starts: the open
+    /// project's folder, else the most recent project's folder,
+    /// else Documents\VB7Projects (the New Project default),
+    /// else Documents. Without this the picker starts in the
+    /// IDE's own bin folder, which is never where projects live
+    /// (proactive audit, 2026-12-14). Only existing folders are
+    /// returned; null means let Windows decide.</summary>
+    public static string? OpenProjectInitialDirectory(
+        string? currentProjectPath,
+        IEnumerable<string>? recentProjectPaths,
+        string? documentsDirectory,
+        Func<string, bool>? directoryExists = null)
+    {
+        directoryExists ??= Directory.Exists;
+        foreach (var projectPath in new[] { currentProjectPath }
+                     .Concat(recentProjectPaths ??
+                             Array.Empty<string>()))
+        {
+            if (string.IsNullOrWhiteSpace(projectPath)) continue;
+            // String-based parent (accepts both separators):
+            // recent paths are Windows paths even when this logic
+            // is headless-tested on Linux.
+            var trimmed = projectPath.TrimEnd('\\', '/');
+            var cut = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+            if (cut < 0) continue;
+            var directory = trimmed[..cut];
+            if (directory.EndsWith(':'))
+                directory += trimmed[cut];
+            if (directory.Length > 0 && directoryExists(directory))
+                return directory;
+        }
+        if (!string.IsNullOrWhiteSpace(documentsDirectory))
+        {
+            var separator = documentsDirectory.Contains('\\')
+                ? "\\" : "/";
+            var vb7Projects = documentsDirectory.TrimEnd('\\', '/') +
+                              separator + "VB7Projects";
+            if (directoryExists(vb7Projects)) return vb7Projects;
+            if (directoryExists(documentsDirectory))
+                return documentsDirectory;
+        }
+        return null;
+    }
+
+    /// <summary>The .vbp a drag-drop onto the IDE should open:
+    /// the first dropped .vbp file, or null when the drop holds
+    /// none (the shell then refuses the drop instead of opening
+    /// something unexpected).</summary>
+    public static string? DroppedProjectPath(
+        IEnumerable<string>? droppedPaths) =>
+        droppedPaths?.FirstOrDefault(path =>
+            path.EndsWith(".vbp",
+                StringComparison.OrdinalIgnoreCase));
 }

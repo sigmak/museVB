@@ -94,9 +94,17 @@ publish\designer\VB7.Designer.exe ..\examples\01-Calculator\Form1.frm
 # 32비트/64비트 IDE가 함께 만들어진다
 # (src\VB7.IDE\bin\<구성>\ide\win-x86 + ide\win-x64, 런처 포함).
 # 프로젝트는 런처로 여는 것이 기본이다: 32비트 OCX 프로젝트는
-# win-x86 IDE, 그 외에는 win-x64 IDE가 자동으로 열린다
-# (열 때 publish하지 않는다). 32비트 OCX 디자인에는 32비트
-# .NET 10 Desktop Runtime도 설치되어 있어야 한다.
+# win-x86 IDE, 64비트 OCX만 쓰는 프로젝트와 일반 프로젝트는
+# win-x64 IDE가 자동으로 열린다(열 때 publish하지 않는다).
+# 인자 없이 런처를 실행하면 32비트 IDE가 먼저 열린다(대부분의
+# VB6 OCX 예제가 32비트라서; 32비트 런타임이 없으면 64비트
+# IDE로 대신 열린다). VS2026에서 VB7.IDE를 F5로 실행해도
+# 기본은 32비트 IDE다(PlatformTarget=x86; 32비트 .NET 10
+# Desktop Runtime 필요, 한 번만 64비트로 실행하려면
+# -p:PlatformTarget=x64). IDE 제목 표시줄에 (32비트)/(64비트)가
+# 표시되고, 다른 비트수 IDE가 필요한 프로젝트를 열면 묻지
+# 않고 자동으로 전환한다(VB7_NO_AUTO_RELAUNCH=1이면 묻는다).
+# .vbp 파일을 IDE 창에 끌어다 놓아도 열린다.
 src\VB7.IDE\bin\Debug\ide\VB7.Launcher.exe ..\examples\01-Calculator\Calculator.vbp
 # 명령줄 publish도 그대로 된다:
 dotnet publish src/VB7.IDE -c Release -r win-x64 --self-contained false -o publish/ide
@@ -318,7 +326,7 @@ File.WriteAllText("a.txt", names(0))
   162,304 bytes + `VB7.Designer.dll` 56,832 + `VB7.Designer.Core.dll`
   54,272. 폴더 전체는 약 11.4MB인데 대부분 Roslyn(9.7MB, 컴파일러
   코어 참조 때문)이다.
-- IdeCheck 100/100: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
+- IdeCheck 101/101: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
   보존, 새 프로젝트 템플릿 WinForms 컴파일, 폼/모듈/클래스 추가·
   삭제·이름 변경(파일+.vbp+Attribute 동시), 시작 폼/프로젝트 속성,
   Save All 후 재열기, 토크나이저(무손실, 겹따옴표 문자열, &H),
