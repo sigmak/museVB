@@ -408,12 +408,18 @@ public static class VbParser
         private List<Stmt> ParseBlock(ParserRuleContext block)
         {
             var stmts = new List<Stmt>();
-            foreach (var bs in Descendants(block).Where(n => Rule(n) == "BlockStmt"))
+            // LineLabel is a direct block element too (a label may
+            // precede a statement on the same line: "Done:a = 1"),
+            // not only a BlockStmt alternative.
+            foreach (var bs in Descendants(block).Where(n =>
+                         Rule(n) is "BlockStmt" or "LineLabel"))
             {
                 // Only direct BlockStmt children of this block level:
                 // nested blocks are handled by their own statement parsers.
                 if (!IsDirectBlockStmt(block, bs)) continue;
-                var child = RuleKids(bs).FirstOrDefault();
+                var child = Rule(bs) == "LineLabel"
+                    ? bs
+                    : RuleKids(bs).FirstOrDefault();
                 if (child is not null) stmts.Add(ParseStmt(child));
             }
             return stmts;

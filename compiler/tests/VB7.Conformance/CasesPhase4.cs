@@ -1066,6 +1066,43 @@ public static partial class Cases
                 .Print "outer again"
             End With
             """, "outer\ninner\nouter again"),
+        // 2026-12-14: real VB6 calendar project failed to parse at
+        // ".Row = 0:" — a colon statement separator with no space
+        // after it lexed as a bare COLON (and ":C" as FRX_OFFSET),
+        // not as the NEWLINE token the grammar expected.
+        P("ColonSeparatorWithSheet", """
+            Option Explicit
+
+            Private Sub lsSetSheet()
+                Dim Ssheet1 As New Sheet
+                With Ssheet1
+                    .MaxCols = 9
+                    '헤더 col 텍스트입력
+                    .Row = 0:.Col = 1:.Text = "헤더"
+                    Debug.Print .MaxCols & "," & .Row & "," & .Col & "," & .Text
+                End With
+            End Sub
+            Public Sub Main()
+                lsSetSheet
+            End Sub
+            """,
+            new() { Cls("Sheet", """
+                Option Explicit
+                Public MaxCols As Long
+                Public Row As Long
+                Public Col As Long
+                Public Text As String
+                """) },
+            "9,0,1,헤더"),
+        C("ColonSeparatorVariants", """
+            Dim a As Long:Dim b As Long
+            a = 1:b = 2:Debug.Print a + b
+            GoTo Done
+            a = 99
+            Done:a = 3
+            Debug.Print a:
+            Debug.Print "end"
+            """, "3\n3\nend"),
         C("WhileWendVariants", """
             Dim i As Long
             i = 10

@@ -39,7 +39,7 @@ startRule
    ;
 
 module
-   : WS? NEWLINE* (moduleHeader NEWLINE +)? moduleReferences? NEWLINE* controlProperties? NEWLINE* moduleConfig? NEWLINE* moduleAttributes? NEWLINE* moduleOptions? NEWLINE* moduleBody? NEWLINE* WS?
+   : WS? (NEWLINE | COLON)* (moduleHeader (NEWLINE | COLON) +)? moduleReferences? (NEWLINE | COLON)* controlProperties? (NEWLINE | COLON)* moduleConfig? (NEWLINE | COLON)* moduleAttributes? (NEWLINE | COLON)* moduleOptions? (NEWLINE | COLON)* moduleBody? (NEWLINE | COLON)* WS?
    ;
 
 moduleReferences
@@ -71,11 +71,11 @@ moduleConfigElement
    ;
 
 moduleAttributes
-   : (attributeStmt NEWLINE +) +
+   : (attributeStmt (NEWLINE | COLON) +) +
    ;
 
 moduleOptions
-   : (moduleOption NEWLINE +) +
+   : (moduleOption (NEWLINE | COLON) +) +
    ;
 
 // VB7 hybrid H1: file-level .NET namespace import (opt-in per file).
@@ -91,7 +91,7 @@ moduleOption
    ;
 
 moduleBody
-   : moduleBodyElement (NEWLINE + moduleBodyElement)*
+   : moduleBodyElement ((NEWLINE | COLON) + moduleBodyElement)*
    ;
 
 moduleBodyElement
@@ -155,8 +155,15 @@ attributeStmt
    : ATTRIBUTE WS implicitCallStmt_InStmt WS? EQ WS? literal (WS? COMMA WS? literal)*
    ;
 
+// VB7: a colon statement separator lexes as NEWLINE only when a
+// space/tab follows it (".Row = 0: .Col = 1"); without one it is a
+// bare COLON token (".Row = 0:.Col = 1", common in real VB6 code,
+// 2026-12-14 F1Book calendar project). Every statement-separator
+// position therefore accepts (NEWLINE | COLON). COLON stays a
+// distinct token so line labels ("Done:") and .frx offsets
+// (":0000") keep working.
 block
-   : blockStmt (NEWLINE + WS? blockStmt)*
+   : (lineLabel WS?)* blockStmt ((NEWLINE | COLON) + WS? (lineLabel WS?)* blockStmt)* (COLON WS?)?
    ;
 
 blockStmt
@@ -277,9 +284,9 @@ deleteSettingStmt
    ;
 
 doLoopStmt
-   : DO NEWLINE + (block NEWLINE +)? LOOP # doBlockLoop
-   | DO WS (WHILE | UNTIL) WS valueStmt NEWLINE + (block NEWLINE +)? LOOP # doWhileBlockLoop
-   | DO NEWLINE + (block NEWLINE +) LOOP WS (WHILE | UNTIL) WS valueStmt # doBlockWhileLoop
+   : DO (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? LOOP # doBlockLoop
+   | DO WS (WHILE | UNTIL) WS valueStmt (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? LOOP # doWhileBlockLoop
+   | DO (NEWLINE | COLON) + (block (NEWLINE | COLON) +) LOOP WS (WHILE | UNTIL) WS valueStmt # doBlockWhileLoop
    ;
 
 endStmt
@@ -287,11 +294,11 @@ endStmt
    ;
 
 enumerationStmt
-   : (publicPrivateVisibility WS)? ENUM WS ambiguousIdentifier NEWLINE + (enumerationStmt_Constant)* END_ENUM
+   : (publicPrivateVisibility WS)? ENUM WS ambiguousIdentifier (NEWLINE | COLON) + (enumerationStmt_Constant)* END_ENUM
    ;
 
 enumerationStmt_Constant
-   : ambiguousIdentifier (WS? EQ WS? valueStmt)? NEWLINE +
+   : ambiguousIdentifier (WS? EQ WS? valueStmt)? (NEWLINE | COLON) +
    ;
 
 eraseStmt
@@ -323,15 +330,15 @@ filecopyStmt
    ;
 
 forEachStmt
-   : FOR WS EACH WS ambiguousIdentifier typeHint? WS IN WS valueStmt NEWLINE + (block NEWLINE +)? NEXT (WS ambiguousIdentifier)?
+   : FOR WS EACH WS ambiguousIdentifier typeHint? WS IN WS valueStmt (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? NEXT (WS ambiguousIdentifier)?
    ;
 
 forNextStmt
-   : FOR WS iCS_S_VariableOrProcedureCall typeHint? (WS asTypeClause)? WS? EQ WS? valueStmt WS TO WS valueStmt (WS STEP WS valueStmt)? NEWLINE + (block NEWLINE +)? NEXT (WS ambiguousIdentifier typeHint?)?
+   : FOR WS iCS_S_VariableOrProcedureCall typeHint? (WS asTypeClause)? WS? EQ WS? valueStmt WS TO WS valueStmt (WS STEP WS valueStmt)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? NEXT (WS ambiguousIdentifier typeHint?)?
    ;
 
 functionStmt
-   : (visibility WS)? (STATIC WS)? FUNCTION WS ambiguousIdentifier (WS? argList)? (WS asTypeClause)? NEWLINE + (block NEWLINE +)? END_FUNCTION
+   : (visibility WS)? (STATIC WS)? FUNCTION WS ambiguousIdentifier (WS? argList)? (WS asTypeClause)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_FUNCTION
    ;
 
 getStmt
@@ -352,7 +359,7 @@ ifThenElseStmt
    ;
 
 ifBlockStmt
-   : IF WS ifConditionStmt WS THEN NEWLINE + (block NEWLINE +)?
+   : IF WS ifConditionStmt WS THEN (NEWLINE | COLON) + (block (NEWLINE | COLON) +)?
    ;
 
 ifConditionStmt
@@ -360,11 +367,11 @@ ifConditionStmt
    ;
 
 ifElseIfBlockStmt
-   : ELSEIF WS ifConditionStmt WS THEN NEWLINE + (block NEWLINE +)?
+   : ELSEIF WS ifConditionStmt WS THEN (NEWLINE | COLON) + (block (NEWLINE | COLON) +)?
    ;
 
 ifElseBlockStmt
-   : ELSE NEWLINE + (block NEWLINE +)?
+   : ELSE (NEWLINE | COLON) + (block (NEWLINE | COLON) +)?
    ;
 
 implementsStmt
@@ -404,15 +411,15 @@ macroIfThenElseStmt
    ;
 
 macroIfBlockStmt
-   : MACRO_IF WS ifConditionStmt WS THEN NEWLINE + (moduleBody NEWLINE +)?
+   : MACRO_IF WS ifConditionStmt WS THEN (NEWLINE | COLON) + (moduleBody (NEWLINE | COLON) +)?
    ;
 
 macroElseIfBlockStmt
-   : MACRO_ELSEIF WS ifConditionStmt WS THEN NEWLINE + (moduleBody NEWLINE +)?
+   : MACRO_ELSEIF WS ifConditionStmt WS THEN (NEWLINE | COLON) + (moduleBody (NEWLINE | COLON) +)?
    ;
 
 macroElseBlockStmt
-   : MACRO_ELSE NEWLINE + (moduleBody NEWLINE +)?
+   : MACRO_ELSE (NEWLINE | COLON) + (moduleBody (NEWLINE | COLON) +)?
    ;
 
 midStmt
@@ -458,15 +465,15 @@ printStmt
    ;
 
 propertyGetStmt
-   : (visibility WS)? (STATIC WS)? PROPERTY_GET WS ambiguousIdentifier typeHint? (WS? argList)? (WS asTypeClause)? NEWLINE + (block NEWLINE +)? END_PROPERTY
+   : (visibility WS)? (STATIC WS)? PROPERTY_GET WS ambiguousIdentifier typeHint? (WS? argList)? (WS asTypeClause)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_PROPERTY
    ;
 
 propertySetStmt
-   : (visibility WS)? (STATIC WS)? PROPERTY_SET WS ambiguousIdentifier (WS? argList)? NEWLINE + (block NEWLINE +)? END_PROPERTY
+   : (visibility WS)? (STATIC WS)? PROPERTY_SET WS ambiguousIdentifier (WS? argList)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_PROPERTY
    ;
 
 propertyLetStmt
-   : (visibility WS)? (STATIC WS)? PROPERTY_LET WS ambiguousIdentifier (WS? argList)? NEWLINE + (block NEWLINE +)? END_PROPERTY
+   : (visibility WS)? (STATIC WS)? PROPERTY_LET WS ambiguousIdentifier (WS? argList)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_PROPERTY
    ;
 
 putStmt
@@ -522,11 +529,11 @@ seekStmt
    ;
 
 selectCaseStmt
-   : SELECT WS CASE WS valueStmt NEWLINE + sC_Case* WS? END_SELECT
+   : SELECT WS CASE WS valueStmt (NEWLINE | COLON) + sC_Case* WS? END_SELECT
    ;
 
 sC_Case
-   : CASE WS sC_Cond WS? (COLON? NEWLINE* | NEWLINE +) (block NEWLINE +)?
+   : CASE WS sC_Cond WS? (COLON | NEWLINE)* (block (NEWLINE | COLON) +)?
    ;
 
 // ELSE first, so that it is not interpreted as a variable call
@@ -558,7 +565,7 @@ stopStmt
    ;
 
 subStmt
-   : (visibility WS)? (STATIC WS)? SUB WS ambiguousIdentifier (WS? argList)? NEWLINE + (block NEWLINE +)? END_SUB
+   : (visibility WS)? (STATIC WS)? SUB WS ambiguousIdentifier (WS? argList)? (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_SUB
    ;
 
 timeStmt
@@ -566,11 +573,11 @@ timeStmt
    ;
 
 typeStmt
-   : (visibility WS)? TYPE WS ambiguousIdentifier NEWLINE + (typeStmt_Element)* END_TYPE
+   : (visibility WS)? TYPE WS ambiguousIdentifier (NEWLINE | COLON) + (typeStmt_Element)* END_TYPE
    ;
 
 typeStmt_Element
-   : ambiguousIdentifier (WS? LPAREN (WS? subscripts)? WS? RPAREN)? (WS asTypeClause)? NEWLINE +
+   : ambiguousIdentifier (WS? LPAREN (WS? subscripts)? WS? RPAREN)? (WS asTypeClause)? (NEWLINE | COLON) +
    ;
 
 typeOfStmt
@@ -638,7 +645,7 @@ whileWendStmt
    // `Debug.Print "x"` into a `Debug` block and a baseless `.Print` block
    // (error 91 at run time). A single block holds all body statements,
    // like the other loop constructs.
-   : WHILE WS valueStmt NEWLINE + block? NEWLINE* WEND
+   : WHILE WS valueStmt (NEWLINE | COLON) + block? (NEWLINE | COLON)* WEND
    ;
 
 widthStmt
@@ -646,7 +653,7 @@ widthStmt
    ;
 
 withStmt
-   : WITH WS (NEW WS)? implicitCallStmt_InStmt NEWLINE + (block NEWLINE +)? END_WITH
+   : WITH WS (NEW WS)? implicitCallStmt_InStmt (NEWLINE | COLON) + (block (NEWLINE | COLON) +)? END_WITH
    ;
 
 writeStmt
@@ -2099,8 +2106,13 @@ OCTALLITERAL
    ;
 
 // misc
+// VB7: an .frx offset is zero-padded hex (":0000"), so require a
+// leading digit. The original COLON [0-9A-F]+ also matched the
+// colon statement separator before any A-F identifier
+// ("a = 1:Debug.Print a" lexed ":D" as FRX_OFFSET), which is
+// exactly the no-space colon form above.
 FRX_OFFSET
-	: COLON [0-9A-F]+
+	: COLON [0-9] [0-9A-Fa-f]*
 	;
 
 GUID
@@ -2121,7 +2133,7 @@ LINE_CONTINUATION
 
 
 NEWLINE
-   : WS? ('\r'? '\n' | COLON ' ') WS?
+   : WS? ('\r'? '\n' | COLON [ \t]) WS?
    ;
 
 
