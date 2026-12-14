@@ -34,7 +34,24 @@ internal sealed class MainForm : Form
         _canvas = new DesignCanvas(session);
         _canvas.HandlerRequested += OnHandlerRequested;
         _canvas.PropertiesRequested += _ => _inspector.FocusProperties();
-        _palette.AddRequested += item => _session.AddControl(item);
+        // VB6 toolbox placement: click selects the tool, then
+        // click/drag on the form places it; double-click adds
+        // centered; Esc/right-click/Pointer cancels. The canvas
+        // reports completion/cancel so the palette highlight
+        // returns to the Pointer.
+        _palette.ToolSelected += item =>
+        {
+            _canvas.ArmToolboxTool(item);
+            if (item is not null)
+                _status.Text =
+                    $"{item.DisplayName} 도구 선택됨 — 폼에 " +
+                    "드래그해 그리거나 클릭해 배치하세요. " +
+                    "Esc: 선택 도구";
+        };
+        _palette.ToolDoubleClicked += item =>
+            _canvas.PlaceToolboxToolCentered(item);
+        _canvas.ToolboxToolChanged += item =>
+            _palette.SyncToolSelection(item);
         _inspector.HandlerRequested += OnHandlerRequested;
         _inspector.SetSession(session);
 
