@@ -552,6 +552,106 @@ Check("data toolbox: bad ActiveConnection/DataSource references error", () =>
 });
 
 
+
+// ---- 4c. CommonDialog shim ----------------------------------------------
+// MSComDlg.CommonDialog compiles to the built-in shim (no OCX, no
+// placeholder, no win-x86), cdl* constants are built in, and the
+// COMDLG32.OCX Object= reference is recognized as shim-only.
+
+Check("commondialog: MSComDlg.CommonDialog shim compiles", () =>
+{
+    const string frm = """
+        VERSION 5.00
+        Object = "{F9043C85-F6F2-101A-A3C9-08002B2F8F29}#1.2#0"; "COMDLG32.OCX"
+        Begin VB.Form Form1
+           Caption = "CD"
+           ClientHeight = 3000
+           ClientWidth = 6000
+           Begin VB.CommandButton cmdOpen
+              Caption = "Open"
+              Height = 420
+              Left = 120
+              Top = 120
+              Width = 1600
+           End
+           Begin MSComDlg.CommonDialog CommonDialog1
+              CancelError = -1
+              DialogTitle = "Pick"
+              Filter = "Text (*.txt)|*.txt|All (*.*)|*.*"
+              FilterIndex = 2
+              DefaultExt = "txt"
+              InitDir = "C:\\"
+              Flags = 4096
+              Left = 120
+              Top = 720
+              _ExtentX = 847
+              _ExtentY = 847
+              _Version = 393216
+           End
+        End
+        Attribute VB_Name = "Form1"
+        Option Explicit
+        Private Sub cmdOpen_Click()
+            On Error GoTo Cancelled
+            CommonDialog1.Flags = cdlOFNFileMustExist Or _
+                                  cdlOFNAllowMultiselect
+            CommonDialog1.ShowOpen
+            Debug.Print CommonDialog1.FileName
+            Debug.Print CommonDialog1.FileTitle
+            CommonDialog1.Action = 3
+            Debug.Print CommonDialog1.Color
+            CommonDialog1.ShowFont
+            Debug.Print CommonDialog1.FontName
+            Debug.Print CommonDialog1.FontSize
+            CommonDialog1.Copies = 2
+            CommonDialog1.Orientation = cdlLandscape
+            CommonDialog1.ShowPrinter
+            CommonDialog1.HelpFile = "app.hlp"
+            CommonDialog1.HelpCommand = cdlHelpContents
+            CommonDialog1.ShowHelp
+            Exit Sub
+        Cancelled:
+            If Err.Number = cdlCancel Then Debug.Print "cancelled"
+        End Sub
+        """;
+    var result = VbCompiler.CompileProject(
+        new[] { new ModuleInput(frm, "Form1", ModuleKind.Form) },
+        "CommonDialogApp",
+        new CompileOptions(WinForms: true, StartupForm: "Form1"));
+    var cs = result.GeneratedCSharp;
+    foreach (var text in new[]
+    {
+        "public VB7.WinForms.VbCommonDialog CommonDialog1 = null!;",
+        "CommonDialog1.CancelError = true;",
+        "CommonDialog1.DialogTitle = \"Pick\";",
+        "CommonDialog1.FilterIndex = 2;",
+        "CommonDialog1.ShowOpen();",
+        "CommonDialog1.ShowFont();",
+        "CommonDialog1.ShowPrinter();",
+        "CommonDialog1.ShowHelp();",
+        "CommonDialog1.Action = VB7.VB.CLng(3);",
+        "32755",
+    })
+        Assert(cs.Contains(text),
+            $"generated C# should contain: {text}");
+    Assert(!cs.Contains("VbOcxPlaceholder") &&
+           !cs.Contains("Controls.Add(CommonDialog1)"),
+        "shim is a tray component, not an OCX placeholder");
+    Assert(result.ActiveXDecision is null ||
+           result.ActiveXDecision.RuntimeId == "win-x64",
+        "CommonDialog does not force win-x86");
+    Assert(CustomControlType.IsCommonDialogType(
+               "MSComDlg.CommonDialog") &&
+           !CustomControlType.IsExternalOcxType(
+               "MSComDlg.CommonDialog"),
+        "shim type is not external OCX");
+    Assert(ProjectReference.TryParseVbpLine("Object",
+               "{F9043C85-F6F2-101A-A3C9-08002B2F8F29}#1.2#0; " +
+               "COMDLG32.OCX", out var reference) &&
+           reference.IsCommonDialogShim,
+        "COMDLG32.OCX Object= reference is shim-only");
+});
+
 // ---- 5. real ActiveX hosting -------------------------------------------
 //
 // Fixture model shaped like MSFlexGrid's type library. The Windows

@@ -186,6 +186,18 @@ public sealed class ProjectReference
         }
     }
 
+    /// <summary>True for the VB6 CommonDialog OCX reference
+    /// (Object={F9043C85-…}#1.2#0; COMDLG32.OCX): VB7 supplies a
+    /// built-in shim, so the reference needs no file, no type
+    /// library read and no bitness decision. The .vbp line itself
+    /// is preserved verbatim for VB6 round-trip.</summary>
+    public bool IsCommonDialogShim =>
+        Kind == ReferenceKind.OcxControl &&
+        (FileStem(Path).Equals("COMDLG32",
+             StringComparison.OrdinalIgnoreCase) ||
+         (Guid?.Equals("{F9043C85-F6F2-101A-A3C9-08002B2F8F29}",
+              StringComparison.OrdinalIgnoreCase) ?? false));
+
     public static string FileStem(string path)
     {
         var file = path[(path.LastIndexOfAny(new[] { '/', '\\' }) + 1)..];
@@ -271,9 +283,16 @@ public static class CustomControlType
     /// library model is known, else as a labeled placeholder.
     /// MSComctlLib.TreeView/ListView and MSDataGridLib.DataGrid are
     /// mapped natively by short name and never reach this check.
+    /// MSComDlg.CommonDialog is the built-in CommonDialog shim
+    /// (VbCommonDialog): never an OCX, never forces win-x86.
     /// </summary>
+    public static bool IsCommonDialogType(string typeName) =>
+        typeName.Equals("MSComDlg.CommonDialog",
+            StringComparison.OrdinalIgnoreCase);
+
     public static bool IsExternalOcxType(string typeName)
     {
+        if (IsCommonDialogType(typeName)) return false;
         if (IsCustom(typeName) || IsOcxPlaceholder(typeName)) return true;
         var dot = typeName.IndexOf('.');
         if (dot <= 0) return false;

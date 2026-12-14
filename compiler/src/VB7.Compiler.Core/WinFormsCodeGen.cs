@@ -228,6 +228,29 @@ public sealed partial class CodeGen
         };
     }
 
+    /// <summary>VB type of a CommonDialog shim member, for CodeGen
+    /// inference (string assignments must not convert via Long).</summary>
+    private static VbType? CommonDialogMemberVbType(
+        string controlType, string member)
+    {
+        var shortType = controlType[(controlType.LastIndexOf('.') + 1)..];
+        if (!shortType.Equals("CommonDialog",
+                StringComparison.OrdinalIgnoreCase))
+            return null;
+        return member.ToLowerInvariant() switch
+        {
+            "filename" or "filetitle" or "filter" or "defaultext" or
+            "initdir" or "dialogtitle" or "fontname" or "helpfile" or
+            "helpkey" or "name" => VbType.String,
+            "cancelerror" or "fontbold" or "fontitalic" or
+            "fontunderline" or "fontstrikethru" or
+            "printerdefault" => VbType.Boolean,
+            "fontsize" => VbType.Double,
+            "tag" or "parent" or "object" => VbType.Object,
+            _ => VbType.Long,
+        };
+    }
+
     /// <summary>VB type of an OCX member from the model, for
     /// CodeGen inference (assignments/conversions). Null when the
     /// control/member is not in a supplied type library. Also the
@@ -236,6 +259,8 @@ public sealed partial class CodeGen
     {
         if (AdoMemberVbType(controlType, member) is { } adoType)
             return adoType;
+        if (CommonDialogMemberVbType(controlType, member) is { } cdlType)
+            return cdlType;
         if (!WinForms || OcxModelForType(controlType) is not { } model)
             return null;
         var coclass = model.CoClass;
@@ -376,6 +401,7 @@ public sealed partial class CodeGen
             "folderbrowserdialog" => "VB7.WinForms.VbFolderBrowserDialog",
             "colordialog" => "VB7.WinForms.VbColorDialog",
             "fontdialog" => "VB7.WinForms.VbFontDialog",
+            "commondialog" => "VB7.WinForms.VbCommonDialog",
             _ => null,
         };
 
@@ -439,7 +465,7 @@ public sealed partial class CodeGen
     private bool IsNonVisual(FrmControl control) =>
         control.ShortType is "NotifyIcon" or "OpenFileDialog" or
             "SaveFileDialog" or "FolderBrowserDialog" or
-            "ColorDialog" or "FontDialog" ||
+            "ColorDialog" or "FontDialog" or "CommonDialog" ||
         IsAdoTrio(control.ShortType) ||
         (CustomInfoFor(control) is { IsVisual: false });
 
@@ -1054,7 +1080,8 @@ public sealed partial class CodeGen
                     // ADO tray components carry Tag like controls;
                     // other non-visual components have no Tag member.
                     if (shortType != "Timer" &&
-                        (!IsNonVisual(control) || IsAdoTrio(shortType)))
+                        (!IsNonVisual(control) || IsAdoTrio(shortType) ||
+                         shortType == "CommonDialog"))
                         sb.AppendLine(pad + $"{target}.Tag = {StrLit(control.GetString(name) ?? "")};");
                     break;
                 case "tooltiptext":
@@ -1091,7 +1118,7 @@ public sealed partial class CodeGen
                     break;
                 case "min": case "max": case "smallchange": case "largechange":
                     if (shortType is "HScrollBar" or "VScrollBar" or
-                        "ProgressBar" or "TrackBar")
+                        "ProgressBar" or "TrackBar" or "CommonDialog")
                         sb.AppendLine(pad + $"{target}.{Canonical(name)} = {control.GetInt(name)};");
                     else
                         Unmapped(sb, pad, control, property);
@@ -1428,6 +1455,9 @@ public sealed partial class CodeGen
             "AnyColor", "SolidColorOnly", "ShowColor", "ShowEffects",
             "ShowApply", "ShowHelp", "CheckFileExists", "CheckPathExists",
             "RestoreDirectory", "OverwritePrompt", "ShowNewFolderButton",
+            // CommonDialog shim booleans.
+            "CancelError", "FontBold", "FontItalic", "FontUnderline",
+            "FontStrikethru", "PrinterDefault",
         };
         if (boolProps.Contains(name))
         {
@@ -1442,6 +1472,11 @@ public sealed partial class CodeGen
             "Step", "MarqueeAnimationSpeed", "TickFrequency",
             "MaxSelectionCount", "SplitterDistance", "SplitterWidth",
             "Panel1MinSize", "Panel2MinSize", "MinSize", "MaxSize",
+            // CommonDialog shim integers.
+            "FilterIndex", "Flags", "MaxFileSize", "Copies",
+            "FromPage", "ToPage", "Orientation", "PaperSize",
+            "HelpCommand", "HelpContext", "_ExtentX", "_ExtentY",
+            "_Version",
         };
         if (intProps.Contains(name))
         {
@@ -1462,6 +1497,9 @@ public sealed partial class CodeGen
         {
             "CustomFormat", "Title", "Filter", "FileName",
             "InitialDirectory", "DefaultExt", "Description",
+            // CommonDialog shim strings.
+            "DialogTitle", "InitDir", "FontName", "HelpFile",
+            "HelpKey",
             "SelectedPath",
         };
         if (stringProps.Contains(name))
@@ -1471,7 +1509,14 @@ public sealed partial class CodeGen
             return true;
         }
 
-        if (lower == "color" && shortType == "ColorDialog")
+        if (lower == "fontsize" && shortType == "CommonDialog")
+        {
+            sb.AppendLine(pad + $"{target}.FontSize = " +
+                $"{(control.GetNumber(name) ?? 0).ToString("R", CultureInfo.InvariantCulture)};");
+            return true;
+        }
+        if (lower == "color" &&
+            shortType is "ColorDialog" or "CommonDialog")
         {
             sb.AppendLine(pad + $"{target}.Color = {control.GetInt(name)}; // OLE color");
             return true;

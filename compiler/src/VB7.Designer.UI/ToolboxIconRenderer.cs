@@ -681,6 +681,15 @@ public static class ToolboxIconRenderer
                         new SolidBrush(Color.FromArgb(0xE1, 0x1D,
                             0x48)), 3.5f, 13f, 9f, 1.8f);
                     break;
+                case "commondialog":
+                    // Dialog window with title bar + button row.
+                    p.Box(1.5f, 2.5f, 13f, 11f);
+                    p.G.FillRectangle(p.SoftBrush, 2.1f, 3.1f,
+                        11.8f, 2.4f);
+                    p.Line(3.5f, 8f, 9f, 8f, p.FaintPen);
+                    p.RoundBox(8.5f, 10f, 4.5f, 2.2f, 0.8f);
+                    p.Dot(12.8f, 4.3f, 0.7f, p.AccentBrush);
+                    break;
                 case "adoconnection":
                     // Database cylinder + plug/arrow to the right.
                     Cylinder(p, 1.5f, 3f, 8f, 10f);

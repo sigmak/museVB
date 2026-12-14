@@ -450,7 +450,9 @@ Check("catalog covers the palette scope, events are codegen-mapped", () =>
     {
         Assert(ControlCatalog.PropertiesFor(item.ShortType).Count > 0,
             $"{item.DisplayName} has inspector properties");
-        Assert(ControlCatalog.EventsFor(item.ShortType)
+        // VB6 CommonDialog raises no events, so it has no default.
+        Assert(item.ShortType == "CommonDialog" ||
+               ControlCatalog.EventsFor(item.ShortType)
                    .Any(e => e.IsDefault),
             $"{item.DisplayName} has a default event");
     }
@@ -603,17 +605,18 @@ Check("catalog: .NET + Dialogs palette groups", () =>
     foreach (var name in new[]
     {
         "OpenFileDialog", "SaveFileDialog", "FolderBrowserDialog",
-        "ColorDialog", "FontDialog",
+        "ColorDialog", "FontDialog", "CommonDialog",
     })
         Assert(dialogs.Contains(name), $"Dialogs palette has {name}");
     Assert(ControlCatalog.Palette.All(p =>
-        p.Group == ControlCatalog.NetGroup ||
-        p.Group == ControlCatalog.DialogsGroup ||
-        p.Group == ControlCatalog.DataGroup
+        p.TypeName == "MSComDlg.CommonDialog" ||
+        (p.Group == ControlCatalog.NetGroup ||
+         p.Group == ControlCatalog.DialogsGroup ||
+         p.Group == ControlCatalog.DataGroup
             ? p.TypeName.StartsWith("VB7.")
-            : !p.TypeName.StartsWith("VB7.")),
+            : !p.TypeName.StartsWith("VB7."))),
         ".NET/Data/Dialogs controls use VB7.* designer types, " +
-        "VB6 controls do not");
+        "VB6 controls do not (CommonDialog keeps its VB6 name)");
 });
 
 Check(".NET controls: palette add, round-trip, WinForms compile", () =>
@@ -2394,7 +2397,7 @@ Check("toolbox icons: search filter keeps items and icons", () =>
     Assert(ControlCatalog.FilterPaletteItems(all, "zzzz").Count ==
            0, "no match -> empty");
     Assert(ControlCatalog.FilterPaletteItems(all, "dialogs")
-               .Count == 5, "filter by group");
+               .Count == 6, "filter by group");
 });
 
 static byte[] TestBmp16()
@@ -4323,6 +4326,58 @@ Check("connection string builder: parse/build round-trip", () =>
     Assert(ConnectionStringBuilder.Parse(
                "Integrated Security=True").IntegratedSecurity,
         "Integrated Security=True accepted");
+});
+
+Check("catalog: CommonDialog shim palette/tray/descriptors", () =>
+{
+    var item = ControlCatalog.Palette.Single(p =>
+        p.TypeName == "MSComDlg.CommonDialog");
+    Assert(item.Group == ControlCatalog.DialogsGroup &&
+           item.DisplayName == "CommonDialog" &&
+           item.NameBase == "CommonDialog",
+        "CommonDialog palette entry");
+    Assert(!ControlCatalog.HasDockAnchors("CommonDialog"),
+        "CommonDialog has no Dock/Anchors");
+    Assert(ControlCatalog.EventsFor("CommonDialog").Count == 0,
+        "CommonDialog raises no events");
+    var props = ControlCatalog.PropertiesFor("CommonDialog");
+    foreach (var name in new[]
+             {
+                 "CancelError", "DialogTitle", "FileName", "FileTitle",
+                 "Filter", "FilterIndex", "DefaultExt", "InitDir",
+                 "Flags", "Color", "FontName", "FontSize", "FontBold",
+                 "FontItalic", "FontUnderline", "FontStrikethru",
+                 "Min", "Max", "Copies", "FromPage", "ToPage",
+                 "PrinterDefault", "Orientation", "PaperSize",
+                 "HelpFile", "HelpCommand", "HelpContext", "HelpKey",
+             })
+        Assert(props.Any(p => p.Name == name),
+            "CommonDialog property row " + name);
+    Assert(props.Single(p => p.Name == "FileTitle").ReadOnly,
+        "FileTitle read-only");
+    Assert(props.Single(p => p.Name == "Orientation")
+               .ChoiceValues!.SequenceEqual(new long[] { 1, 2 }),
+        "Orientation values 1/2");
+    Assert(ToolboxIcons.IsBuiltIn("MSComDlg.CommonDialog"),
+        "CommonDialog toolbox icon");
+
+    // Add from palette: tray slot + .frm round-trip byte-stable.
+    var session = DesignerSession.NewForm();
+    var added = session.AddControl(item);
+    Assert(added.Name == "CommonDialog1" &&
+           ControlCatalog.IsNonVisual(added),
+        "CommonDialog added to tray as CommonDialog1");
+    session.SetPropertyFromText(added, "Filter",
+        "Text (*.txt)|*.txt");
+    session.SetPropertyFromText(added, "CancelError", "True");
+    var saved = session.SaveToString();
+    Assert(saved.Contains("Begin MSComDlg.CommonDialog CommonDialog1"),
+        "saved with VB6 type name");
+    Assert(FrmSerializer.Serialize(FrmParser.Parse(saved)) == saved,
+        "CommonDialog .frm round-trips byte-stable");
+    Assert(session.PropertyDescriptorsFor(added)
+               .All(p => p.Name != "ShowOpen"),
+        "methods are not inspector rows");
 });
 
 Console.WriteLine(failures == 0

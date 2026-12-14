@@ -127,6 +127,14 @@ try
     var activeXLibraries = new List<AxTypeLibrary>();
     foreach (var comReference in project.ComReferences)
     {
+        if (comReference.IsCommonDialogShim)
+        {
+            Console.WriteLine(
+                $"reference: {comReference.Name} " +
+                $"({comReference.Path}) CommonDialog built-in shim; " +
+                "no OCX needed");
+            continue;
+        }
         var path = ResolveOcxPath(comReference, project.ProjectDirectory);
         if (path is not null &&
             AxTypeLibReader.TryRead(path, out var library, out _) &&

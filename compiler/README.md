@@ -180,6 +180,30 @@ Set DataGrid1.DataSource = rs
 - 샘플: `samples/11-Database` (pubs authors, Data 컴포넌트
   방식). 실제 MS-SQL 검증은 `WINDOWS-CHECKLIST.md` 항목.
 
+## CommonDialog (MSComDlg.CommonDialog shim)
+
+VB6 `MSComDlg.CommonDialog` (COMDLG32.OCX)는 내장 shim으로
+구현한다. `.frm`의 `Begin MSComDlg.CommonDialog`과 `.vbp`의
+`Object={F9043C85-…}#1.2#0; COMDLG32.OCX` 참조는 그대로
+보존되지만 OCX 파일·등록·32비트 프로세스가 필요 없고,
+made exe는 win-x64를 유지한다. Toolbox Dialogs 그룹에도
+CommonDialog가 있어 트레이 컴포넌트로 놓을 수 있다.
+
+- 메서드: `ShowOpen`/`ShowSave`/`ShowColor`/`ShowFont`/
+  `ShowPrinter`/`ShowHelp`, `Action` 1..6.
+- 속성: `FileName`/`FileTitle`/`Filter`/`FilterIndex`/
+  `DefaultExt`/`InitDir`/`DialogTitle`/`Flags`/`CancelError`/
+  `Color`/`FontName`/`FontSize`/`FontBold` 등, `Min`/`Max`,
+  `Copies`/`FromPage`/`ToPage`/`PrinterDefault`/`Orientation`/
+  `PaperSize`, `HelpFile`/`HelpCommand`/`HelpContext`/`HelpKey`.
+- `cdl*` 상수 내장 (`cdlOFNFileMustExist`, `cdlCCFullOpen`,
+  `cdlCFEffects`, `cdlPDPrintSetup`, `cdlCancel` 등).
+- `CancelError=True`에서 취소하면 VB6처럼 오류 32755.
+- 한계: `hDC`는 0 (WinForms 인쇄는 raw DC를 주지 않음),
+  훅/템플릿 Flags는 무시, `PrinterDefault`는 저장만 되고
+  기본 프린터 변경은 하지 않는다.
+- 샘플: `samples/12-CommonDialog`.
+
 ## 합격 검사
 
 ```bash
@@ -192,7 +216,7 @@ Set DataGrid1.DataSource = rs
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
   `CONFORMANCE-COVERAGE.md` 참조.
 - 샘플 10/10 헤드리스 동작 (폼 코드는 `VBControl` 스텁 위에서 실행).
-- WinFormsCheck 41/41: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
+- WinFormsCheck 42/42: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
   왕복 (디자이너 구간 바이트 수준 일치), 샘플 10/10 WinForms 컴파일,
   전 컨트롤 합성 폼 컴파일, apphost 패치 검증,
   실제 ActiveX 호스팅(픽스처 타입 라이브러리 모델 → 생성 래퍼가
@@ -201,8 +225,9 @@ Set DataGrid1.DataSource = rs
   혼합 비트수 오류, 모델 없을 때 플레이스홀더+경고),
   Data 도구상자 컴포넌트(AdoConnection/Recordset/Command +
   DataGrid/DataGridView DataSource 연결, ADO 이벤트, 잘못된
-  참조 컴파일 오류).
-- DesignerCheck 75/75: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
+  참조 컴파일 오류), CommonDialog shim(MSComDlg.CommonDialog →
+  내장 VbCommonDialog, cdl* 상수, win-x64 유지).
+- DesignerCheck 76/76: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
   파일 바이트 단위 동일, 팔레트 추가(유일 이름)/이동·크기(그리드 스냅)/
   다중 선택·정렬/z-order/복제·삭제/실행 취소/이름 변경(코드 참조·핸들러
   동시 변경)/타입 있는 속성 편집, 편집한 샘플의 WinForms 재컴파일,

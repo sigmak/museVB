@@ -716,8 +716,10 @@ public sealed class ProjectSession
         var diagnostics = new List<string>();
         _activeXDiagnostics = diagnostics;
         foreach (var reference in Project.References.Where(r =>
-                     r.Kind is ReferenceKind.OcxControl or
-                               ReferenceKind.ComTypeLibrary))
+                     (r.Kind is ReferenceKind.OcxControl or
+                               ReferenceKind.ComTypeLibrary) &&
+                     // CommonDialog shim: built in, no OCX read.
+                     !r.IsCommonDialogShim))
         {
             var path = ResolveOcxPath(reference);
             string? error = null;
@@ -763,8 +765,9 @@ public sealed class ProjectSession
     {
         var result = new List<AxBitness>();
         foreach (var reference in Project.References.Where(r =>
-                     r.Kind is ReferenceKind.OcxControl or
-                               ReferenceKind.ComTypeLibrary))
+                     (r.Kind is ReferenceKind.OcxControl or
+                               ReferenceKind.ComTypeLibrary) &&
+                     !r.IsCommonDialogShim))
         {
             var path = ResolveOcxPath(reference);
             result.Add(path is null
@@ -819,7 +822,8 @@ public sealed class ProjectSession
         }
         var libraries = ActiveXTypeLibraries();
         var ocxReferences = Project.References.Where(r =>
-            r.Kind == ReferenceKind.OcxControl).ToList();
+            r.Kind == ReferenceKind.OcxControl &&
+            !r.IsCommonDialogShim).ToList();
         if (libraries.Count > 0 && ocxReferences.Count > 0)
         {
             foreach (var library in libraries)

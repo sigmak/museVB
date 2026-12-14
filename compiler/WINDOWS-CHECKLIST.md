@@ -533,3 +533,12 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] 런타임이 없는 PC에서 framework exe 실행 시 안내가 뜨는지
 - [ ] 런타임이 없는 PC에서 self-contained exe 실행
 - [ ] 배율 150%에서 만든 프로그램 창이 흐리지 않다
+
+## CommonDialog shim (2026-12-14)
+
+- [ ] `samples/12-CommonDialog`를 IDE에서 열어 Make → win-x64로
+      빌드되고, Open/Color/Font/Print 대화상자가 뜬다.
+- [ ] CancelError=True에서 취소 → 오류 32755 경로(상태 표시
+      "cancelled")로 간다.
+- [ ] Toolbox Dialogs 그룹의 CommonDialog를 폼에 놓으면 트레이에
+      들어가고, 속성창 행이 보이며, 저장 후 다시 열어도 같다.
