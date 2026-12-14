@@ -5008,24 +5008,139 @@ Check("COM interop scan: no array params on any COM declaration", () =>
 // shipped COM interface IID at metadata level + uniqueness.
 Check("COM interop scan: interface IIDs correct and unique", () =>
 {
-    var expected = new Dictionary<string, string>
+    // EVERY shipped COM interface: IID + own-method vtable order
+    // + base interface (base slots come first). A wrong IID, a
+    // reordered method, or a missing base (IPicture without
+    // IDispatch: SaveAsFile landed on SelectPicture's slot) all
+    // call the wrong native function = process termination with
+    // no managed exception. Values from oleidl.h / olectl.h /
+    // objidl.h / oaidl.h.
+    var expected = new Dictionary<string,
+        (string Guid, string[] Methods, string[] Bases)>
     {
-        ["IPersist"] = "0000010c-0000-0000-c000-000000000046",
-        ["IPersistStream"] = "00000109-0000-0000-c000-000000000046",
-        ["IPersistStreamInit"] =
-            "7fd52380-4e07-101b-ae2d-08002b2ec713",
-        ["IPersistStorage"] =
-            "0000010a-0000-0000-c000-000000000046",
-        ["IPersistFile"] = "0000010b-0000-0000-c000-000000000046",
-        ["IStorage"] = "0000000b-0000-0000-c000-000000000046",
-        ["IStream"] = "0000000c-0000-0000-c000-000000000046",
-        ["IOleObject"] = "00000112-0000-0000-c000-000000000046",
+        ["ITypeLib"] = ("00020402-0000-0000-c000-000000000046",
+            new[] { "GetTypeInfoCount", "GetTypeInfo",
+                "GetTypeInfoType", "GetTypeInfoOfGuid",
+                "GetLibAttr", "GetTypeComp", "GetDocumentation",
+                "IsName", "FindName", "ReleaseTLibAttr" },
+            Array.Empty<string>()),
+        ["ITypeInfo"] = ("00020401-0000-0000-c000-000000000046",
+            new[] { "GetTypeAttr", "GetTypeComp", "GetFuncDesc",
+                "GetVarDesc", "GetNames", "GetRefTypeOfImplType",
+                "GetImplTypeFlags", "GetIDsOfNames", "Invoke",
+                "GetDocumentation", "GetDllEntry",
+                "GetRefTypeInfo", "AddressOfMember",
+                "CreateInstance", "GetMops",
+                "GetContainingTypeLib", "ReleaseTypeAttr",
+                "ReleaseFuncDesc", "ReleaseVarDesc" },
+            Array.Empty<string>()),
         ["IOleInPlaceObject"] =
-            "00000113-0000-0000-c000-000000000046",
-        ["IDispatch"] = "00020400-0000-0000-c000-000000000046",
+            ("00000113-0000-0000-c000-000000000046",
+            new[] { "GetWindow", "ContextSensitiveHelp",
+                "InPlaceDeactivate", "UIDeactivate",
+                "SetObjectRects", "ReactivateAndShow" },
+            Array.Empty<string>()),
+        ["IOleObject"] = ("00000112-0000-0000-c000-000000000046",
+            new[] { "SetClientSite", "GetClientSite",
+                "SetHostNames", "Close", "SetMoniker",
+                "GetMoniker", "InitFromData", "GetClipboardData",
+                "DoVerb", "EnumVerbs", "Update", "IsUpToDate",
+                "GetUserClassID", "GetUserType", "SetExtent",
+                "GetExtent", "Advise", "Unadvise", "EnumAdvise",
+                "GetMiscStatus", "SetColorScheme" },
+            Array.Empty<string>()),
+        ["IEnumOleVerb"] =
+            ("00000104-0000-0000-c000-000000000046",
+            new[] { "Next", "Skip", "Reset", "Clone" },
+            Array.Empty<string>()),
+        ["ISpecifyPropertyPages"] =
+            ("b196b28b-bab4-101a-b69c-00aa00341d07",
+            new[] { "GetPages" }, Array.Empty<string>()),
+        ["IOleControl"] =
+            ("b196b288-bab4-101a-b69c-00aa00341d07",
+            new[] { "GetControlInfo", "OnMnemonic",
+                "OnAmbientPropertyChange", "FreezeEvents" },
+            Array.Empty<string>()),
+        ["IPropertyNotifySink"] =
+            ("9bfbbc02-eff1-101a-84ed-00aa00341d07",
+            new[] { "OnChanged", "OnRequestEdit" },
+            Array.Empty<string>()),
+        ["IAdviseSink"] =
+            ("0000010f-0000-0000-c000-000000000046",
+            new[] { "OnDataChange", "OnViewChange", "OnRename",
+                "OnSave", "OnClose" }, Array.Empty<string>()),
+        ["IPicture"] = ("7bf80980-bf32-101a-8bbb-00aa00300cab",
+            new[] { "GetHandle", "GetHPal", "GetType",
+                "GetWidth", "GetHeight", "Render", "SetHPal",
+                "GetCurDC", "SelectPicture",
+                "GetKeepOriginalFormat",
+                "SetKeepOriginalFormat", "PictureChanged",
+                "SaveAsFile", "GetAttributes" },
+            new[] { "IDispatch" }),
+        ["IPersistPropertyBag"] =
+            ("2240b3b0-91f9-11ce-9e35-00aa004bb851",
+            new[] { "InitNew", "Load", "Save" },
+            new[] { "IPersist" }),
+        ["IPropertyBag"] =
+            ("55272a00-42cb-11ce-8135-00aa004bb851",
+            new[] { "Read", "Write" }, Array.Empty<string>()),
+        ["IDispatch"] = ("00020400-0000-0000-c000-000000000046",
+            new[] { "GetTypeInfoCount", "GetTypeInfo",
+                "GetIDsOfNames", "Invoke" },
+            Array.Empty<string>()),
+        ["IConnectionPointContainer"] =
+            ("b196b284-bab4-101a-b69c-00aa00341d07",
+            new[] { "EnumConnectionPoints",
+                "FindConnectionPoint" }, Array.Empty<string>()),
+        ["IConnectionPoint"] =
+            ("b196b286-bab4-101a-b69c-00aa00341d07",
+            new[] { "GetConnectionInterface",
+                "GetConnectionPointContainer", "Advise",
+                "Unadvise", "EnumConnections" },
+            Array.Empty<string>()),
+        ["IEnumConnectionPoints"] =
+            ("b196b285-bab4-101a-b69c-00aa00341d07",
+            new[] { "Next", "Skip", "Reset", "Clone" },
+            Array.Empty<string>()),
+        ["IPersist"] = ("0000010c-0000-0000-c000-000000000046",
+            new[] { "GetClassID" }, Array.Empty<string>()),
+        ["IPersistStream"] =
+            ("00000109-0000-0000-c000-000000000046",
+            new[] { "IsDirty", "Load", "Save", "GetSizeMax" },
+            new[] { "IPersist" }),
+        ["IPersistStreamInit"] =
+            ("7fd52380-4e07-101b-ae2d-08002b2ec713",
+            new[] { "IsDirty", "Load", "Save", "GetSizeMax",
+                "InitNew" }, new[] { "IPersist" }),
+        ["IPersistStorage"] =
+            ("0000010a-0000-0000-c000-000000000046",
+            new[] { "InitNew", "IsDirty", "Load", "Save",
+                "SaveCompleted", "HandsOffStorage" },
+            new[] { "IPersist" }),
+        ["IStorage"] = ("0000000b-0000-0000-c000-000000000046",
+            new[] { "CreateStream", "OpenStream",
+                "CreateStorage", "OpenStorage", "CopyTo",
+                "MoveElementTo", "Commit", "Revert",
+                "EnumElements", "DestroyElement",
+                "RenameElement", "SetElementTimes", "SetClass",
+                "SetStateBits", "Stat" }, Array.Empty<string>()),
+        ["IPersistFile"] =
+            ("0000010b-0000-0000-c000-000000000046",
+            new[] { "IsDirty", "Load", "Save", "SaveCompleted",
+                "GetCurFile" }, new[] { "IPersist" }),
+        ["IStream"] = ("0000000c-0000-0000-c000-000000000046",
+            new[] { "Read", "Write", "Seek", "SetSize",
+                "CopyTo", "Commit", "Revert", "LockRegion",
+                "UnlockRegion", "Stat", "Clone" },
+            Array.Empty<string>()),
+        ["IEnumVariant"] =
+            ("00020404-0000-0000-c000-000000000046",
+            new[] { "Next", "Skip", "Reset", "Clone" },
+            Array.Empty<string>()),
     };
     var seen = new Dictionary<string, string>();
-    var found = new Dictionary<string, string>();
+    var found = new Dictionary<string,
+        (string Guid, string[] Methods, string[] Bases)>();
     foreach (var assemblyName in new[]
              {
                  "VB7.Compiler.Core.dll", "VB7.WinForms.dll",
@@ -5052,7 +5167,6 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
                      type.GetCustomAttributes())
             {
                 var attr = reader.GetCustomAttribute(attrHandle);
-                // Attribute type name via constructor parent.
                 string? attrName = null;
                 if (attr.Constructor.Kind ==
                     System.Reflection.Metadata.HandleKind
@@ -5072,7 +5186,6 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
                                 ctor.Parent).Name);
                 }
                 if (attrName != "GuidAttribute") continue;
-                // Blob: prolog(2) + compressed-length UTF8 string.
                 var blob = reader.GetBlobBytes(attr.Value);
                 var pos = 2;
                 int len = blob[pos++];
@@ -5088,14 +5201,81 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
                 $"{assemblyName} {typeName} (shifted IID = " +
                 "wrong vtable slot = native crash)");
             seen[guid!] = $"{assemblyName} {typeName}";
-            found[typeName] = guid!;
+            var methods = type.GetMethods()
+                .Select(h => reader.GetString(
+                    reader.GetMethodDefinition(h).Name))
+                .ToArray();
+            var bases = type.GetInterfaceImplementations()
+                .Select(h =>
+                {
+                    var impl = reader
+                        .GetInterfaceImplementation(h);
+                    return impl.Interface.Kind ==
+                        System.Reflection.Metadata.HandleKind
+                            .TypeDefinition
+                        ? reader.GetString(reader
+                            .GetTypeDefinition(
+                                (System.Reflection.Metadata
+                                    .TypeDefinitionHandle)
+                                impl.Interface).Name)
+                        : reader.GetString(reader
+                            .GetTypeReference(
+                                (System.Reflection.Metadata
+                                    .TypeReferenceHandle)
+                                impl.Interface).Name);
+                }).ToArray();
+            found[typeName] = (guid!, methods, bases);
         }
     }
-    foreach (var (name, guid) in expected)
-        Assert(found.TryGetValue(name, out var actual) &&
-               actual == guid,
-            $"{name} IID is {guid} (found " +
-            $"{(found.TryGetValue(name, out var a) ? a : "missing")})");
+    // No unpinned COM interface may ship: a new declaration
+    // must be added above with its OLE definition first.
+    foreach (var name in found.Keys)
+        Assert(expected.ContainsKey(name),
+            $"{name} is a COM interface with no pinned " +
+            "IID/vtable in this check — pin it from the OLE " +
+            "headers before shipping");
+    foreach (var (name, want) in expected)
+    {
+        Assert(found.TryGetValue(name, out var actual),
+            $"{name} present in shipped assemblies");
+        Assert(actual.Guid == want.Guid,
+            $"{name} IID is {want.Guid} (found {actual.Guid})");
+        Assert(actual.Methods.SequenceEqual(want.Methods),
+            $"{name} vtable order is " +
+            string.Join(",", want.Methods) + " (found " +
+            string.Join(",", actual.Methods) + ")");
+        Assert(actual.Bases.SequenceEqual(want.Bases),
+            $"{name} base interfaces are " +
+            string.Join(",", want.Bases) + " (found " +
+            string.Join(",", actual.Bases) +
+            "); missing base shifts every slot");
+    }
+    // Breadcrumb log: flushed line per risky call, env override.
+    var crumbPath = Path.Combine(Path.GetTempPath(),
+        "vb7-breadcrumb-check-" + Guid.NewGuid().ToString("N") +
+        ".log");
+    var previous = Environment.GetEnvironmentVariable(
+        "VB7_OCX_BREADCRUMB");
+    try
+    {
+        Environment.SetEnvironmentVariable(
+            "VB7_OCX_BREADCRUMB", crumbPath);
+        OcxBreadcrumb.Mark("check: before fake COM call");
+        OcxBreadcrumb.Mark("check: second call");
+        var text = File.ReadAllText(crumbPath);
+        Assert(text.Contains("before fake COM call") &&
+               text.Contains("second call") &&
+               text.IndexOf("before fake", StringComparison.Ordinal) <
+               text.IndexOf("second call",
+                   StringComparison.Ordinal),
+            "breadcrumb lines appended in order and flushed");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(
+            "VB7_OCX_BREADCRUMB", previous);
+        try { File.Delete(crumbPath); } catch { }
+    }
 });
 
 Check("ComBuffers: name/dispid/pointer/byte buffer round-trips", () =>

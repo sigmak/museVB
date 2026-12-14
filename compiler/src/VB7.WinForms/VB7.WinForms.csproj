@@ -34,5 +34,7 @@
              Link="ActiveX\OcxVerbs.cs" />
     <Compile Include="..\VB7.Compiler.Core\ActiveX\OleObjectBlob.cs"
              Link="ActiveX\OleObjectBlob.cs" />
+    <Compile Include="..\VB7.Compiler.Core\ActiveX\OcxBreadcrumb.cs"
+             Link="ActiveX\OcxBreadcrumb.cs" />
   </ItemGroup>
 </Project>

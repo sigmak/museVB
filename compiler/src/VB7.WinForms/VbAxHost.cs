@@ -1389,6 +1389,8 @@ public class VbAxHost : AxHost, IVbControl
         var ids = ComBuffers.AllocInt32Buffer(1);
         try
         {
+            OcxBreadcrumb.Mark(
+                $"IDispatch.GetIDsOfNames('{name}')");
             var hr = dispatch.GetIDsOfNames(Guid.Empty, names, 1,
                 0, ids);
             if (hr >= 0)
@@ -1839,6 +1841,7 @@ public class VbAxHost : AxHost, IVbControl
         var ocx = EnsureOcx();
         if (ocx is not ISpecifyPropertyPages specify)
             return Array.Empty<Guid>();
+        Crumb("ISpecifyPropertyPages.GetPages");
         var hr = specify.GetPages(out var pages);
         if (hr < 0 || pages.Count == 0 || pages.Elements == IntPtr.Zero)
             return Array.Empty<Guid>();
@@ -1885,6 +1888,7 @@ public class VbAxHost : AxHost, IVbControl
                 Marshal.StructureToPtr(pages[i],
                     pageIds + i * Marshal.SizeOf<Guid>(),
                     fDeleteOld: false);
+            Crumb("OleCreatePropertyFrame");
             var hr = OleCreatePropertyFrame(
                 owner?.Handle ?? Handle, 0, 0,
                 caption ?? (OcxTypeName.Length > 0
@@ -1927,6 +1931,7 @@ public class VbAxHost : AxHost, IVbControl
         {
             if (EnsureOcx() is not IOleObject oleObject)
                 return Array.Empty<(int, string, bool, bool)>();
+            Crumb("IOleObject.EnumVerbs");
             var hr = oleObject.EnumVerbs(out var enumerator);
             if (hr < 0 || enumerator is null)
                 return Array.Empty<(int, string, bool, bool)>();
@@ -1939,6 +1944,7 @@ public class VbAxHost : AxHost, IVbControl
                     while (true)
                     {
                         Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+                        Crumb("IEnumOleVerb.Next(1)");
                         hr = enumerator.Next(1, buffer, out var fetched);
                         if (hr < 0 || fetched == 0) break;
                         var entry = Marshal.PtrToStructure<OleVerb>(
@@ -1989,6 +1995,8 @@ public class VbAxHost : AxHost, IVbControl
         // page) worked (2026-12-14). AxHost sited the control,
         // so ask the object for its site and hand it back.
         var site = IntPtr.Zero;
+        Crumb($"ExecuteOcxVerb({verbId}) -> " +
+            "IOleObject.GetClientSite");
         oleObject.GetClientSite(out site);
         try
         {
@@ -2007,6 +2015,7 @@ public class VbAxHost : AxHost, IVbControl
                 Left = bounds.Left, Top = bounds.Top,
                 Right = bounds.Right, Bottom = bounds.Bottom,
             };
+            Crumb($"IOleObject.DoVerb({verbId}, site=0x{site:X})");
             var hr = oleObject.DoVerb(verbId, IntPtr.Zero, site,
                 0, parent?.Handle ?? Handle, ref rect);
             if (hr < 0)
@@ -2041,12 +2050,14 @@ public class VbAxHost : AxHost, IVbControl
         var ok = true;
         try
         {
+            Crumb($"SetOcxInternalEditActive({active}) -> EnsureOcx");
             var ocx = EnsureOcx();
             if (active)
             {
                 if (ocx is IOleObject oleObject)
                 {
                     var site = IntPtr.Zero;
+                    Crumb("IOleObject.GetClientSite");
                     oleObject.GetClientSite(out site);
                     try
                     {
@@ -2060,6 +2071,11 @@ public class VbAxHost : AxHost, IVbControl
                         };
                         foreach (var verb in new[] { -5, -4 })
                         {
+                            Crumb($"IOleObject.DoVerb({verb}, " +
+                                $"site=0x{site:X}, hwndParent=" +
+                                $"0x{(parent?.Handle ?? Handle):X}, " +
+                                $"rect={rect.Left},{rect.Top}," +
+                                $"{rect.Right},{rect.Bottom})");
                             var hr = oleObject.DoVerb(verb,
                                 IntPtr.Zero, site, 0,
                                 parent?.Handle ?? Handle,
@@ -2082,11 +2098,14 @@ public class VbAxHost : AxHost, IVbControl
                             Marshal.Release(site);
                     }
                 }
+                Crumb("IOleControl.OnAmbientPropertyChange" +
+                    $"({AmbientDispId.UiDead}) [enter]");
                 NotifyAmbientPropertyChange(
                     AmbientDispId.UiDead);
                 ReleaseCapture();
                 // Focus the OCX's own window, not the wrapper:
                 // keyboard + cell selection live there.
+                Crumb("IOleInPlaceObject.GetWindow + SetFocus");
                 if (ocx is IOleInPlaceObject inPlace &&
                     inPlace.GetWindow(out var hwnd) >= 0 &&
                     hwnd != IntPtr.Zero)
@@ -2098,6 +2117,7 @@ public class VbAxHost : AxHost, IVbControl
             {
                 if (ocx is IOleInPlaceObject inPlace)
                 {
+                    Crumb("IOleInPlaceObject.UIDeactivate");
                     var hr = inPlace.UIDeactivate();
                     if (hr < 0)
                     {
@@ -2559,6 +2579,8 @@ public class VbAxHost : AxHost, IVbControl
         {
             if (GetOcx() is IOleControl oleControl)
             {
+                Crumb("IOleControl.OnAmbientPropertyChange" +
+                    $"({dispid})");
                 var hr = oleControl.OnAmbientPropertyChange(dispid);
                 if (hr < 0)
                     ReportDiagnostic(
@@ -2623,6 +2645,7 @@ public class VbAxHost : AxHost, IVbControl
         {
             if (GetOcx() is not IOleControl oleControl)
                 return false;
+            Crumb($"IOleControl.FreezeEvents({freeze})");
             var hr = oleControl.FreezeEvents(freeze);
             if (hr >= 0) return true;
             ReportDiagnostic(
@@ -3043,12 +3066,16 @@ public class VbAxHost : AxHost, IVbControl
             };
             var result = new Variant();
             var exception = new ExcepInfo();
+            OcxBreadcrumb.Mark(
+                $"{displayName}: IDispatch.Invoke('{name}', " +
+                $"dispid={id}, flags={flags}, args={args.Length})");
             var hr = dispatch.Invoke(id, Guid.Empty, 0,
                 (ushort)flags, ref parameters, ref result,
                 ref exception, out var argError);
             if (hr < 0)
             {
-                var detail = exception.DescriptionPtr != IntPtr.Zero
+                var detail = exception.DeferredFillIn == IntPtr.Zero &&
+                             exception.DescriptionPtr != IntPtr.Zero
                     ? Marshal.PtrToStringBSTR(exception.DescriptionPtr)
                     : null;
                 FreeExcepInfo(ref exception);
@@ -3104,6 +3131,15 @@ public class VbAxHost : AxHost, IVbControl
 
     internal static void FreeExcepInfo(ref ExcepInfo exception)
     {
+        // pfnDeferredFillIn non-null: every other field is
+        // UNDEFINED until the callback fills it. Reading/freeing
+        // those pointers is a native crash; we never call the
+        // callback, so there is nothing of ours to free.
+        if (exception.DeferredFillIn != IntPtr.Zero)
+        {
+            exception = new ExcepInfo();
+            return;
+        }
         if (exception.SourcePtr != IntPtr.Zero)
             Marshal.FreeBSTR(exception.SourcePtr);
         if (exception.DescriptionPtr != IntPtr.Zero)
@@ -3135,6 +3171,13 @@ public class VbAxHost : AxHost, IVbControl
     private void PersistLog(string line) =>
         ReportDiagnostic($"ActiveX: {DisplayName()} persist: {line}");
 
+    /// <summary>Crash breadcrumb: flushed to
+    /// %LOCALAPPDATA%\VB7\ocx-breadcrumb.log BEFORE a risky COM
+    /// call, so a native crash inside it still names the call
+    /// (2026-12-14 internal-edit entry termination).</summary>
+    private void Crumb(string step) =>
+        OcxBreadcrumb.Mark($"{DisplayName()}: {step}");
+
     private static string Hr(int hr) => $"HRESULT 0x{hr:X8}";
 
     /// <summary>Load persisted design-time state (.frx
@@ -3149,6 +3192,7 @@ public class VbAxHost : AxHost, IVbControl
                 null, Strict: true, Blob: blob));
             return;
         }
+        Crumb($"LoadOcxBlob({blob.Length} bytes) -> EnsureOcx");
         var ocx = EnsureOcx();
         var failures = new List<string>();
         PersistLog(
@@ -3216,6 +3260,7 @@ public class VbAxHost : AxHost, IVbControl
             hr = StreamWrite(streamObject, candidate, out _);
             if (hr < 0) return hr;
             streamObject.Seek(0, 0, out _);
+            Crumb($"IPersistStream.Load({candidate.Length} bytes)");
             return ocx is IPersistStreamInit persistInit
                 ? persistInit.Load(streamObject)
                 : ((IPersistStream)ocx).Load(streamObject);
@@ -3235,6 +3280,7 @@ public class VbAxHost : AxHost, IVbControl
         try
         {
             File.WriteAllBytes(path, bytes);
+            Crumb($"StgOpenStorage({bytes.Length} bytes)");
             var hr = StgOpenStorage(path, null,
                 StgmRead | StgmShareExclusive, IntPtr.Zero, 0,
                 out var storage);
@@ -3247,6 +3293,7 @@ public class VbAxHost : AxHost, IVbControl
             }
             try
             {
+                Crumb("IPersistStorage.Load");
                 hr = persist.Load(storage);
                 PersistLog($"IPersistStorage.Load -> {Hr(hr)}");
                 if (hr >= 0) return true;
@@ -3278,6 +3325,7 @@ public class VbAxHost : AxHost, IVbControl
         try
         {
             File.WriteAllBytes(path, bytes);
+            Crumb($"IPersistFile.Load({bytes.Length} bytes)");
             var hr = persist.Load(path, 0);
             PersistLog($"IPersistFile.Load {bytes.Length} " +
                        $"bytes -> {Hr(hr)}");
@@ -3306,6 +3354,7 @@ public class VbAxHost : AxHost, IVbControl
     /// "no state".</summary>
     public byte[]? SaveOcxBlob()
     {
+        Crumb("SaveOcxBlob -> EnsureOcx");
         var ocx = EnsureOcx();
         var failures = new List<string>();
         PersistLog(
@@ -3331,11 +3380,13 @@ public class VbAxHost : AxHost, IVbControl
         List<string> failures)
     {
         if (ocx is not IPersistStorage persist) return null;
-        PersistLog("IPersistStorage.IsDirty -> " +
-                   Hr(persist.IsDirty()));
         var path = TempPersistPath(".ole");
         try
         {
+            Crumb("IPersistStorage.IsDirty");
+            PersistLog("IPersistStorage.IsDirty -> " +
+                       Hr(persist.IsDirty()));
+            Crumb("StgCreateDocfile");
             var hr = StgCreateDocfile(path,
                 StgmCreate | StgmReadWrite | StgmShareExclusive,
                 0, out var storage);
@@ -3347,16 +3398,25 @@ public class VbAxHost : AxHost, IVbControl
             }
             try
             {
+                Crumb("IPersistStorage.Save(storage, " +
+                    "sameAsLoad=false)");
                 hr = persist.Save(storage, false);
                 PersistLog($"IPersistStorage.Save -> {Hr(hr)}");
                 if (hr >= 0)
                 {
-                    var completed = persist.SaveCompleted(null);
+                    // OLE protocol order: container commits the
+                    // storage, THEN SaveCompleted ends the
+                    // no-scribble mode. Pass the storage itself,
+                    // not null: null is legal ("same storage")
+                    // but controls in the wild dereference it.
+                    Crumb("IStorage.Commit(0)");
                     var commit = storage.Commit(0);
+                    Crumb("IPersistStorage.SaveCompleted(storage)");
+                    var completed = persist.SaveCompleted(storage);
                     PersistLog(
+                        $"IStorage.Commit -> {Hr(commit)}; " +
                         $"IPersistStorage.SaveCompleted -> " +
-                        $"{Hr(completed)}; IStorage.Commit -> " +
-                        Hr(commit));
+                        Hr(completed));
                 }
                 else
                     failures.Add(
@@ -3386,19 +3446,23 @@ public class VbAxHost : AxHost, IVbControl
         if (ocx is not IPersistStreamInit &&
             ocx is not IPersistStream)
             return null;
-        var isDirty = ocx is IPersistStreamInit init
-            ? init.IsDirty()
-            : ((IPersistStream)ocx).IsDirty();
-        PersistLog("IPersistStream.IsDirty -> " + Hr(isDirty));
-        var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
-            out var streamObject);
-        if (hr < 0 || streamObject is null)
-        {
-            failures.Add($"CreateStreamOnHGlobal {Hr(hr)}");
-            return null;
-        }
+        IStream? streamObject = null;
         try
         {
+            Crumb("IPersistStream.IsDirty");
+            var isDirty = ocx is IPersistStreamInit init
+                ? init.IsDirty()
+                : ((IPersistStream)ocx).IsDirty();
+            PersistLog("IPersistStream.IsDirty -> " + Hr(isDirty));
+            Crumb("CreateStreamOnHGlobal");
+            var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
+                out streamObject);
+            if (hr < 0 || streamObject is null)
+            {
+                failures.Add($"CreateStreamOnHGlobal {Hr(hr)}");
+                return null;
+            }
+            Crumb("IPersistStream.Save(stream, clearDirty=false)");
             hr = ocx is IPersistStreamInit persistInit
                 ? persistInit.Save(streamObject, false)
                 : ((IPersistStream)ocx).Save(streamObject, false);
@@ -3413,6 +3477,8 @@ public class VbAxHost : AxHost, IVbControl
                 // bytes after a shorter retry.
                 streamObject.Seek(0, 0, out _);
                 streamObject.SetSize(0);
+                Crumb("IPersistStream.Save(stream, " +
+                    "clearDirty=true) retry");
                 var retry = ocx is IPersistStreamInit init2
                     ? init2.Save(streamObject, true)
                     : ((IPersistStream)ocx).Save(streamObject,
@@ -3437,23 +3503,40 @@ public class VbAxHost : AxHost, IVbControl
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
         }
-        finally { Marshal.ReleaseComObject(streamObject); }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            failures.Add("IPersistStream: " +
+                         ex.GetType().Name + ": " +
+                         ex.Message.Split('\n')[0]);
+            return null;
+        }
+        finally
+        {
+            if (streamObject is not null)
+                Marshal.ReleaseComObject(streamObject);
+        }
     }
 
     private byte[]? TrySavePersistFile(object ocx,
         List<string> failures)
     {
         if (ocx is not IPersistFile persist) return null;
-        PersistLog("IPersistFile.IsDirty -> " +
-                   Hr(persist.IsDirty()));
         var path = TempPersistPath(".bin");
         try
         {
+            Crumb("IPersistFile.IsDirty");
+            PersistLog("IPersistFile.IsDirty -> " +
+                       Hr(persist.IsDirty()));
+            Crumb("IPersistFile.Save(tempPath, remember=false)");
             var hr = persist.Save(path, false);
             PersistLog($"IPersistFile.Save -> {Hr(hr)}");
             if (hr >= 0)
+            {
+                Crumb("IPersistFile.SaveCompleted(tempPath)");
                 PersistLog("IPersistFile.SaveCompleted -> " +
                            Hr(persist.SaveCompleted(path)));
+            }
             else
             {
                 failures.Add($"IPersistFile.Save {Hr(hr)}");
@@ -3540,6 +3623,7 @@ public class VbAxHost : AxHost, IVbControl
             streamObject.Seek(0, 0, out _);
             var iidPicture = new Guid(
                 "7BF80980-BF32-101A-8BBB-00AA00300CAB");
+            Crumb("OleLoadPicture");
             hr = OleLoadPicture(streamObject, imageBytes.Length,
                 false, ref iidPicture, out var picture);
             if (hr < 0 || picture is null)
@@ -3589,6 +3673,7 @@ public class VbAxHost : AxHost, IVbControl
         if (hr < 0 || streamObject is null) return null;
         try
         {
+            Crumb($"IPicture.SaveAsFile('{name}')");
             hr = picture.SaveAsFile(streamObject, true, out var size);
             if (hr < 0 || size <= 0) return null;
             streamObject.Seek(0, 0, out _);
@@ -3619,6 +3704,8 @@ public class VbAxHost : AxHost, IVbControl
         }
         var bag = new CollectingPropertyBag();
         int hr;
+        Crumb("IPersistPropertyBag.Save(bag, clearDirty=false, " +
+            "saveAllProperties=true)");
         try { hr = persist.Save(bag, false, true); }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -3653,9 +3740,16 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("7BF80980-BF32-101A-8BBB-00AA00300CAB")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPicture
+    private interface IPicture : IDispatch
     {
-        // Full vtable order; only SaveAsFile is called.
+        // IPicture derives from IDispatch (olectl.h), NOT plain
+        // IUnknown: the four IDispatch slots come first. Without
+        // the base (the old declaration) every slot shifted by
+        // four and SaveAsFile actually invoked SelectPicture
+        // (stream pointer as hDCIn, writing through the bool/out
+        // stack slots) — a native crash on the snapshot path
+        // whenever a Picture property was non-null. Full vtable
+        // order below; only SaveAsFile is called.
         [PreserveSig] int GetHandle(out IntPtr handle);
         [PreserveSig] int GetHPal(out IntPtr palette);
         [PreserveSig] int GetType(out short type);
