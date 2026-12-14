@@ -1,0 +1,14 @@
+# VB7 (compiler/ + examples/) — .NET / Visual Studio
+.DS_Store
+.vs/
+[Bb]in/
+[Oo]bj/
+out/
+compiler/release/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+TestResult.xml
+*.binlog
+.idea/

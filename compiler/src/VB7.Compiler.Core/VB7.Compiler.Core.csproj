@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>VB7.Compiler.Core</AssemblyName>
+    <RootNamespace>VB7.Compiler</RootNamespace>
+    <!-- ANTLR generated parser files carry [CLSCompliant(false)] -->
+    <NoWarn>$(NoWarn);CS3021</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Antlr4.Runtime.Standard" Version="4.13.1" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+  </ItemGroup>
+  <!-- VB6 ANTLR parser: generated files copied into Grammar\ so the
+       compiler builds standalone from a fresh clone (no fork folder).
+       Regenerate from VB6.g4 with ANTLR 4.13.1 if the grammar changes. -->
+  <ItemGroup>
+    <ProjectReference Include="..\VB7.Runtime\VB7.Runtime.csproj" />
+  </ItemGroup>
+  <!-- RecursionGuard is shared with the designer/IDE cores and
+       regression-tested headlessly (StackOverflow fix). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="VB7.Designer.Core" />
+    <InternalsVisibleTo Include="VB7.IDE.Core" />
+    <InternalsVisibleTo Include="VB7.WinFormsCheck" />
+    <InternalsVisibleTo Include="VB7.IdeCheck" />
+    <InternalsVisibleTo Include="VB7.DesignerCheck" />
+  </ItemGroup>
+</Project>
