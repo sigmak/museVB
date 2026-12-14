@@ -9,7 +9,7 @@ using VB7.Compiler;
 // Failures are listed, never hidden. Exit code = number of failures.
 
 var cases = Cases.All.Concat(Cases.Phase2).Concat(Cases.Phase3)
-    .Concat(Cases.Phase4).Concat(Cases.Phase5).Concat(Cases.Hybrid).ToList();
+    .Concat(Cases.Phase4).Concat(Cases.Phase5).Concat(Cases.Phase6).Concat(Cases.Hybrid).ToList();
 var passed = 0;
 var failures = new List<string>();
 

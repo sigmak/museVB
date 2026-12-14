@@ -64,7 +64,8 @@ public sealed partial class CodeGen
 
     private sealed record Symbol(
         string Name, VbType Type, int Dims, string Kind,
-        string? RefType = null, ModuleAst? Owner = null, bool IsPublic = true);
+        string? RefType = null, ModuleAst? Owner = null, bool IsPublic = true,
+        string? Backing = null);
 
     /// <summary>Per-procedure generation context.</summary>
     private sealed class Ctx
@@ -76,6 +77,13 @@ public sealed partial class CodeGen
         public bool UsesErrorHandling;
         public bool SubCallAllowed;
         public Dictionary<string, int> Labels = new(StringComparer.OrdinalIgnoreCase);
+        // GoSub subroutines lowered to local functions: label ->
+        // (start index, end index exclusive) in the proc body.
+        public Dictionary<string, (int Start, int End)> Subroutines =
+            new(StringComparer.OrdinalIgnoreCase);
+        public bool InGosub;
+        // Dummy variables for omitted Optional ByRef arguments.
+        public Dictionary<string, (VbType Type, string Init)> MissingTemps = new();
     }
 
     private static readonly HashSet<string> BuiltIns = new(StringComparer.OrdinalIgnoreCase)
@@ -89,6 +97,10 @@ public sealed partial class CodeGen
         "DateSerial","TimeSerial","DateAdd","DateDiff","Format",
         "IIf","Choose","Switch","UBound","LBound","Array","MsgBox","InputBox",
         "EOF","FreeFile","Tab","Spc","RGB","QBColor","LoadPicture",
+        "IsMissing","Error","Partition","Filter","Dir","CurDir","Environ",
+        "Timer","DoEvents","WeekdayName","MonthName","LenB","Seek","LOF","Loc",
+        "FileLen","FileDateTime","GetAttr","Shell","CreateObject","CCur","CDec",
+        "GetSetting","GetAllSettings","IsError","CVErr","DateValue","TimeValue",
     };
 
     private static readonly Dictionary<string, string> VbConstants = new(StringComparer.OrdinalIgnoreCase)
@@ -108,9 +120,35 @@ public sealed partial class CodeGen
         ["vbFormFeed"] = "\"\\f\"", ["vbVerticalTab"] = "\"\\v\"",
         ["vbMsgBoxHelpButton"] = "16384", ["vbMsgBoxSetForeground"] = "65536",
         ["vbMsgBoxRight"] = "524288", ["vbMsgBoxRtlReading"] = "1048576",
+        ["vbNormal"] = "0", ["vbReadOnly"] = "1", ["vbHidden"] = "2",
+        ["vbSystem"] = "4", ["vbVolume"] = "8", ["vbDirectory"] = "16",
+        ["vbArchive"] = "32", ["vbAlias"] = "64",
+        ["vbSunday"] = "1", ["vbMonday"] = "2", ["vbTuesday"] = "3",
+        ["vbWednesday"] = "4", ["vbThursday"] = "5", ["vbFriday"] = "6",
+        ["vbSaturday"] = "7", ["vbUseSystemDayOfWeek"] = "0",
+        ["vbFirstJan1"] = "1", ["vbFirstFourDays"] = "2",
+        ["vbFirstFullWeek"] = "3", ["vbUseSystem"] = "0",
+        ["vbGeneralDate"] = "0", ["vbLongDate"] = "1", ["vbShortDate"] = "2",
+        ["vbLongTime"] = "3", ["vbShortTime"] = "4",
+        ["vbHide"] = "0", ["vbNormalFocus"] = "1", ["vbMinimizedFocus"] = "2",
+        ["vbMaximizedFocus"] = "3", ["vbNormalNoFocus"] = "4",
+        ["vbMinimizedNoFocus"] = "6",
+        ["vbEmpty"] = "0", ["vbNull"] = "1", ["vbInteger"] = "2",
+        ["vbLong"] = "3", ["vbSingle"] = "4", ["vbDouble"] = "5",
+        ["vbCurrency"] = "6", ["vbDate"] = "7", ["vbString"] = "8",
+        ["vbObject"] = "9", ["vbError"] = "10", ["vbBoolean"] = "11",
+        ["vbVariant"] = "12", ["vbDataObject"] = "13", ["vbDecimal"] = "14",
+        ["vbByte"] = "17", ["vbArray"] = "8192",
+        ["vbBinaryCompare"] = "0", ["vbTextCompare"] = "1",
+        ["vbDatabaseCompare"] = "2",
         ["vbDefaultButton1"] = "0", ["vbDefaultButton2"] = "256",
         ["vbDefaultButton3"] = "512", ["vbDefaultButton4"] = "768",
         ["vbApplicationModal"] = "0", ["vbSystemModal"] = "4096",
+        // App.StartLogging / App.LogMode / App.LogEvent constants.
+        ["vbLogOff"] = "0", ["vbLogToFile"] = "1", ["vbLogToNT"] = "2",
+        ["vbLogOverwrite"] = "16", ["vbLogThreadID"] = "32",
+        ["vbLogEventTypeError"] = "1", ["vbLogEventTypeWarning"] = "2",
+        ["vbLogEventTypeInformation"] = "4",
         // ADO (ADODB) constants, built in like the vb* ones.
         ["adOpenForwardOnly"] = "0", ["adOpenKeyset"] = "1",
         ["adOpenDynamic"] = "2", ["adOpenStatic"] = "3",
@@ -254,6 +292,7 @@ public sealed partial class CodeGen
                 foreach (var arg in t.TypeArgs) Check(arg, owner);
             if (t.Kind == VbTypeKind.UserType && t.Name is not null &&
                 !IsClassType(t.Name) && !IsFormType(t.Name) &&
+                !string.Equals(t.Name, "Collection", StringComparison.OrdinalIgnoreCase) &&
                 !IsAdoType(t.Name) && OcxWrapperTypeFor(t.Name) is null &&
                 !_modules.Any(m => m.Types.Any(x =>
                     string.Equals(x.Name, t.Name, StringComparison.OrdinalIgnoreCase))) &&
@@ -327,7 +366,9 @@ public sealed partial class CodeGen
             // generated interface, so interface-typed variables accept
             // implementing instances (VB6 Implements dispatch).
             VbTypeKind.UserType or VbTypeKind.EnumType =>
-                IsAdoType(t.Name) ? AdoCsName(t.Name!)
+                string.Equals(t.Name, "Collection", StringComparison.OrdinalIgnoreCase)
+                    ? "VB7.VBCollection"
+                : IsAdoType(t.Name) ? AdoCsName(t.Name!)
                 : OcxWrapperTypeFor(t.Name) is { } ocxType ? ocxType
                 : t.Name is not null && _implemented.Contains(t.Name) ? "I" + t.Name : t.Name!,
             VbTypeKind.Void => "void",
@@ -344,13 +385,16 @@ public sealed partial class CodeGen
 
     private string DefaultValue(VbType t) => t.Kind switch
     {
-        VbTypeKind.String => "\"\"",
+        VbTypeKind.String => t.FixedLength > 0
+            ? "\"" + new string(' ', t.FixedLength) + "\"" : "\"\"",
         VbTypeKind.Boolean => "false",
         VbTypeKind.Date => "VB7.VB.ZeroDate",
         VbTypeKind.Variant => "VB7.VB.Empty",
         VbTypeKind.Object => "null",
         VbTypeKind.UserType => IsClassType(t.Name) || IsFormType(t.Name) ||
                                IsAdoType(t.Name) ||
+                               string.Equals(t.Name, "Collection",
+                                   StringComparison.OrdinalIgnoreCase) ||
                                OcxWrapperTypeFor(t.Name) is not null
             ? "null"
             : $"new {t.Name}()",
@@ -386,10 +430,16 @@ public sealed partial class CodeGen
             }
             foreach (var t in m.Types)
             {
+                sb.AppendLine("[System.Runtime.InteropServices.StructLayout(" +
+                    "System.Runtime.InteropServices.LayoutKind.Sequential)]");
                 sb.AppendLine($"public struct {t.Name}");
                 sb.AppendLine("{");
                 foreach (var (fName, fType, bounds) in t.Fields)
+                {
+                    if (fType.FixedLength > 0)
+                        sb.AppendLine($"    [VB7.VBFixedString({fType.FixedLength})]");
                     sb.AppendLine($"    public {CsType(fType, DimsOf(bounds, fType))} {fName};");
+                }
                 sb.AppendLine($"    public {t.Name}()");
                 sb.AppendLine("    {");
                 foreach (var (fName, fType, bounds) in t.Fields)
@@ -736,6 +786,10 @@ public sealed partial class CodeGen
     private bool ParamNeedsRef(ProcDecl proc, ModuleAst module, ParamDecl param)
     {
         if (!param.ByRef || param.ParamArray) return false;
+        // Declare: ByRef really writes back (except As Any, which is
+        // passed by value to the wrapper; documented).
+        if (proc.DeclareLib is not null)
+            return param.Type.Name != "Any";
         // Interface declarations and Implements members keep the
         // declared signature so they match each other.
         if (_implemented.Contains(module.Name)) return true;
@@ -752,6 +806,21 @@ public sealed partial class CodeGen
         return AssignedParams(proc, module).Contains(param.Name);
     }
 
+    /// <summary>C# default for an Optional parameter: the VB6
+    /// Missing sentinel for a Variant without an explicit default
+    /// (IsMissing), otherwise the declared default / type default.</summary>
+    private string OptionalDefaultCode(ParamDecl p, ModuleAst module) =>
+        p.Default is not null ? GenConstExpr(p.Default, module)
+        : p.Type.Kind == VbTypeKind.Variant && p.Type.Name != "Any"
+            ? "VB7.VB.Missing"
+            : DefaultValue(p.Type);
+
+    private static bool IsConstantDefault(ParamDecl p) =>
+        p.Type.Kind is not (VbTypeKind.Variant or VbTypeKind.Object) &&
+        (p.Default is LiteralExpr { Value: string or bool or long or int
+            or float or double } ||
+        (p.Default is null && p.Type.Kind != VbTypeKind.Date));
+
     private string ParamList(ProcDecl proc, ModuleAst module, bool forInterface = false)
     {
         var codes = new List<string>();
@@ -766,8 +835,9 @@ public sealed partial class CodeGen
                     : CsType(type, dims);
             var code = ParamNeedsRef(proc, module, p)
                 ? $"ref {csType} {p.Name}" : $"{csType} {p.Name}";
-            if (!forInterface && p.Optional && !p.ByRef)
-                code += " = " + (p.Default is null ? DefaultValue(p.Type) : GenConstExpr(p.Default, module));
+            if (!forInterface && p.Optional && !ParamNeedsRef(proc, module, p) &&
+                IsConstantDefault(p))
+                code += " = " + OptionalDefaultCode(p, module);
             codes.Add(code);
         }
         return string.Join(", ", codes);
@@ -889,6 +959,52 @@ public sealed partial class CodeGen
             }
         }
 
+        // Static locals: backing fields (VB6 Static variables and
+        // Static procedures retain values between calls).
+        foreach (var proc in module.Procs)
+        {
+            var seenStatic = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void ScanStatic(List<Stmt> body)
+            {
+                foreach (var stmt in body)
+                {
+                    switch (stmt)
+                    {
+                        case DimStmt dim:
+                            foreach (var d in dim.Decls)
+                            {
+                                if (!(d.IsStatic || proc.IsStaticProc)) continue;
+                                if (!seenStatic.Add(d.Name)) continue;
+                                var dims = DimsOf(d.Bounds, d.Type);
+                                var init = dims > 0
+                                    ? NewArray(d.Type, d.Bounds ?? new List<(Expr?, Expr)>(), ctx)
+                                    : d.Initializer is not null
+                                        ? ConvertCode(GenExpr(d.Initializer, ctx),
+                                            Infer(d.Initializer, ctx), d.Type)
+                                    : d.AsNew ? $"new {CsType(d.Type)}()"
+                                    : DefaultValue(d.Type);
+                                sb.AppendLine($"    private static {CsType(d.Type, dims)} " +
+                                    $"{StaticBackingName(proc, d.Name)} = {init};");
+                            }
+                            break;
+                        case IfStmt i:
+                            foreach (var (_, b) in i.Branches) ScanStatic(b);
+                            if (i.Else is not null) ScanStatic(i.Else);
+                            break;
+                        case ForStmt f: ScanStatic(f.Body); break;
+                        case ForEachStmt fe: ScanStatic(fe.Body); break;
+                        case DoStmt d2: ScanStatic(d2.Body); break;
+                        case WhileStmt w: ScanStatic(w.Body); break;
+                        case WithStmt w: ScanStatic(w.Body); break;
+                        case SelectStmt sel:
+                            foreach (var clause in sel.Cases) ScanStatic(clause.Body);
+                            break;
+                    }
+                }
+            }
+            ScanStatic(proc.Body);
+        }
+
         // Properties (grouped Get/Let/Set).
         foreach (var group in PropertyGroups(module))
             GenProperty(sb, module, group, isStatic);
@@ -907,9 +1023,48 @@ public sealed partial class CodeGen
         sb.AppendLine();
     }
 
-    private void GenField(StringBuilder sb, ModuleAst module, FieldDecl f, bool isStatic, Ctx ctx)
+    /// <summary>Dimension count of a module field: Dim a() at module
+    /// level plus ReDim a(1, 2) in a procedure makes it 2-D.</summary>
+    private int FieldDims(ModuleAst module, FieldDecl f)
     {
         var dims = DimsOf(f.Bounds, f.Type);
+        if (f.Bounds is { Count: > 0 }) return dims;
+        var fieldRedimSeen = false;
+        foreach (var proc in module.Procs)
+        {
+            void Scan(List<Stmt> body)
+            {
+                foreach (var stmt in body)
+                {
+                    switch (stmt)
+                    {
+                        case ReDimStmt redim when string.Equals(redim.Name,
+                                f.Name, StringComparison.OrdinalIgnoreCase):
+                            if (!fieldRedimSeen) { dims = redim.Bounds.Count; fieldRedimSeen = true; }
+                            break;
+                        case IfStmt i:
+                            foreach (var (_, b) in i.Branches) Scan(b);
+                            if (i.Else is not null) Scan(i.Else);
+                            break;
+                        case ForStmt fo: Scan(fo.Body); break;
+                        case ForEachStmt fe: Scan(fe.Body); break;
+                        case DoStmt d: Scan(d.Body); break;
+                        case WhileStmt w: Scan(w.Body); break;
+                        case WithStmt w: Scan(w.Body); break;
+                        case SelectStmt sel:
+                            foreach (var clause in sel.Cases) Scan(clause.Body);
+                            break;
+                    }
+                }
+            }
+            Scan(proc.Body);
+        }
+        return dims;
+    }
+
+    private void GenField(StringBuilder sb, ModuleAst module, FieldDecl f, bool isStatic, Ctx ctx)
+    {
+        var dims = FieldDims(module, f);
         // Standard-module fields are public static (VB6 Public, and Dim
         // is leniently visible too — the samples rely on it; documented).
         var access = isStatic || f.IsPublic ? "public" : "private";
@@ -953,7 +1108,9 @@ public sealed partial class CodeGen
 
         string init;
         if (dims > 0)
-            init = NewArray(f.Type, f.Bounds ?? new List<(Expr?, Expr)>(), ctx);
+            init = dims == 2 && (f.Bounds is null || f.Bounds.Count == 0)
+                ? $"new {CsType(f.Type, 2)}(0, -1, 0, -1, false)"
+                : NewArray(f.Type, f.Bounds ?? new List<(Expr?, Expr)>(), ctx);
         else if (f.Initializer is not null)
             init = ConvertCode(GenExpr(f.Initializer, ctx),
                 Infer(f.Initializer, ctx), f.Type);
@@ -1099,10 +1256,173 @@ public sealed partial class CodeGen
         string.Join(", ", proc.Params.Select(p =>
             p.ByRef && !p.ParamArray ? $"ref {p.Name}" : p.Name));
 
+
+    /// <summary>
+    /// Declare Function/Sub ... Lib "x" [Alias "y"] -> P/Invoke.
+    /// A wrapper keeps the VB6 signature (ByRef String buffers,
+    /// As Any, Boolean/Date/Currency conversions, array copy-in/out)
+    /// and calls a private extern. StdCall + ANSI, as VB6.
+    /// </summary>
+    private void GenDeclare(StringBuilder sb, ModuleAst module,
+        ProcDecl proc, bool isStatic)
+    {
+        var access = proc.IsPublic ? "public" : "private";
+        var staticKw = isStatic ? "static " : "";
+        var externName = "__declare_" + proc.Name;
+        var externParams = new List<string>();
+        var callArgs = new List<string>();
+        var pre = new List<string>();
+        var post = new List<string>();
+
+        string ExternType(ParamDecl par) => par.Type.Kind switch
+        {
+            VbTypeKind.Boolean => "short",
+            VbTypeKind.Date => "double",
+            VbTypeKind.Currency => "long",
+            VbTypeKind.String => par.ByRef
+                ? "System.Text.StringBuilder" : "string",
+            _ => CsType(par.Type),
+        };
+
+        foreach (var par in proc.Params)
+        {
+            if (par.Type.Name == "Any")
+            {
+                externParams.Add("System.IntPtr " + par.Name);
+                callArgs.Add($"VB7.VB.AnyToPtr({par.Name})");
+                continue;
+            }
+            if (par.IsArray)
+            {
+                var elem = CsType(par.Type);
+                externParams.Add($"{elem}[] {par.Name}");
+                pre.Add($"var __arr_{par.Name} = new {elem}[{par.Name}.Length];");
+                pre.Add($"for (var __i = 0; __i < __arr_{par.Name}.Length; __i++) " +
+                        $"__arr_{par.Name}[__i] = {par.Name}[{par.Name}.Lower + __i];");
+                callArgs.Add($"__arr_{par.Name}");
+                post.Add($"for (var __i = 0; __i < __arr_{par.Name}.Length; __i++) " +
+                         $"{par.Name}[{par.Name}.Lower + __i] = __arr_{par.Name}[__i];");
+                continue;
+            }
+            if (par.Type.Kind == VbTypeKind.UserType)
+            {
+                var udt = _modules.SelectMany(m => m.Types).FirstOrDefault(t =>
+                    string.Equals(t.Name, par.Type.Name, StringComparison.OrdinalIgnoreCase));
+                if (udt is null || udt.Fields.Any(f =>
+                        f.Type.Kind == VbTypeKind.String || f.Bounds is not null))
+                    throw new CompileException(
+                        $"Declare parameter '{par.Name}': only numeric UDTs " +
+                        "can be passed to a DLL (String/array fields are not supported)");
+                externParams.Add($"{(par.ByRef ? "ref " : "")}{CsType(par.Type)} {par.Name}");
+                callArgs.Add(par.ByRef ? $"ref {par.Name}" : par.Name);
+                continue;
+            }
+            if (par.Type.Kind is VbTypeKind.Variant or VbTypeKind.Object)
+                throw new CompileException(
+                    $"Declare parameter '{par.Name}': Variant/Object parameters " +
+                    "are not supported (use As Any)");
+            if (par.ByRef && par.Type.Kind == VbTypeKind.String)
+            {
+                externParams.Add($"System.Text.StringBuilder {par.Name}");
+                pre.Add($"var __sb_{par.Name} = new System.Text.StringBuilder(" +
+                        $"{par.Name} ?? \"\", System.Math.Max({par.Name}?.Length ?? 0, 1));");
+                callArgs.Add($"__sb_{par.Name}");
+                post.Add($"{par.Name} = __sb_{par.Name}.ToString();");
+                continue;
+            }
+            if (par.ByRef && par.Type.Kind is VbTypeKind.Boolean
+                    or VbTypeKind.Date or VbTypeKind.Currency)
+            {
+                var tmp = "__tmp_" + par.Name;
+                var init = par.Type.Kind switch
+                {
+                    VbTypeKind.Boolean => $"{par.Name} ? (short)-1 : (short)0",
+                    VbTypeKind.Date => $"({par.Name} - VB7.VB.ZeroDate).TotalDays",
+                    _ => $"(long)System.Math.Round({par.Name} * 10000m)",
+                };
+                var back = par.Type.Kind switch
+                {
+                    VbTypeKind.Boolean => $"{tmp} != 0",
+                    VbTypeKind.Date => $"VB7.VB.ZeroDate.AddDays({tmp})",
+                    _ => $"{tmp} / 10000m",
+                };
+                externParams.Add($"ref {ExternType(par)} {par.Name}");
+                pre.Add($"{ExternType(par)} {tmp} = {init};");
+                callArgs.Add($"ref {tmp}");
+                post.Add($"{par.Name} = {back};");
+                continue;
+            }
+            externParams.Add($"{(par.ByRef ? "ref " : "")}{ExternType(par)} {par.Name}");
+            callArgs.Add(par.ByRef ? $"ref {par.Name}"
+                : par.Type.Kind switch
+                {
+                    VbTypeKind.Boolean => $"{par.Name} ? (short)-1 : (short)0",
+                    VbTypeKind.Date => $"({par.Name} - VB7.VB.ZeroDate).TotalDays",
+                    VbTypeKind.Currency => $"(long)System.Math.Round({par.Name} * 10000m)",
+                    _ => par.Name,
+                });
+        }
+
+        var returnType = proc.IsFunction ? CsType(proc.ReturnType) : "void";
+        var externReturn = !proc.IsFunction ? "void"
+            : proc.ReturnType.Kind switch
+            {
+                VbTypeKind.String => "System.IntPtr",
+                VbTypeKind.Boolean => "short",
+                VbTypeKind.Date => "double",
+                VbTypeKind.Currency => "long",
+                VbTypeKind.Variant or VbTypeKind.Object or VbTypeKind.UserType =>
+                    throw new CompileException(
+                        $"Declare '{proc.Name}': {proc.ReturnType.Kind} return " +
+                        "type is not supported"),
+                _ => CsType(proc.ReturnType),
+            };
+        var entryPoint = proc.DeclareAlias ?? proc.Name;
+        sb.AppendLine($"    [System.Runtime.InteropServices.DllImport(" +
+            $"\"{proc.DeclareLib}\", EntryPoint = \"{entryPoint}\", " +
+            "CharSet = System.Runtime.InteropServices.CharSet.Ansi, " +
+            "CallingConvention = System.Runtime.InteropServices.CallingConvention.StdCall, " +
+            "SetLastError = true)]");
+        sb.AppendLine($"    private static extern {externReturn} {externName}" +
+                      $"({string.Join(", ", externParams)});");
+        sb.AppendLine($"    {access} {staticKw}{returnType} {proc.Name}" +
+                      $"({ParamList(proc, module)})");
+        sb.AppendLine("    {");
+        foreach (var line in pre) sb.AppendLine("        " + line);
+        var call = $"{externName}({string.Join(", ", callArgs)})";
+        if (!proc.IsFunction)
+        {
+            sb.AppendLine($"        {call};");
+            foreach (var line in post) sb.AppendLine("        " + line);
+        }
+        else
+        {
+            sb.AppendLine($"        var __result = {call};");
+            foreach (var line in post) sb.AppendLine("        " + line);
+            var converted = proc.ReturnType.Kind switch
+            {
+                VbTypeKind.String =>
+                    "System.Runtime.InteropServices.Marshal.PtrToStringAnsi(__result) ?? \"\"",
+                VbTypeKind.Boolean => "__result != 0",
+                VbTypeKind.Date => "VB7.VB.ZeroDate.AddDays(__result)",
+                VbTypeKind.Currency => "__result / 10000m",
+                _ => "__result",
+            };
+            sb.AppendLine($"        return {converted};");
+        }
+        sb.AppendLine("    }");
+        sb.AppendLine();
+    }
+
     // ---- procedures ------------------------------------------------------
     private void GenProc(StringBuilder sb, ModuleAst module, ProcDecl proc,
         bool isStatic, string? nameOverride = null)
     {
+        if (proc.DeclareLib is not null)
+        {
+            GenDeclare(sb, module, proc, isStatic);
+            return;
+        }
         var access = proc.IsPublic ? "public" : "private";
         var staticKw = isStatic ? "static " : "";
         var returnType = proc.IsFunction ? CsType(proc.ReturnType) : "void";
@@ -1131,8 +1451,8 @@ public sealed partial class CodeGen
                         ? $"VB7.VBArray<{tParam}>"
                         : CsType(p.Type, dims);
                 var code = $"{csType} {p.Name}";
-                if (p.Optional && !p.ByRef)
-                    code += " = " + (p.Default is null ? DefaultValue(p.Type) : GenConstExpr(p.Default, module));
+                if (p.Optional && IsConstantDefault(p))
+                    code += " = " + OptionalDefaultCode(p, module);
                 valueParams.Add(code);
                 callArgs.Add(p.ParamArray ? p.Name
                     : ParamNeedsRef(proc, module, p) ? $"ref {p.Name}" : p.Name);
@@ -1145,6 +1465,132 @@ public sealed partial class CodeGen
             sb.AppendLine("    }");
             sb.AppendLine();
         }
+    }
+
+    /// <summary>Map call arguments to parameters honoring named
+    /// arguments (name:=value). VB6 rules: positional arguments may
+    /// not follow named ones, unknown/duplicate names are errors.</summary>
+    private (CallArg?[] Mapped, List<CallArg> ParamArrayArgs) MapArgs(
+        ProcDecl proc, CallExpr c)
+    {
+        var mapped = new CallArg?[proc.Params.Count];
+        var paramArrayArgs = new List<CallArg>();
+        var positional = 0;
+        var seenNamed = false;
+        foreach (var arg in c.Args)
+        {
+            if (arg.Name is not null)
+            {
+                seenNamed = true;
+                var index = proc.Params.FindIndex(p =>
+                    string.Equals(p.Name, arg.Name, StringComparison.OrdinalIgnoreCase));
+                if (index < 0 || proc.Params[index].ParamArray)
+                    throw new CompileException(
+                        $"Named argument '{arg.Name}' does not match a parameter of '{proc.Name}'");
+                if (mapped[index] is not null)
+                    throw new CompileException(
+                        $"Named argument '{arg.Name}' is specified twice for '{proc.Name}'");
+                mapped[index] = arg;
+            }
+            else
+            {
+                if (seenNamed)
+                    throw new CompileException(
+                        $"Positional argument after named argument in call to '{proc.Name}' (VB6 compile error)");
+                if (positional < proc.Params.Count &&
+                    proc.Params[positional].ParamArray)
+                {
+                    paramArrayArgs.Add(arg);
+                }
+                else if (positional < proc.Params.Count)
+                {
+                    mapped[positional++] = arg;
+                }
+                else if (proc.Params.Count > 0 && proc.Params[^1].ParamArray)
+                {
+                    paramArrayArgs.Add(arg);
+                }
+                else
+                {
+                    throw new CompileException(
+                        $"Too many arguments for '{proc.Name}'");
+                }
+            }
+        }
+        return (mapped, paramArrayArgs);
+    }
+
+    /// <summary>Pre-declare dummy variables for omitted Optional
+    /// ByRef arguments (VB6 passes a throwaway variable).</summary>
+    private void ScanMissingTemps(List<Stmt> body, Ctx ctx)
+    {
+        void ScanExpr(Expr? e)
+        {
+            switch (e)
+            {
+                case CallExpr call:
+                    if (call.Target is NameExpr n &&
+                        FindProc(n.Name, ctx) is { } found)
+                    {
+                        var (mapped, _) = MapArgs(found.Proc, call);
+                        for (var i = 0; i < found.Proc.Params.Count; i++)
+                        {
+                            var par = found.Proc.Params[i];
+                            if ((mapped[i] is null || mapped[i]!.Value is null) &&
+                                par.Optional &&
+                                ParamNeedsRef(found.Proc, found.Module, par))
+                                ctx.MissingTemps[
+                                    $"__missing_{found.Proc.Name}_{par.Name}"] =
+                                    (par.Type, OptionalDefaultCode(par, found.Module));
+                        }
+                    }
+                    ScanExpr(call.Target);
+                    foreach (var a in call.Args) ScanExpr(a.Value);
+                    break;
+                case BinaryExpr b: ScanExpr(b.Left); ScanExpr(b.Right); break;
+                case UnaryExpr u: ScanExpr(u.Operand); break;
+                case MemberExpr m: ScanExpr(m.Target); break;
+            }
+        }
+        void Scan(List<Stmt> stmts)
+        {
+            foreach (var stmt in stmts)
+            {
+                switch (stmt)
+                {
+                    case AssignStmt a: ScanExpr(a.Target); ScanExpr(a.Value); break;
+                    case SetStmt a: ScanExpr(a.Target); ScanExpr(a.Value); break;
+                    case CallStmt c2: ScanExpr(c2.Call); break;
+                    case DebugPrintStmt d:
+                        foreach (var a in d.Args) ScanExpr(a);
+                        break;
+                    case IfStmt i:
+                        foreach (var (cond, b) in i.Branches)
+                        {
+                            ScanExpr(cond); Scan(b);
+                        }
+                        if (i.Else is not null) Scan(i.Else);
+                        break;
+                    case ForStmt f:
+                        ScanExpr(f.From); ScanExpr(f.To); ScanExpr(f.Step);
+                        Scan(f.Body); break;
+                    case ForEachStmt fe: ScanExpr(fe.Collection); Scan(fe.Body); break;
+                    case DoStmt d:
+                        ScanExpr(d.PreCond); ScanExpr(d.PostCond); Scan(d.Body);
+                        break;
+                    case WhileStmt w: ScanExpr(w.Cond); Scan(w.Body); break;
+                    case WithStmt w: ScanExpr(w.Target); Scan(w.Body); break;
+                    case SelectStmt sel:
+                        ScanExpr(sel.Value);
+                        foreach (var clause in sel.Cases) Scan(clause.Body);
+                        break;
+                    case PrintFileStmt pf:
+                        foreach (var item in pf.Items) ScanExpr(item.Value);
+                        break;
+                }
+            }
+        }
+        Scan(body);
     }
 
     private Ctx MakeCtx(ModuleAst module, ProcDecl proc, string? setterValueName = null)
@@ -1173,13 +1619,95 @@ public sealed partial class CodeGen
         for (var i = 0; i < proc.Body.Count; i++)
             if (proc.Body[i] is LabelStmt label)
                 ctx.Labels[label.Name] = i;
+        // GoSub subroutines: label .. Return at top level.
+        var gosubLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void ScanGoSub(List<Stmt> body)
+        {
+            foreach (var stmt in body)
+            {
+                switch (stmt)
+                {
+                    case GoSubStmt g: gosubLabels.Add(g.Label); break;
+                    case OnGoToStmt { IsGoSub: true } og:
+                        foreach (var l in og.Labels) gosubLabels.Add(l);
+                        break;
+                    case IfStmt i:
+                        foreach (var (_, b) in i.Branches) ScanGoSub(b);
+                        if (i.Else is not null) ScanGoSub(i.Else);
+                        break;
+                    case ForStmt f: ScanGoSub(f.Body); break;
+                    case ForEachStmt fe: ScanGoSub(fe.Body); break;
+                    case DoStmt d: ScanGoSub(d.Body); break;
+                    case WhileStmt w: ScanGoSub(w.Body); break;
+                    case WithStmt w: ScanGoSub(w.Body); break;
+                    case SelectStmt sel:
+                        foreach (var clause in sel.Cases) ScanGoSub(clause.Body);
+                        break;
+                }
+            }
+        }
+        ScanGoSub(proc.Body);
+        foreach (var label in gosubLabels)
+        {
+            if (!ctx.Labels.TryGetValue(label, out var start))
+                throw new CompileException($"Label '{label}' is not defined");
+            var end = -1;
+            for (var i = start + 1; i < proc.Body.Count; i++)
+                if (proc.Body[i] is ReturnStmt) { end = i + 1; break; }
+            if (end < 0)
+                throw new CompileException(
+                    $"GoSub subroutine '{label}' has no Return");
+            ctx.Subroutines[label] = (start, end);
+        }
+        // ReDim dimension count for dynamic arrays (Dim a() +
+        // ReDim a(1, 2) is a 2-D array), wherever the ReDim sits.
+        var redimSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void ScanReDim(List<Stmt> body)
+        {
+            foreach (var stmt in body)
+            {
+                switch (stmt)
+                {
+                    case ReDimStmt redim:
+                        // The first ReDim fixes the dimension count;
+                        // a later ReDim with a different count is
+                        // run-time error 9 at that statement.
+                        if (redimSeen.Add(redim.Name) &&
+                            ctx.Scope.TryGetValue(redim.Name, out var sym))
+                            ctx.Scope[redim.Name] = sym with
+                            {
+                                Dims = redim.Bounds.Count,
+                            };
+                        break;
+                    case IfStmt i:
+                        foreach (var (_, b) in i.Branches) ScanReDim(b);
+                        if (i.Else is not null) ScanReDim(i.Else);
+                        break;
+                    case ForStmt f: ScanReDim(f.Body); break;
+                    case ForEachStmt fe: ScanReDim(fe.Body); break;
+                    case DoStmt d: ScanReDim(d.Body); break;
+                    case WhileStmt w: ScanReDim(w.Body); break;
+                    case WithStmt w: ScanReDim(w.Body); break;
+                    case SelectStmt sel:
+                        foreach (var clause in sel.Cases) ScanReDim(clause.Body);
+                        break;
+                }
+            }
+        }
+        ScanReDim(proc.Body);
+        ScanMissingTemps(proc.Body, ctx);
         return ctx;
     }
 
     private string? RefTypeOf(VbType t) =>
-        t.Kind == VbTypeKind.DotNet ? "dotnet:" + EncodedDotNetName(t)
+        string.Equals(t.Name, "Collection", StringComparison.OrdinalIgnoreCase)
+            ? "collection"
+        : t.Kind == VbTypeKind.DotNet ? "dotnet:" + EncodedDotNetName(t)
         : IsAdoType(t.Name) ? "dotnet:" + AdoCsName(t.Name!)
         : t.Name is not null && (IsClassType(t.Name) || IsFormType(t.Name)) ? t.Name : null;
+
+    private static string StaticBackingName(ProcDecl proc, string name) =>
+        $"__static_{proc.Kind}_{proc.Name}_{name}";
 
     private void CollectLocals(List<Stmt> body, Ctx ctx)
     {
@@ -1190,8 +1718,15 @@ public sealed partial class CodeGen
                 case DimStmt dim:
                     foreach (var d in dim.Decls)
                         if (!ctx.Scope.ContainsKey(d.Name))
+                        {
+                            var isStaticLocal = d.IsStatic || ctx.Proc.IsStaticProc;
                             ctx.Scope[d.Name] = new Symbol(d.Name, d.Type,
-                                DimsOf(d.Bounds, d.Type), "local", RefTypeOf(d.Type));
+                                DimsOf(d.Bounds, d.Type),
+                                isStaticLocal ? "staticlocal" : "local",
+                                RefTypeOf(d.Type),
+                                Backing: isStaticLocal
+                                    ? StaticBackingName(ctx.Proc, d.Name) : null);
+                        }
                     break;
                 case ConstStmt c:
                     foreach (var decl in c.Decls)
@@ -1355,11 +1890,22 @@ public sealed partial class CodeGen
         if (proc.IsFunction)
             sb.AppendLine($"{pad}{CsType(proc.ReturnType)} __ret = {DefaultValue(proc.ReturnType)};");
         // Hoisted local declarations (Dim statements become inits).
-        foreach (var sym in ctx.Scope.Values.Where(s => s.Kind is "local" or "const"))
+        foreach (var sym in ctx.Scope.Values.Where(s => s.Kind is "local" or "const" or "staticlocal"))
         {
             var decl = FindLocalDecl(proc.Body, sym.Name);
-            var init = sym.Dims > 0 && (decl is null || DimsOf(decl.Bounds, decl.Type) == 0)
-                ? NewArray(sym.Type, new List<(Expr?, Expr)>(), ctx)
+            if (sym.Kind == "staticlocal")
+            {
+                var nullableStatic = sym.Dims == 0 && sym.RefType is not null &&
+                    !IsDotNetValueType(sym.Type) && decl is not { AsNew: true };
+                sb.AppendLine($"{pad}ref {CsType(sym.Type, sym.Dims)}" +
+                    $"{(nullableStatic ? "?" : "")} {sym.Name} = ref {sym.Backing};");
+                continue;
+            }
+            var init = sym.Dims > 0 && (decl is null || decl.Bounds is null ||
+                                        decl.Bounds.Count == 0)
+                ? sym.Dims == 2
+                    ? $"new {CsType(sym.Type, 2)}(0, -1, 0, -1, false)"
+                    : NewArray(sym.Type, new List<(Expr?, Expr)>(), ctx)
                 : decl is not null && DimsOf(decl.Bounds, decl.Type) > 0
                 ? NewArray(decl.Type, decl.Bounds ?? new List<(Expr?, Expr)>(), ctx)
                 : decl is { Initializer: not null }
@@ -1373,17 +1919,112 @@ public sealed partial class CodeGen
                            decl is not { AsNew: true };
             sb.AppendLine($"{pad}{CsType(sym.Type, sym.Dims)}{(nullable ? "?" : "")} {sym.Name} = {init};");
         }
+        foreach (var (tempName, (tempType, tempInit)) in ctx.MissingTemps)
+            sb.AppendLine($"{pad}{CsType(tempType)} {tempName} = {tempInit};");
 
+        // GoSub subroutines become local functions capturing the
+        // hoisted locals. On Error/Resume inside a subroutine and
+        // ByRef-parameter capture are clear compile errors (documented
+        // limits); Resume granularity is the GoSub statement.
+        var subroutineRanges = ctx.Subroutines.Values.ToList();
+        bool InSubroutine(int index) => subroutineRanges.Any(
+            r => index >= r.Start && index < r.End);
+        foreach (var (label, (start, end)) in ctx.Subroutines)
+        {
+            var range = proc.Body.Skip(start + 1).Take(end - start - 1).ToList();
+            if (ContainsErrorHandling(range))
+                throw new CompileException(
+                    $"On Error/Resume inside GoSub subroutine '{label}' is not supported");
+            foreach (var par in proc.Params.Where(par =>
+                         ParamNeedsRef(proc, module, par)))
+                if (NameReferenced(range, par.Name))
+                    throw new CompileException(
+                        $"GoSub subroutine '{label}' uses ByRef parameter " +
+                        $"'{par.Name}', which is not supported");
+            sb.AppendLine($"{pad}void __gosub_{label}()");
+            sb.AppendLine($"{pad}{{");
+            ctx.InGosub = true;
+            GenBlock(sb, range, ctx, indent + 1);
+            ctx.InGosub = false;
+            sb.AppendLine($"{pad}}}");
+        }
+
+        var hasGosubExit = subroutineRanges.Any(r =>
+            proc.Body.Skip(r.Start).Take(r.End - r.Start)
+                .Any(stmt => stmt is ExitStmt));
+        if (hasGosubExit)
+        {
+            sb.AppendLine($"{pad}try");
+            sb.AppendLine($"{pad}{{");
+        }
+        var bodyIndent = hasGosubExit ? indent + 1 : indent;
         if (!ctx.UsesErrorHandling)
         {
-            GenBlock(sb, proc.Body, ctx, indent);
+            var mainBody = proc.Body
+                .Where((_, i) => !InSubroutine(i)).ToList();
+            GenBlock(sb, mainBody, ctx, bodyIndent);
         }
         else
         {
-            GenErrorStateMachine(sb, proc, ctx, indent);
+            GenErrorStateMachine(sb, proc, ctx, bodyIndent, InSubroutine);
+        }
+        if (hasGosubExit)
+        {
+            sb.AppendLine($"{pad}}}");
+            sb.AppendLine($"{pad}catch (VB7.VBExitProcException) {{ }}");
         }
         if (proc.IsFunction)
             sb.AppendLine($"{pad}return __ret;");
+    }
+
+    private static bool NameReferenced(List<Stmt> body, string name)
+    {
+        var found = false;
+        void ScanExpr(Expr? e)
+        {
+            if (found || e is null) return;
+            switch (e)
+            {
+                case NameExpr n:
+                    if (string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase))
+                        found = true;
+                    break;
+                case CallExpr c:
+                    ScanExpr(c.Target);
+                    foreach (var a in c.Args) ScanExpr(a.Value);
+                    break;
+                case BinaryExpr b: ScanExpr(b.Left); ScanExpr(b.Right); break;
+                case UnaryExpr u: ScanExpr(u.Operand); break;
+                case MemberExpr m: ScanExpr(m.Target); break;
+            }
+        }
+        void Scan(List<Stmt> stmts)
+        {
+            foreach (var stmt in stmts)
+            {
+                switch (stmt)
+                {
+                    case AssignStmt a: ScanExpr(a.Target); ScanExpr(a.Value); break;
+                    case SetStmt a: ScanExpr(a.Target); ScanExpr(a.Value); break;
+                    case CallStmt c: ScanExpr(c.Call); break;
+                    case IfStmt i:
+                        foreach (var (cond, b) in i.Branches) { ScanExpr(cond); Scan(b); }
+                        if (i.Else is not null) Scan(i.Else);
+                        break;
+                    case ForStmt f: ScanExpr(f.From); ScanExpr(f.To); Scan(f.Body); break;
+                    case ForEachStmt fe: ScanExpr(fe.Collection); Scan(fe.Body); break;
+                    case DoStmt d: ScanExpr(d.PreCond); ScanExpr(d.PostCond); Scan(d.Body); break;
+                    case WhileStmt w: ScanExpr(w.Cond); Scan(w.Body); break;
+                    case WithStmt w: ScanExpr(w.Target); Scan(w.Body); break;
+                    case SelectStmt sel:
+                        ScanExpr(sel.Value);
+                        foreach (var clause in sel.Cases) Scan(clause.Body);
+                        break;
+                }
+            }
+        }
+        Scan(body);
+        return found;
     }
 
     private static FieldDecl? FindLocalDecl(List<Stmt> body, string name)
@@ -1422,7 +2063,8 @@ public sealed partial class CodeGen
     /// -2 Resume Next, >= 0 handler state index. __inHandler blocks
     /// re-entry until Resume / a new On Error statement, as in VB6.
     /// </summary>
-    private void GenErrorStateMachine(StringBuilder sb, ProcDecl proc, Ctx ctx, int indent)
+    private void GenErrorStateMachine(StringBuilder sb, ProcDecl proc, Ctx ctx, int indent,
+        Func<int, bool>? skip = null)
     {
         var pad = Pad(indent);
         sb.AppendLine($"{pad}int __state = 0;");
@@ -1440,7 +2082,8 @@ public sealed partial class CodeGen
         {
             sb.AppendLine($"{pad}            case {i}:");
             sb.AppendLine($"{pad}            {{");
-            GenStmt(sb, proc.Body[i], ctx, indent + 4);
+            if (skip is null || !skip(i))
+                GenStmt(sb, proc.Body[i], ctx, indent + 4);
             sb.AppendLine($"{pad}                __state = {i + 1};");
             sb.AppendLine($"{pad}                goto case {i + 1};");
             sb.AppendLine($"{pad}            }}");
@@ -1449,6 +2092,7 @@ public sealed partial class CodeGen
         sb.AppendLine($"{pad}                goto __done;");
         sb.AppendLine($"{pad}        }}");
         sb.AppendLine($"{pad}    }}");
+        sb.AppendLine($"{pad}    catch (VB7.VBExitProcException) {{ throw; }}");
         sb.AppendLine($"{pad}    catch (System.Exception __ex)");
         sb.AppendLine($"{pad}    {{");
         sb.AppendLine($"{pad}        var __vbex = VB7.VB.MapError(__ex);");
@@ -1484,7 +2128,7 @@ public sealed partial class CodeGen
         foreach (var f in module.Fields)
             if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase) &&
                 (includePrivate || f.IsPublic || module.Kind == ModuleKind.Standard))
-                return new Symbol(f.Name, f.Type, DimsOf(f.Bounds, f.Type), "field",
+                return new Symbol(f.Name, f.Type, FieldDims(module, f), "field",
                     RefTypeOf(f.Type), module, f.IsPublic);
         foreach (var c in module.Consts)
             if (string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
@@ -1611,6 +2255,7 @@ public sealed partial class CodeGen
                 sb.AppendLine($"{pad}{{");
                 GenStmt(sb, stmt, ctx, indent + 1);
                 sb.AppendLine($"{pad}}}");
+                sb.AppendLine($"{pad}catch (VB7.VBExitProcException) {{ throw; }}");
                 sb.AppendLine($"{pad}catch (System.Exception __nex)");
                 sb.AppendLine($"{pad}{{");
                 sb.AppendLine($"{pad}    if (__handler != -2) throw;");
@@ -1635,9 +2280,15 @@ public sealed partial class CodeGen
                 // enough and making Resume retry well-defined.
                 foreach (var d in dim.Decls)
                 {
+                    if (d.IsStatic || ctx.Proc.IsStaticProc) continue;
                     var dims = DimsOf(d.Bounds, d.Type);
                     if (dims > 0)
-                        sb.AppendLine($"{pad}{d.Name} = {NewArray(d.Type, d.Bounds ?? new List<(Expr?, Expr)>(), ctx)};");
+                    {
+                        var symDims = Lookup(d.Name, ctx)?.Dims ?? dims;
+                        sb.AppendLine(symDims == 2 && (d.Bounds is null || d.Bounds.Count == 0)
+                            ? $"{pad}{d.Name} = new {CsType(d.Type, 2)}(0, -1, 0, -1, false);"
+                            : $"{pad}{d.Name} = {NewArray(d.Type, d.Bounds ?? new List<(Expr?, Expr)>(), ctx)};");
+                    }
                     else if (d.Initializer is not null)
                         sb.AppendLine($"{pad}{d.Name} = " +
                             $"{ConvertCode(GenExpr(d.Initializer, ctx), Infer(d.Initializer, ctx), d.Type)};");
@@ -1663,7 +2314,7 @@ public sealed partial class CodeGen
                 GenCallStatement(sb, call.Call, ctx, indent);
                 break;
             case DebugPrintStmt print:
-                sb.AppendLine($"{pad}VB7.VB.DebugPrint({string.Join(", ", print.Args.Select(a => GenExpr(a, ctx)))});");
+                sb.AppendLine($"{pad}VB7.VB.DebugPrint({string.Join(", ", print.Args.Select(a => GenValueExpr(a, ctx)))});");
                 break;
             case LabelStmt:
                 if (!ctx.UsesErrorHandling)
@@ -1738,7 +2389,106 @@ public sealed partial class CodeGen
                 sb.AppendLine($"{pad}VB7.VB.RaiseError({GenExpr(error.Number, ctx)});");
                 break;
             case OpenStmt open:
-                sb.AppendLine($"{pad}VB7.VBFile.Open({GenExpr(open.Path, ctx)}, \"{open.Mode}\", {GenExpr(open.FileNumber, ctx)});");
+                sb.AppendLine(open.RecordLength is null
+                    ? $"{pad}VB7.VBFile.Open({GenExpr(open.Path, ctx)}, \"{open.Mode}\", {GenExpr(open.FileNumber, ctx)});"
+                    : $"{pad}VB7.VBFile.Open({GenExpr(open.Path, ctx)}, \"{open.Mode}\", {GenExpr(open.FileNumber, ctx)}, {GenExpr(open.RecordLength, ctx)});");
+                break;
+            case GoSubStmt gosub:
+                if (!ctx.Subroutines.ContainsKey(gosub.Label))
+                    throw new CompileException($"Label '{gosub.Label}' is not defined");
+                sb.AppendLine($"{pad}__gosub_{gosub.Label}();");
+                break;
+            case ReturnStmt:
+                sb.AppendLine(ctx.InGosub
+                    ? $"{pad}return;"
+                    : $"{pad}throw new VB7.VBRuntimeException(3);");
+                break;
+            case OnGoToStmt onGo:
+            {
+                sb.AppendLine($"{pad}switch (VB7.VB.CLng({GenExpr(onGo.Index, ctx)}))");
+                sb.AppendLine($"{pad}{{");
+                for (var i = 0; i < onGo.Labels.Count; i++)
+                {
+                    var label = onGo.Labels[i];
+                    sb.AppendLine($"{pad}    case {i + 1}:");
+                    if (onGo.IsGoSub)
+                    {
+                        if (!ctx.Subroutines.ContainsKey(label))
+                            throw new CompileException($"Label '{label}' is not defined");
+                        sb.AppendLine($"{pad}        __gosub_{label}();");
+                        sb.AppendLine($"{pad}        break;");
+                    }
+                    else if (ctx.UsesErrorHandling)
+                    {
+                        if (!ctx.Labels.TryGetValue(label, out var idx))
+                            throw new CompileException($"Label '{label}' is not defined");
+                        sb.AppendLine($"{pad}        __state = {idx};");
+                        sb.AppendLine($"{pad}        goto __dispatch;");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{pad}        goto __label_{label};");
+                    }
+                }
+                sb.AppendLine($"{pad}}}");
+                break;
+            }
+            case LSetStmt lset:
+            {
+                var targetType = Infer(lset.Target, ctx);
+                if (targetType.Kind == VbTypeKind.String)
+                {
+                    var fn = lset.Right ? "RSetString" : "LSetString";
+                    sb.AppendLine($"{pad}{GenTarget(lset.Target, ctx)} = " +
+                        $"VB7.VB.{fn}({GenExpr(lset.Target, ctx)}, {GenExpr(lset.Value, ctx)});");
+                }
+                else if (targetType.Kind == VbTypeKind.UserType)
+                {
+                    var valueType = Infer(lset.Value, ctx);
+                    sb.AppendLine(string.Equals(valueType.Name, targetType.Name,
+                            StringComparison.OrdinalIgnoreCase)
+                        ? $"{pad}{GenTarget(lset.Target, ctx)} = {GenExpr(lset.Value, ctx)};"
+                        : $"{pad}{GenTarget(lset.Target, ctx)} = ({CsType(targetType)})" +
+                          $"VB7.VB.LSetRecord({GenExpr(lset.Target, ctx)}, {GenExpr(lset.Value, ctx)});");
+                }
+                else
+                {
+                    throw new CompileException(
+                        "LSet/RSet target must be a String or UDT variable");
+                }
+                break;
+            }
+            case PutGetStmt putGet:
+            {
+                var record = putGet.Record is null
+                    ? "null" : GenExpr(putGet.Record, ctx);
+                if (putGet.IsPut)
+                {
+                    sb.AppendLine($"{pad}VB7.VBFile.Put({GenExpr(putGet.FileNumber, ctx)}, " +
+                        $"{record}, {GenExpr(putGet.TargetOrValue, ctx)});");
+                }
+                else
+                {
+                    var targetType = Infer(putGet.TargetOrValue, ctx);
+                    var currentLength = targetType.Kind == VbTypeKind.String &&
+                                        targetType.FixedLength == 0
+                        ? $"VB7.VB.Len({GenExpr(putGet.TargetOrValue, ctx)}) ?? 0"
+                        : "0";
+                    var code = $"VB7.VBFile.GetValue({GenExpr(putGet.FileNumber, ctx)}, " +
+                        $"{record}, typeof({CsType(targetType)}), " +
+                        $"{targetType.FixedLength}, {currentLength})";
+                    sb.AppendLine($"{pad}{GenTarget(putGet.TargetOrValue, ctx)} = " +
+                        $"{ConvertCode(code, VbType.Variant, targetType)};");
+                }
+                break;
+            }
+            case SeekStmt seek:
+                sb.AppendLine($"{pad}VB7.VBFile.SeekTo({GenExpr(seek.FileNumber, ctx)}, " +
+                    $"{GenExpr(seek.Position, ctx)});");
+                break;
+            case FileCommandStmt fileCmd:
+                sb.AppendLine($"{pad}VB7.VB.FileCommand(\"{fileCmd.Kind}\", " +
+                    $"new object?[] {{ {string.Join(", ", fileCmd.Args.Select(a => GenExpr(a, ctx)))} }});");
                 break;
             case CloseStmt close:
                 sb.AppendLine(close.FileNumbers.Count == 0
@@ -1796,7 +2546,9 @@ public sealed partial class CodeGen
                     var decl = FindLocalDecl(ctx.Proc.Body, name.Name);
                     var isDynamic = decl is not null && (decl.Bounds is null || decl.Bounds.Count == 0);
                     sb.AppendLine(isDynamic
-                        ? $"{pad}{name.Name} = new {CsType(sym.Type, 1)}(0, -1, false);"
+                        ? sym.Dims == 2
+                            ? $"{pad}{name.Name} = new {CsType(sym.Type, 2)}(0, -1, 0, -1, false);"
+                            : $"{pad}{name.Name} = new {CsType(sym.Type, 1)}(0, -1, false);"
                         : $"{pad}{name.Name}.Erase();");
                 }
                 break;
@@ -1819,6 +2571,11 @@ public sealed partial class CodeGen
                     // With Debug ... .Print "x" (interpreter shape).
                     sb.AppendLine($"{pad}var {tmp} = VB7.VBDebug.Instance;");
                     sym = new Symbol(tmp, VbType.Object, 0, "with", "debug");
+                }
+                else if (with.Target is NameExpr appName && IsAppName(appName, ctx))
+                {
+                    sb.AppendLine($"{pad}var {tmp} = VB7.VBApp.Instance;");
+                    sym = new Symbol(tmp, VbType.Object, 0, "with", "app");
                 }
                 else
                 {
@@ -1980,6 +2737,8 @@ public sealed partial class CodeGen
                 sb.AppendLine(exit.What switch
                 {
                     "For" or "Do" => $"{pad}break;",
+                    "Sub" or "Function" or "Property" when ctx.InGosub =>
+                        $"{pad}throw new VB7.VBExitProcException();",
                     "Sub" => $"{pad}return;",
                     "Function" or "Property" => ctx.Proc.IsFunction
                         ? $"{pad}return __ret;"
@@ -1991,6 +2750,14 @@ public sealed partial class CodeGen
             {
                 var sym = Lookup(redim.Name, ctx)
                     ?? throw new CompileException($"ReDim of undeclared array '{redim.Name}'");
+                if (sym.Dims != redim.Bounds.Count)
+                {
+                    // Changing the number of dimensions is VB6
+                    // run-time error 9 (fixed arrays error 10 below
+                    // when the dimension count matches).
+                    sb.AppendLine($"{pad}throw new VB7.VBRuntimeException(9);");
+                    break;
+                }
                 var decl = FindLocalDecl(ctx.Proc.Body, redim.Name);
                 var isFixed = decl is not null && decl.Bounds is { Count: > 0 };
                 if (isFixed)
@@ -2062,6 +2829,71 @@ public sealed partial class CodeGen
         int indent, bool isSet)
     {
         var pad = Pad(indent);
+        // Mid statement: Mid(s, start[, length]) = repl.
+        if (target is CallExpr { Target: NameExpr midName } midCall &&
+            string.Equals(midName.Name, "Mid", StringComparison.OrdinalIgnoreCase) &&
+            Lookup(midName.Name, ctx) is null &&
+            midCall.Args.Count is 2 or 3)
+        {
+            var strTarget = midCall.Args[0].Value!;
+            var targetType = Infer(strTarget, ctx);
+            var length = midCall.Args.Count == 3
+                ? GenExpr(midCall.Args[2].Value!, ctx) : "null";
+            var midCode = $"VB7.VB.MidAssign({GenExpr(strTarget, ctx)}, " +
+                $"{GenExpr(midCall.Args[1].Value!, ctx)}, {length}, " +
+                $"{GenExpr(value, ctx)})";
+            sb.AppendLine($"{pad}{GenTarget(strTarget, ctx)} = " +
+                $"{ConvertCode(midCode, VbType.String, targetType)};");
+            return;
+        }
+        // Collection default member assignment: c(key) = value.
+        if (target is CallExpr { Target: NameExpr collName } collCall &&
+            Lookup(collName.Name, ctx)?.RefType == "collection")
+        {
+            sb.AppendLine($"{pad}{GenExpr(collName, ctx)}" +
+                $"[{GenPlainArgs(collCall, ctx)}] = {GenExpr(value, ctx)};");
+            return;
+        }
+        // Indexed default property assignment: c(i) = value.
+        if (target is CallExpr { Target: NameExpr defName } defCall &&
+            Lookup(defName.Name, ctx) is { } defSym &&
+            defSym.Type.Kind == VbTypeKind.UserType &&
+            DefaultProperty(defSym.Type.Name) is { } defProp &&
+            (defProp.Let is not null || defProp.Set is not null))
+        {
+            var defSetter = (isSet ? defProp.Set : defProp.Let)
+                ?? defProp.Let ?? defProp.Set!;
+            var synthetic = new CallExpr(
+                new MemberExpr(defName, defSetter.Name),
+                defCall.Args.Concat(new[] { new CallArg(value, false) }).ToList());
+            var classModule = _classes[defSym.Type.Name!];
+            var setterName = (defSetter.Kind == ProcKind.PropertySet &&
+                              defProp.Let is not null
+                ? "setobj_" : "set_") + defSetter.Name;
+            sb.AppendLine($"{pad}{GenUserCall(classModule, defSetter, synthetic, ctx, GenExpr(defName, ctx), setterName)};");
+            return;
+        }
+        // Default property assignment without Set/Let name: c = "x".
+        if (target is NameExpr bareTarget &&
+            Lookup(bareTarget.Name, ctx) is { } bareSym &&
+            bareSym.Type.Kind == VbTypeKind.UserType &&
+            DefaultProperty(bareSym.Type.Name) is { } bareDef &&
+            (bareDef.Let is not null || bareDef.Set is not null))
+        {
+            var bareSetter = (isSet ? bareDef.Set : bareDef.Let)
+                ?? bareDef.Let ?? bareDef.Set!;
+            if (bareSetter.Params.Count > 1)
+                throw new CompileException(
+                    $"Default property of '{bareSym.Type.Name}' is indexed; " +
+                    "an index is required");
+            var converted = ConvertCode(GenExpr(value, ctx),
+                Infer(value, ctx), bareSetter.Params[^1].Type);
+            if (isSet && bareDef.Let is not null && bareDef.Set is not null)
+                sb.AppendLine($"{pad}{GenExpr(bareTarget, ctx)}.setobj_{bareSetter.Name}({converted});");
+            else
+                sb.AppendLine($"{pad}{GenExpr(bareTarget, ctx)}.{bareSetter.Name} = {converted};");
+            return;
+        }
         // Direct .NET call with ref/out args needs temps + write-back.
         if (TryGenDirectCallWithWriteBack(sb, value, ctx, indent,
                 resultCode =>
@@ -2151,8 +2983,15 @@ public sealed partial class CodeGen
         var rt = Infer(right, ctx);
         var l = left is NameExpr n && n.Name.StartsWith("__sel") ? n.Name : GenExpr(left, ctx);
         var r = GenExpr(right, ctx);
-        if (lt.Kind is VbTypeKind.String or VbTypeKind.Date or VbTypeKind.Variant ||
-            rt.Kind is VbTypeKind.String or VbTypeKind.Date or VbTypeKind.Variant)
+        if (lt.Kind == VbTypeKind.Variant || rt.Kind == VbTypeKind.Variant)
+        {
+            // Null comparisons yield Null (no Select Case match).
+            return ctx.Module.OptionCompareText
+                ? $"(VB7.VB.CompareOp(\"{op}\", {l}, {r}, true) == true)"
+                : $"(VB7.VB.CompareOp(\"{op}\", {l}, {r}) == true)";
+        }
+        if (lt.Kind is VbTypeKind.String or VbTypeKind.Date ||
+            rt.Kind is VbTypeKind.String or VbTypeKind.Date)
         {
             var cmp = ctx.Module.OptionCompareText
                 ? $"VB7.VB.Compare({l}, {r}, true)"
@@ -2184,7 +3023,8 @@ public sealed partial class CodeGen
     private string GenNameTarget(NameExpr n, Ctx ctx)
     {
         if (ctx.Scope.TryGetValue(n.Name, out var local))
-            return local.Name;
+            return ctx.InGosub && local.Kind == "staticlocal"
+                ? local.Backing! : local.Name;
         var sym = Lookup(n.Name, ctx);
         if (sym is not null)
             return Qualify(sym, ctx);
@@ -2222,6 +3062,47 @@ public sealed partial class CodeGen
         return null;
     }
 
+    /// <summary>VB6 App object members: canonical name, type, and
+    /// whether VB6 allows assigning to it. A user variable/module
+    /// named App shadows the built-in object.</summary>
+    private static readonly Dictionary<string, (string Canon, VbType Type, bool Writable)>
+        AppMembers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Path"] = ("Path", VbType.String, false),
+        ["EXEName"] = ("EXEName", VbType.String, false),
+        ["Title"] = ("Title", VbType.String, true),
+        ["Major"] = ("Major", VbType.Long, false),
+        ["Minor"] = ("Minor", VbType.Long, false),
+        ["Revision"] = ("Revision", VbType.Long, false),
+        ["ProductName"] = ("ProductName", VbType.String, false),
+        ["CompanyName"] = ("CompanyName", VbType.String, false),
+        ["FileDescription"] = ("FileDescription", VbType.String, false),
+        ["LegalCopyright"] = ("LegalCopyright", VbType.String, false),
+        ["LegalTrademarks"] = ("LegalTrademarks", VbType.String, false),
+        ["Comments"] = ("Comments", VbType.String, false),
+        ["hInstance"] = ("hInstance", VbType.Long, false),
+        ["ThreadID"] = ("ThreadID", VbType.Long, false),
+        ["PrevInstance"] = ("PrevInstance", VbType.Boolean, false),
+        ["LogPath"] = ("LogPath", VbType.String, true),
+        ["LogMode"] = ("LogMode", VbType.Long, true),
+        ["HelpFile"] = ("HelpFile", VbType.String, true),
+        ["UnattendedApp"] = ("UnattendedApp", VbType.Boolean, false),
+        ["RetainedProject"] = ("RetainedProject", VbType.Boolean, false),
+        ["NonModalAllowed"] = ("NonModalAllowed", VbType.Boolean, false),
+        ["TaskVisible"] = ("TaskVisible", VbType.Boolean, true),
+    };
+
+    private bool IsAppName(NameExpr n, Ctx ctx) =>
+        string.Equals(n.Name, "App", StringComparison.OrdinalIgnoreCase) &&
+        Lookup(n.Name, ctx) is null &&
+        !_standard.ContainsKey(n.Name) && !_forms.ContainsKey(n.Name);
+
+    private (string Canon, VbType Type, bool Writable) AppMember(string name) =>
+        AppMembers.TryGetValue(name, out var member)
+            ? member
+            : throw new CompileException(
+                $"App object has no member '{name}' (VB6 error 438)");
+
     private string GenMemberTarget(MemberExpr m, Ctx ctx, bool isSet)
     {
         // With-block .Name
@@ -2236,6 +3117,14 @@ public sealed partial class CodeGen
         if (m.Target is NameExpr errName &&
             string.Equals(errName.Name, "Err", StringComparison.OrdinalIgnoreCase))
             return $"VB7.VB.Err.{m.Name}";
+        if (m.Target is NameExpr appName && IsAppName(appName, ctx))
+        {
+            var member = AppMember(m.Name);
+            if (!member.Writable)
+                throw new CompileException(
+                    $"App.{member.Canon} is read-only (VB6 error 383)");
+            return $"VB7.VBApp.Instance.{member.Canon}";
+        }
         // Module-qualified standard-module member.
         if (m.Target is NameExpr modName && _standard.TryGetValue(modName.Name, out var stdModule))
             return $"{stdModule.Name}.{m.Name}";
@@ -2271,6 +3160,14 @@ public sealed partial class CodeGen
     private string MemberTargetCode(string targetCode, Symbol? targetSym,
         string member, Ctx ctx, bool isSet)
     {
+        if (targetSym?.RefType == "app")
+        {
+            var appMember = AppMember(member);
+            if (!appMember.Writable)
+                throw new CompileException(
+                    $"App.{appMember.Canon} is read-only (VB6 error 383)");
+            return $"{targetCode}.{appMember.Canon}";
+        }
         // Class property with both Let and Set: Set uses setobj_ method.
         if (isSet && targetSym?.RefType is { } refType && IsClassType(refType))
         {
@@ -2460,6 +3357,9 @@ public sealed partial class CodeGen
         }
         if (string.Equals(n.Name, "Empty", StringComparison.OrdinalIgnoreCase))
             return VbType.Variant;
+        if (IsAppName(n, ctx)) return VbType.Object;
+        if (string.Equals(n.Name, "Clipboard", StringComparison.OrdinalIgnoreCase))
+            return VbType.Object;
         if (BuiltIns.Contains(n.Name)) return BuiltInReturnType(n.Name);
         if (VbConstants.TryGetValue(n.Name, out var constCode))
             return constCode.StartsWith("\"") ? VbType.String : VbType.Long;
@@ -2505,6 +3405,19 @@ public sealed partial class CodeGen
                 "number" or "lastdllerror" => VbType.Long,
                 _ => VbType.String,
             };
+        if (m.Target is NameExpr appName && IsAppName(appName, ctx))
+            return AppMember(m.Name).Type;
+        if (m.Target is NameExpr clipName &&
+            string.Equals(clipName.Name, "Clipboard", StringComparison.OrdinalIgnoreCase) &&
+            Lookup(clipName.Name, ctx) is null)
+            return VbType.Variant;
+        if (m.Target is NameExpr collName &&
+            Lookup(collName.Name, ctx)?.RefType == "collection")
+            return m.Name.Equals("Count", StringComparison.OrdinalIgnoreCase)
+                ? VbType.Long : VbType.Variant;
+        if (m.Target is null && ctx.WithStack.Count > 0 &&
+            ctx.WithStack[^1].Sym.RefType == "app")
+            return AppMember(m.Name).Type;
         if (m.Target is NameExpr modName && _standard.TryGetValue(modName.Name, out var std))
         {
             var sym = LookupModuleMember(std, m.Name, includePrivate: false);
@@ -2835,7 +3748,16 @@ public sealed partial class CodeGen
         "sin" or "cos" or "tan" or "atn" or "exp" or "log" or "rnd" => VbType.Double,
         "csng" => VbType.Single,
         "cbyte" => VbType.Byte,
-        "cbool" or "isnumeric" or "isdate" or "isnull" or "isempty" or "isarray" or "isobject" => VbType.Boolean,
+        "cbool" or "isnumeric" or "isdate" or "isnull" or "isempty" or "isarray" or "isobject"
+            or "ismissing" or "iserror" => VbType.Boolean,
+        "seek" or "lof" or "loc" or "filelen" or "getattr" or "shell" or "doevents" => VbType.Long,
+        "timer" => VbType.Double,
+        "ccur" => new VbType(VbTypeKind.Currency),
+        "cdec" => new VbType(VbTypeKind.Decimal),
+        "filedatetime" or "datevalue" or "timevalue" => VbType.Date,
+        "createobject" => VbType.Object,
+        "filter" => VbType.String with { IsArray = true },
+        "getallsettings" or "cverr" => VbType.Variant,
         "vartype" => VbType.Long,
         "cdate" or "now" or "date" or "time" or "dateserial" or "timeserial" or "dateadd" => VbType.Date,
         "datediff" => VbType.Long,
@@ -2889,12 +3811,56 @@ public sealed partial class CodeGen
         };
     }
 
+    /// <summary>The class default member (Attribute VB_UserMemId = 0):
+    /// a Property Get/Let/Set group or a Function.</summary>
+    private (ProcDecl? Get, ProcDecl? Let, ProcDecl? Set, ProcDecl? Func)?
+        DefaultProperty(string? className)
+    {
+        if (className is null || !_classes.TryGetValue(className, out var module))
+            return null;
+        var group = PropertyGroups(module).FirstOrDefault(g =>
+            g.Any(pr => pr.IsDefault));
+        var func = module.Procs.FirstOrDefault(pr =>
+            pr.IsDefault && pr.Kind is ProcKind.Function or ProcKind.Sub);
+        if (group is null && func is null) return null;
+        return (group?.FirstOrDefault(pr => pr.Kind == ProcKind.PropertyGet),
+                group?.FirstOrDefault(pr => pr.Kind == ProcKind.PropertyLet),
+                group?.FirstOrDefault(pr => pr.Kind == ProcKind.PropertySet),
+                func);
+    }
+
+    /// <summary>Expression code with VB6 default-property dereference
+    /// for class instances used as values (Debug.Print c, c & "x").</summary>
+    private string GenValueExpr(Expr e, Ctx ctx)
+    {
+        VbType type;
+        try { type = Infer(e, ctx); }
+        catch (CompileException) { return GenExpr(e, ctx); }
+        if (type.Kind == VbTypeKind.UserType &&
+            DefaultProperty(type.Name) is { Get: not null } def &&
+            def.Get.Params.Count == 0)
+            return $"({GenExpr(e, ctx)}).{def.Get.Name}";
+        return GenExpr(e, ctx);
+    }
+
     private string ConvertCode(string code, VbType from, VbType to,
         bool allowNull = false)
     {
-        if (to.Kind == VbTypeKind.Variant || to.Kind == VbTypeKind.Object) return code;
+        if (to.Kind == VbTypeKind.Variant || to.Kind == VbTypeKind.Object)
+            // Integer values box as Integer (VarType 2), not Long.
+            return from.Kind == VbTypeKind.Integer && !from.IsArray
+                ? $"(short)({code})" : code;
+        // Class instance used as a value: VB6 default property.
+        if (from.Kind == VbTypeKind.UserType && to.Kind != VbTypeKind.UserType &&
+            DefaultProperty(from.Name) is { Get: not null } def &&
+            def.Get.Params.Count == 0)
+        {
+            code = $"({code}).{def.Get.Name}";
+            from = def.Get.ReturnType;
+        }
         if (from.Kind == to.Kind && from.Name == to.Name
-            && from.IsArray == to.IsArray) return code;
+            && from.IsArray == to.IsArray &&
+            from.FixedLength == to.FixedLength) return code;
         // Array variable symbols carry dims separately, so the target
         // type of `parts = Split(...)` is String without IsArray while
         // the value is String[]. Same element kind: identity.
@@ -2925,7 +3891,9 @@ public sealed partial class CodeGen
             VbTypeKind.Single => $"VB7.VB.CSng({code})",
             VbTypeKind.Byte => $"VB7.VB.CByte({code})",
             VbTypeKind.Boolean => $"VB7.VB.CBool({code})",
-            VbTypeKind.String => $"VB7.VB.CStr({code})",
+            VbTypeKind.String => to.FixedLength > 0
+                ? $"VB7.VB.FixedString({code}, {to.FixedLength})"
+                : $"VB7.VB.CStr({code})",
             VbTypeKind.Date => $"VB7.VB.CDate({code})",
             VbTypeKind.EnumType => $"({to.Name})VB7.VB.CLng({code})",
             VbTypeKind.Currency => $"(decimal)VB7.VB.CDbl({code})",
@@ -2956,6 +3924,8 @@ public sealed partial class CodeGen
                               .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"",
         DateTime dt => $"new System.DateTime({dt.Year}, {dt.Month}, {dt.Day}, {dt.Hour}, {dt.Minute}, {dt.Second})",
         double d => d.ToString("R", CultureInfo.InvariantCulture),
+        float f => f.ToString("R", CultureInfo.InvariantCulture) + "f",
+        decimal m => m.ToString(CultureInfo.InvariantCulture) + "m",
         long l => l.ToString(CultureInfo.InvariantCulture),
         int i => i.ToString(CultureInfo.InvariantCulture),
         _ => Convert.ToString(lit.Value, CultureInfo.InvariantCulture) ?? "null",
@@ -2970,10 +3940,15 @@ public sealed partial class CodeGen
             return "this";
         }
         if (ctx.Scope.TryGetValue(n.Name, out var local))
-            return local.Name;
+            return ctx.InGosub && local.Kind == "staticlocal"
+                ? local.Backing! : local.Name;
         var sym = Lookup(n.Name, ctx);
         if (sym is not null)
             return Qualify(sym, ctx);
+        if (IsAppName(n, ctx))
+            return "VB7.VBApp.Instance";
+        if (string.Equals(n.Name, "Clipboard", StringComparison.OrdinalIgnoreCase))
+            return "VB7.VBClipboard.Instance";
         var prop = FindProperty(n.Name, ctx);
         if (prop is not null)
             return prop.Value.Module == ctx.Module
@@ -2999,7 +3974,7 @@ public sealed partial class CodeGen
             var canon = CanonicalBuiltIn(n.Name);
             return canon is "FreeFile" or "EOF"
                 ? $"VB7.VBFile.{canon}()"
-                : $"VB7.VB.{canon}()"; // Now/Date/Time/Rnd
+                : $"VB7.VB.{canon}()"; // Now/Date/Time/Rnd/Dir/Timer/CurDir
         }
         throw new CompileException($"Undeclared name '{n.Name}' (Option Explicit)");
     }
@@ -3017,14 +3992,18 @@ public sealed partial class CodeGen
         if (m.Target is NameExpr errName &&
             string.Equals(errName.Name, "Err", StringComparison.OrdinalIgnoreCase))
             return $"VB7.VB.Err.{m.Name}";
+        if (m.Target is NameExpr appName && IsAppName(appName, ctx))
+            return $"VB7.VBApp.Instance.{AppMember(m.Name).Canon}";
         if (m.Target is null)
         {
             if (ctx.WithStack.Count == 0)
                 throw new CompileException(
                     $"'.{m.Name}' used outside a With block (VB6 error 91 at run time)");
-            var (temp, _) = ctx.WithStack[^1];
+            var (temp, withSym) = ctx.WithStack[^1];
             _ = InferMember(m, ctx);
-            return $"{temp}.{m.Name}";
+            return withSym.RefType == "app"
+                ? $"{temp}.{AppMember(m.Name).Canon}"
+                : $"{temp}.{m.Name}";
         }
         if (m.Target is NameExpr modName && _standard.TryGetValue(modName.Name, out var std))
             return $"{std.Name}.{m.Name}";
@@ -3113,6 +4092,19 @@ public sealed partial class CodeGen
         if (c.Target is NameExpr n)
         {
             var sym = Lookup(n.Name, ctx);
+            if (sym?.RefType == "collection" && sym.Dims == 0)
+                return $"{GenExpr(n, ctx)}[{GenPlainArgs(c, ctx)}]";
+            if (sym is { Dims: 0 } && sym.Type.Kind == VbTypeKind.UserType &&
+                DefaultProperty(sym.Type.Name) is { } defMember &&
+                (defMember.Get is not null || defMember.Func is not null))
+            {
+                var classModule = _classes[sym.Type.Name!];
+                return defMember.Func is not null
+                    ? GenUserCall(classModule, defMember.Func, c, ctx,
+                        GenExpr(n, ctx))
+                    : GenUserCall(classModule, defMember.Get!, c, ctx,
+                        GenExpr(n, ctx), "get_" + defMember.Get!.Name);
+            }
             if (sym is { Dims: > 0 })
                 return GenArrayIndex(c, ctx);
             if (sym?.Type.Kind == VbTypeKind.DotNet)
@@ -3150,19 +4142,99 @@ public sealed partial class CodeGen
     }
 
     private string GenPlainArgs(CallExpr c, Ctx ctx) =>
-        string.Join(", ", c.Args.Select(a => a.Value is null ? "null" : GenExpr(a.Value, ctx)));
+        string.Join(", ", c.Args.Select(a =>
+            (a.Name is null ? "" : a.Name + ": ") +
+            (a.Value is null ? "null" : GenExpr(a.Value, ctx))));
+
+    // VB6 parameter names for builtins, for named-argument reordering.
+    private static readonly Dictionary<string, string[]> BuiltInParams =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Format"] = new[] { "Expression", "Format", "FirstDayOfWeek", "FirstWeekOfYear" },
+            ["MsgBox"] = new[] { "Prompt", "Buttons", "Title", "HelpFile", "Context" },
+            ["InputBox"] = new[] { "Prompt", "Title", "Default", "XPos", "YPos", "HelpFile", "Context" },
+            ["InStr"] = new[] { "Start", "String1", "String2", "Compare" },
+            ["InStrRev"] = new[] { "StringCheck", "StringMatch", "Start", "Compare" },
+            ["Mid"] = new[] { "String", "Start", "Length" },
+            ["Left"] = new[] { "String", "Length" },
+            ["Right"] = new[] { "String", "Length" },
+            ["Replace"] = new[] { "Expression", "Find", "Replace", "Start", "Count", "Compare" },
+            ["Split"] = new[] { "Expression", "Delimiter", "Limit", "Compare" },
+            ["Join"] = new[] { "SourceArray", "Delimiter" },
+            ["DateAdd"] = new[] { "Interval", "Number", "Date" },
+            ["DateDiff"] = new[] { "Interval", "Date1", "Date2", "FirstDayOfWeek", "FirstWeekOfYear" },
+            ["Round"] = new[] { "Number", "NumDigitsAfterDecimal" },
+            ["Dir"] = new[] { "PathName", "Attributes" },
+            ["Shell"] = new[] { "PathName", "WindowStyle" },
+            ["CreateObject"] = new[] { "Class", "ServerName" },
+            ["GetSetting"] = new[] { "AppName", "Section", "Key", "Default" },
+            ["Partition"] = new[] { "Number", "Start", "Stop", "Interval" },
+            ["Filter"] = new[] { "SourceArray", "Match", "Include", "Compare" },
+        };
+
+    /// <summary>Reorder a builtin call's named arguments into
+    /// positional order; returns a plain positional CallExpr.</summary>
+    private CallExpr ReorderBuiltInArgs(string canon, CallExpr c)
+    {
+        if (c.Args.All(a => a.Name is null)) return c;
+        if (!BuiltInParams.TryGetValue(canon, out var names))
+            throw new CompileException(
+                $"Named arguments are not supported for {canon}");
+        var mapped = new CallArg?[names.Length];
+        var positional = 0;
+        var seenNamed = false;
+        foreach (var arg in c.Args)
+        {
+            if (arg.Name is not null)
+            {
+                seenNamed = true;
+                var index = Array.FindIndex(names, n =>
+                    string.Equals(n, arg.Name, StringComparison.OrdinalIgnoreCase));
+                if (index < 0)
+                    throw new CompileException(
+                        $"Named argument '{arg.Name}' does not match a parameter of {canon}");
+                mapped[index] = new CallArg(arg.Value, arg.ForceByVal);
+            }
+            else
+            {
+                if (seenNamed)
+                    throw new CompileException(
+                        $"Positional argument after named argument in call to {canon}");
+                // InStr's 2-arg form omits Start; positional mapping
+                // still works because runtime InStr accepts 2 or 3+.
+                if (positional >= names.Length)
+                    throw new CompileException($"Too many arguments for {canon}");
+                mapped[positional++] = arg;
+            }
+        }
+        var last = Array.FindLastIndex(mapped, a => a is not null);
+        var args = mapped.Take(last + 1)
+            .Select(a => a ?? new CallArg(null, false)).ToList();
+        return c with { Args = args };
+    }
 
     private string GenBuiltInCall(string name, CallExpr c, Ctx ctx)
     {
         var canon = CanonicalBuiltIn(name);
+        c = ReorderBuiltInArgs(canon, c);
         switch (canon)
         {
+            case "IsMissing":
+                return $"VB7.VB.IsMissing({GenPlainArgs(c, ctx)})";
+            case "Error":
+                return $"VB7.VB.ErrorText({GenPlainArgs(c, ctx)})";
+            case "Seek":
+                return $"VB7.VBFile.Seek({GenPlainArgs(c, ctx)})";
+            case "LOF":
+                return $"VB7.VBFile.Lof({GenPlainArgs(c, ctx)})";
+            case "Loc":
+                return $"VB7.VBFile.Loc({GenPlainArgs(c, ctx)})";
             case "Array":
                 return $"VB7.VB.ArrayOf({GenPlainArgs(c, ctx)})";
             case "EOF":
                 return $"VB7.VBFile.Eof({GenPlainArgs(c, ctx)})";
             case "FreeFile":
-                return "VB7.VBFile.FreeFile()";
+                return $"VB7.VBFile.FreeFile({GenPlainArgs(c, ctx)})";
             case "Tab":
                 return $"VB7.VBFile.Tab({GenPlainArgs(c, ctx)})";
             case "Spc":
@@ -3220,28 +4292,30 @@ public sealed partial class CodeGen
                     $"Sub '{proc.Name}' cannot be used as a value");
             ctx.SubCallAllowed = false; // nested Sub calls in args still error
         }
+        var (mapped, paramArrayArgs) = MapArgs(proc, c);
         var codes = new List<string>();
-        var argIndex = 0;
-        foreach (var param in proc.Params)
+        for (var i = 0; i < proc.Params.Count; i++)
         {
+            var param = proc.Params[i];
             if (param.ParamArray)
             {
-                while (argIndex < c.Args.Count)
-                {
-                    var a = c.Args[argIndex++];
+                foreach (var a in paramArrayArgs)
                     codes.Add(a.Value is null ? "null" : GenExpr(a.Value, ctx));
-                }
                 break;
             }
-            if (argIndex >= c.Args.Count || c.Args[argIndex].Value is null)
+            var arg = mapped[i];
+            if (arg is null || arg.Value is null)
             {
                 if (!param.Optional)
                     throw new CompileException($"Missing argument '{param.Name}' for '{proc.Name}'");
-                argIndex++;
+                // Omitted Optional: explicit Missing/default, or a
+                // dummy variable for ByRef (write-back discarded).
+                codes.Add(ParamNeedsRef(proc, owner, param)
+                    ? $"ref __missing_{proc.Name}_{param.Name}"
+                    : OptionalDefaultCode(param, owner));
                 continue;
             }
-            var arg = c.Args[argIndex++];
-            var isLValue = arg.Value is NameExpr ||
+            var isLValue = arg.Value is NameExpr or MemberExpr ||
                            (arg.Value is CallExpr ac && ac.Target is NameExpr an &&
                             Lookup(an.Name, ctx) is { Dims: > 0 });
             if (ParamNeedsRef(proc, owner, param) && !arg.ForceByVal && isLValue)
@@ -3256,6 +4330,16 @@ public sealed partial class CodeGen
                         $"ByRef argument for '{param.Name}' must be a {param.Type.Kind} variable");
                 codes.Add($"ref {GenTarget(arg.Value!, ctx)}");
             }
+            else if (ParamNeedsRef(proc, owner, param) && !arg.ForceByVal)
+            {
+                // Expression passed to a ByRef parameter: VB6 uses a
+                // temporary (write-back discarded). The ByVal wrapper
+                // overload takes it by value.
+                var dims = param.IsArray ? 1 : 0;
+                codes.Add(dims > 0
+                    ? GenExpr(arg.Value!, ctx)
+                    : ConvertCode(GenExpr(arg.Value!, ctx), Infer(arg.Value!, ctx), param.Type));
+            }
             else
             {
                 var dims = param.IsArray ? 1 : 0;
@@ -3266,8 +4350,6 @@ public sealed partial class CodeGen
                             && param.Type.Kind == VbTypeKind.UserType));
             }
         }
-        if (argIndex < c.Args.Count)
-            throw new CompileException($"Too many arguments for '{proc.Name}'");
         var qualifier = targetCode is not null
             ? targetCode + "."
             : owner != ctx.Module && owner.Kind == ModuleKind.Standard
@@ -3286,6 +4368,15 @@ public sealed partial class CodeGen
         if (m.Target is NameExpr errName &&
             string.Equals(errName.Name, "Err", StringComparison.OrdinalIgnoreCase))
             return $"VB7.VB.Err.{m.Name}({GenPlainArgs(c, ctx)})";
+        // App.StartLogging / App.LogEvent
+        if (m.Target is NameExpr appName && IsAppName(appName, ctx))
+        {
+            var canon = new[] { "StartLogging", "LogEvent" }.FirstOrDefault(x =>
+                string.Equals(x, m.Name, StringComparison.OrdinalIgnoreCase))
+                ?? throw new CompileException(
+                    $"App object has no method '{m.Name}' (VB6 error 438)");
+            return $"VB7.VBApp.Instance.{canon}({GenPlainArgs(c, ctx)})";
+        }
         // Module-qualified procedure (a variable of the same name wins).
         if (m.Target is NameExpr modName && Lookup(modName.Name, ctx) is null &&
             _standard.TryGetValue(modName.Name, out var std))
@@ -3315,6 +4406,10 @@ public sealed partial class CodeGen
                     $"'.{m.Name}' used outside a With block (VB6 error 91 at run time)"))
             : DotNetCastCode(m.Target, ctx);
 
+        if (targetSym?.RefType == "collection")
+        {
+            return $"{targetCode}.{m.Name}({GenPlainArgs(c, ctx)})";
+        }
         if (IsControlRef(targetSym?.RefType))
         {
             if (ControlIndexedProperties.Contains(m.Name))
@@ -3531,15 +4626,25 @@ public sealed partial class CodeGen
                 ?? throw new CompileException("TypeOf ... Is needs a type name");
             if (typeName.Length == 0)
                 throw new CompileException("TypeOf ... Is needs a type name");
-            var csName2 = IsClassType(typeName) && _implemented.Contains(typeName)
-                ? "I" + typeName
-                : typeName;
+            var csName2 = typeName.ToLowerInvariant() switch
+            {
+                "integer" => "short", "long" => "int", "string" => "string",
+                "boolean" => "bool", "double" => "double", "single" => "float",
+                "byte" => "byte", "date" => "System.DateTime",
+                "currency" or "decimal" => "decimal",
+                "object" or "variant" => "object",
+                "collection" => "VB7.VBCollection",
+                _ => IsClassType(typeName) && _implemented.Contains(typeName)
+                    ? "I" + typeName : typeName,
+            };
             return $"({GenExpr(b.Left, ctx)} is {csName2})";
         }
         var lt = Infer(b.Left, ctx);
         var rt = Infer(b.Right, ctx);
-        var l = GenExpr(b.Left, ctx);
-        var r = GenExpr(b.Right, ctx);
+        // Default-property dereference in value contexts (Is keeps
+        // the object reference itself).
+        var l = b.Op == "Is" ? GenExpr(b.Left, ctx) : GenValueExpr(b.Left, ctx);
+        var r = b.Op == "Is" ? GenExpr(b.Right, ctx) : GenValueExpr(b.Right, ctx);
         var variantish = lt.Kind is VbTypeKind.Variant or VbTypeKind.Object
                          || rt.Kind is VbTypeKind.Variant or VbTypeKind.Object;
         switch (b.Op)
@@ -4244,6 +5349,38 @@ public sealed partial class CodeGen
         List<CallArg> args, Ctx ctx, out bool hasRefOut)
     {
         hasRefOut = parms.Any(p => p.ParameterType.IsByRef);
+        // Named arguments (VB6 name:=value) reorder by parameter name.
+        if (args.Any(a => a.Name is not null))
+        {
+            var mapped = new CallArg?[parms.Length];
+            var positional = 0;
+            var seenNamed = false;
+            foreach (var arg in args)
+            {
+                if (arg.Name is not null)
+                {
+                    seenNamed = true;
+                    var index = Array.FindIndex(parms, par =>
+                        string.Equals(par.Name, arg.Name,
+                            StringComparison.OrdinalIgnoreCase));
+                    if (index < 0)
+                        throw new CompileException(
+                            $"Named argument '{arg.Name}' does not match a parameter");
+                    mapped[index] = new CallArg(arg.Value, arg.ForceByVal);
+                }
+                else
+                {
+                    if (seenNamed)
+                        throw new CompileException(
+                            "Positional argument after named argument (VB6 compile error)");
+                    if (positional < parms.Length)
+                        mapped[positional++] = arg;
+                }
+            }
+            var last = Array.FindLastIndex(mapped, a => a is not null);
+            args = mapped.Take(last + 1)
+                .Select(a => a ?? new CallArg(null, false)).ToList();
+        }
         var codes = new List<string>();
         var hasParams = parms.Length > 0 &&
             parms[^1].GetCustomAttribute<ParamArrayAttribute>() is not null;

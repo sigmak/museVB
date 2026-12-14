@@ -70,7 +70,8 @@ public sealed partial class CodeGen
     };
 
     private bool IsProjectTypeName(string name) =>
-        IsClassType(name) || IsFormType(name) || _standard.ContainsKey(name)
+        string.Equals(name, "Collection", StringComparison.OrdinalIgnoreCase)
+        || IsClassType(name) || IsFormType(name) || _standard.ContainsKey(name)
         || IsAdoType(name) || OcxWrapperTypeFor(name) is not null
         || _modules.Any(m => m.Types.Any(t =>
             string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)))
@@ -300,7 +301,20 @@ public sealed partial class CodeGen
             d.Args.Select(a => RewriteExpr(a, module)).ToList()),
         ErrorStmt e => new ErrorStmt(RewriteExpr(e.Number, module)),
         OpenStmt o => new OpenStmt(RewriteExpr(o.Path, module), o.Mode,
-            RewriteExpr(o.FileNumber, module)),
+            RewriteExpr(o.FileNumber, module),
+            o.RecordLength is null ? null : RewriteExpr(o.RecordLength, module)),
+        LSetStmt l => new LSetStmt(RewriteExpr(l.Target, module),
+            RewriteExpr(l.Value, module), l.Right),
+        PutGetStmt pg => new PutGetStmt(pg.IsPut,
+            RewriteExpr(pg.FileNumber, module),
+            pg.Record is null ? null : RewriteExpr(pg.Record, module),
+            RewriteExpr(pg.TargetOrValue, module)),
+        SeekStmt sk => new SeekStmt(RewriteExpr(sk.FileNumber, module),
+            RewriteExpr(sk.Position, module)),
+        OnGoToStmt og => new OnGoToStmt(RewriteExpr(og.Index, module),
+            og.Labels, og.IsGoSub),
+        FileCommandStmt fc => new FileCommandStmt(fc.Kind,
+            fc.Args.Select(a => RewriteExpr(a, module)).ToList()),
         CloseStmt c => new CloseStmt(c.FileNumbers.Select(e => RewriteExpr(e, module)).ToList()),
         PrintFileStmt p => new PrintFileStmt(RewriteExpr(p.FileNumber, module),
             p.Items.Select(i => (i.Value is null ? null : RewriteExpr(i.Value, module), i.Sep)).ToList(),
@@ -384,7 +398,10 @@ public sealed partial class CodeGen
             throw new CompileException(
                 $"New {n.TypeName}(...): constructor arguments are only " +
                 "supported for .NET types (hybrid H1)");
-        return IsAdoType(n.TypeName)
+        return string.Equals(n.TypeName, "Collection",
+                StringComparison.OrdinalIgnoreCase)
+            ? "new VB7.VBCollection()"
+            : IsAdoType(n.TypeName)
             ? $"new {AdoCsName(n.TypeName)}()"
             : OcxWrapperTypeFor(n.TypeName) is { } ocxNew
             ? $"new {ocxNew}()"

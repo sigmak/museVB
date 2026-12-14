@@ -1212,5 +1212,43 @@ public static partial class Cases
             Debug.Print Err.Number
             Debug.Print pic Is Nothing
             """, "255\n65280\n16711680\n0\n16777215\n170\n53\n0\nTrue"),
+        // VB6 App object (2026-12-14: App.Path was "Undeclared
+        // name 'App'"). Values are host-dependent, so assert shape.
+        C("AppObject", """
+            Dim fName As String
+            fName = App.Path & "\\test.xls"
+            Debug.Print Len(App.Path) > 0
+            Debug.Print Right(fName, 9)
+            Debug.Print Right(App.Path, 1) <> "\\" And Right(App.Path, 1) <> "/"
+            Debug.Print Len(App.EXEName) > 0
+            Debug.Print Len(app.path) > 0
+            Debug.Print App.Major >= 0 And App.Minor >= 0 And App.Revision >= 0
+            Debug.Print Len(App.ProductName) > 0
+            Debug.Print App.ThreadID > 0
+            Debug.Print App.hInstance <> 0
+            App.Title = "MyApp"
+            Debug.Print App.Title
+            App.Title = ""
+            App.LogPath = App.Path
+            Debug.Print App.LogPath = App.Path
+            App.LogPath = ""
+            App.LogMode = vbLogToFile
+            Debug.Print App.LogMode
+            App.LogMode = vbLogOff
+            With App
+                .Title = "T2"
+                Debug.Print .Title
+                Debug.Print Len(.Path) > 0
+                .Title = ""
+            End With
+            """, "True\n\\test.xls\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nMyApp\nTrue\n1\nT2\nTrue"),
+        new("AppObjectReadOnly",
+            "Option Explicit\n\nPublic Sub Main()\n" +
+            "    App.Path = \"C:\\\\temp\"\nEnd Sub\n",
+            "", ExpectCompileError: "read-only"),
+        new("AppObjectUnknownMember",
+            "Option Explicit\n\nPublic Sub Main()\n" +
+            "    Debug.Print App.NoSuchThing\nEnd Sub\n",
+            "", ExpectCompileError: "438"),
     };
 }

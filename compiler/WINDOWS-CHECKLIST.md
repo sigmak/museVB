@@ -582,3 +582,15 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       다운로드 안내와 함께 중단된다
 - [ ] 바탕화면/시작 메뉴 바로가기가 생기고, 설정 > 앱에서
       제거하면 OCX 등록 해제 + 폴더/바로가기 삭제가 된다
+
+## ERP 관용구 감사 Phase6 (2026-12-14)
+
+- [ ] Declare 실제 호출: kernel32 GetTickCount, user32 MessageBoxA
+      (Alias), GetPrivateProfileStringA ByRef String 버퍼가 Windows에서
+      실제로 동작한다 (헤드리스에서는 컴파일만 검증).
+- [ ] SendKeys/AppActivate/Clipboard가 실제 Windows 동작과 맞는지
+      (현재 무동작/인프로세스 저장소 — 필요하면 WinForms 쪽 구현).
+- [ ] SaveSetting/GetSetting 레지스트리 영속이 필요한 프로젝트인지
+      (현재 인프로세스만).
+- [ ] VB6가 쓴 CP949 Binary/Random 파일을 읽어야 하는 프로젝트인지
+      (현재 문자열 UTF-8).
