@@ -28,6 +28,8 @@ public enum PropertyKind
     Complex,   // invariant TypeConverter string (DateTime, Point,
                // Guid, custom types…); edited as text / UITypeEditor
     Collection, // item list, one per line; stored as JSON array
+    ConnectionString, // ADO connection string; double-click builder
+    ComponentRef,     // name of another component on the form (combo)
 }
 
 /// <summary>One editable property of a control type.</summary>
@@ -149,6 +151,7 @@ public static class ControlCatalog
 {
     public const string StandardGroup = "Standard";
     public const string AdditionalGroup = "Additional";
+    public const string DataGroup = "Data";
     public const string NetGroup = ".NET";
     public const string DialogsGroup = "Dialogs";
     public const string CustomGroup = "Custom";
@@ -174,6 +177,12 @@ public static class ControlCatalog
         new PaletteItem("VB.Shape", "Shape", AdditionalGroup, "Shape", 1215, 1215),
         new PaletteItem("VB.Line", "Line", AdditionalGroup, "Line", 1215, 1215),
         new PaletteItem("VB.Image", "Image", AdditionalGroup, "Image", 1215, 1215),
+        // Data (ADO) components: tray trio + bound grid, VB7.*
+        // designer types like the .NET group below.
+        new PaletteItem("VB7.AdoConnection", "Connection", DataGroup, "Connection", 480, 480),
+        new PaletteItem("VB7.AdoRecordset", "Recordset", DataGroup, "Recordset", 480, 480),
+        new PaletteItem("VB7.AdoCommand", "Command", DataGroup, "Command", 480, 480),
+        new PaletteItem("VB7.DataGridView", "DataGridView", DataGroup, "DataGridView", 3615, 1815),
         // .NET (WinForms) controls, VB7.* designer types: a VB7
         // extension of the .frm format (Begin VB7.TreeView …) that
         // round-trips byte-stable like VB.* blocks. Plain VB6 cannot
@@ -209,8 +218,8 @@ public static class ControlCatalog
     public static IReadOnlyList<string> PaletteGroupOrder { get; } =
         new[]
         {
-            StandardGroup, CustomGroup, AdditionalGroup, NetGroup,
-            DialogsGroup,
+            StandardGroup, CustomGroup, AdditionalGroup, DataGroup,
+            NetGroup, DialogsGroup,
         };
 
     /// <summary>Built-in palette + custom entries, in group display
@@ -268,7 +277,8 @@ public static class ControlCatalog
     public static bool IsNonVisual(FrmControl control) =>
         control.ShortType is "NotifyIcon" or "OpenFileDialog" or
             "SaveFileDialog" or "FolderBrowserDialog" or
-            "ColorDialog" or "FontDialog";
+            "ColorDialog" or "FontDialog" or "AdoConnection" or
+            "AdoRecordset" or "AdoCommand";
 
     /// <summary>ToolStrip/StatusStrip items: nested inside their
     /// strip block, no canvas geometry of their own.</summary>
@@ -324,7 +334,12 @@ public static class ControlCatalog
         "itemheight" or "sorting" or "passwordchar" or
         "maxlength" or "sizemode" or "shortcut" or "title" or
         "filter" or "filename" or "initialdirectory" or
-        "selectedpath" or "defaultext" or "description"
+        "selectedpath" or "defaultext" or "description" or
+        "connectionstring" or "provider" or "defaultdatabase" or
+        "source" or "commandtext" or "activeconnection" or
+        "datasource" or "cursortype" or "locktype" or
+        "cursorlocation" or "commandtype" or
+        "connectiontimeout" or "commandtimeout"
             => "Data",
         _ => "Misc",
     };
@@ -338,6 +353,20 @@ public static class ControlCatalog
     private static PropertyDescriptor E(string n, params string[] choices) =>
         new(n, PropertyKind.Enum, choices);
     private static PropertyDescriptor N(string n) => new(n, PropertyKind.Number);
+    private static PropertyDescriptor DataText(string n) =>
+        new(n, PropertyKind.Text, Category: "Data");
+    private static PropertyDescriptor DataInt(string n) =>
+        new(n, PropertyKind.Integer, Category: "Data");
+    private static PropertyDescriptor ComponentRef(string n) =>
+        new(n, PropertyKind.ComponentRef, Category: "Data");
+    private static PropertyDescriptor DataEnum(string n,
+        string[] choices, long[] values) =>
+        new(n, PropertyKind.Enum, choices, Category: "Data",
+            ChoiceValues: values);
+    private static PropertyDescriptor CursorLocationDescriptor() =>
+        DataEnum("CursorLocation",
+            new[] { "adUseServer", "adUseClient" },
+            new long[] { 2, 3 });
     private static readonly PropertyDescriptor FontDescriptor =
         new("Font", PropertyKind.Font);
 
@@ -368,7 +397,8 @@ public static class ControlCatalog
              "splitterpanel" or "toolstripbutton" or
              "toolstripstatuslabel" or "notifyicon" or
              "openfiledialog" or "savefiledialog" or
-             "folderbrowserdialog" or "colordialog" or "fontdialog");
+             "folderbrowserdialog" or "colordialog" or "fontdialog" or
+             "adoconnection" or "adorecordset" or "adocommand");
 
     private static readonly PropertyDescriptor[] Geometry =
         { I("Left"), I("Top"), I("Width"), I("Height") };
@@ -493,6 +523,51 @@ public static class ControlCatalog
                     I("MaxSize"), I("Index"),
                 });
                 break;
+            case "adoconnection":
+                list.AddRange(new[]
+                {
+                    I("Left"), I("Top"),
+                    new PropertyDescriptor("ConnectionString",
+                        PropertyKind.ConnectionString,
+                        Category: "Data",
+                        Description: "ADO connection string. " +
+                            "Double-click to open the connection " +
+                            "string builder."),
+                    DataText("Provider"), DataInt("ConnectionTimeout"),
+                    CursorLocationDescriptor(),
+                    DataText("DefaultDatabase"), T("Tag"), I("Index"),
+                });
+                break;
+            case "adorecordset":
+                list.AddRange(new[]
+                {
+                    I("Left"), I("Top"), DataText("Source"),
+                    ComponentRef("ActiveConnection"),
+                    DataEnum("CursorType",
+                        new[] { "adOpenForwardOnly", "adOpenKeyset",
+                                "adOpenDynamic", "adOpenStatic" },
+                        new long[] { 0, 1, 2, 3 }),
+                    DataEnum("LockType",
+                        new[] { "adLockReadOnly", "adLockPessimistic",
+                                "adLockOptimistic",
+                                "adLockBatchOptimistic" },
+                        new long[] { 1, 2, 3, 4 }),
+                    CursorLocationDescriptor(), T("Tag"), I("Index"),
+                });
+                break;
+            case "adocommand":
+                list.AddRange(new[]
+                {
+                    I("Left"), I("Top"), DataText("CommandText"),
+                    DataEnum("CommandType",
+                        new[] { "adCmdText", "adCmdTable",
+                                "adCmdStoredProc", "adCmdUnknown" },
+                        new long[] { 1, 2, 4, 8 }),
+                    DataInt("CommandTimeout"),
+                    ComponentRef("ActiveConnection"),
+                    T("Tag"), I("Index"),
+                });
+                break;
             default:
                 list.AddRange(Geometry);
                 // Dock/Anchors on every visual control (Layout
@@ -610,7 +685,13 @@ public static class ControlCatalog
                         });
                         break;
                     case "datagrid":
-                        list.AddRange(new[] { T("Caption") });
+                    case "datagridview":
+                        list.AddRange(new[]
+                        {
+                            T("Caption"), ComponentRef("DataSource"),
+                            B("AllowAddNew"), B("AllowDelete"),
+                            B("AllowUpdate"),
+                        });
                         break;
                     case "treeview":
                         list.AddRange(new[]
@@ -1134,6 +1215,24 @@ public static class ControlCatalog
             "openfiledialog" or "savefiledialog" or
             "folderbrowserdialog" or "colordialog" or "fontdialog" =>
                 new[] { Ev("HelpRequest", "", true) },
+            "adoconnection" => new[]
+            {
+                Ev("ConnectComplete", "", true), Ev("Disconnect"),
+                Ev("ExecuteComplete"), Ev("InfoMessage"),
+                Ev("BeginTransComplete"), Ev("CommitTransComplete"),
+                Ev("RollbackTransComplete"),
+            },
+            "adorecordset" => new[]
+            {
+                Ev("RecordsetChangeComplete", "", true),
+                Ev("FetchComplete"), Ev("MoveComplete"),
+                Ev("EndOfRecordset"), Ev("RecordChangeComplete"),
+                Ev("FieldChangeComplete"),
+            },
+            "adocommand" => new[] { Ev("ExecuteComplete", "", true) },
+            // Same surface as the legacy DataGrid, which falls
+            // through to the default Click set below.
+            "datagridview" => WithDefault("Click", MouseKeyEvents),
             _ => WithDefault("Click", MouseKeyEvents),
         };
     }
@@ -1206,6 +1305,8 @@ public static class ControlCatalog
         switch (descriptor.Kind)
         {
             case PropertyKind.Text:
+            case PropertyKind.ConnectionString:
+            case PropertyKind.ComponentRef:
             case PropertyKind.Icon:
             case PropertyKind.Complex:
             case PropertyKind.Collection:

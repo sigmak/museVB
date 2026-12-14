@@ -16,6 +16,12 @@ namespace VB7.Compiler;
 //   Image -> VbImage               Timer -> VbTimer
 //   HScrollBar/VScrollBar          Menu -> VbMenuItem + MenuStrip
 //   DataGrid -> VbDataGrid         Shape -> VbShape, Line -> VbLine
+//   Data toolbox (VB7.AdoConnection/AdoRecordset/AdoCommand tray
+//   components -> the VB7.Ado.* runtime classes themselves, so VB
+//   code uses them exactly like ADODB variables;
+//   VB7.DataGridView -> VbDataGrid like DataGrid). Design-time
+//   ActiveConnection/DataSource store the referenced component's
+//   name and are wired after every control's properties are set.
 //
 // VB6 property names (Caption, Value, ListIndex, AddItem, twips
 // Left/Top/Width/Height, OLE BackColor/ForeColor) are wrapper members
@@ -201,11 +207,35 @@ public sealed partial class CodeGen
         return null;
     }
 
+    /// <summary>VB type of a Data-toolbox component member, for
+    /// CodeGen inference: without this, ConnectionString/Source
+    /// assignments would convert through Long and EOF/BOF would
+    /// not negate. Null for non-Data types/members (the caller
+    /// falls back to the generic control-member table).</summary>
+    private static VbType? AdoMemberVbType(string controlType,
+        string member)
+    {
+        var shortType = controlType[(controlType.LastIndexOf('.') + 1)..];
+        if (!IsAdoTrio(shortType)) return null;
+        return member.ToLowerInvariant() switch
+        {
+            "connectionstring" or "provider" or "defaultdatabase" or
+            "source" or "commandtext" or "name" => VbType.String,
+            "eof" or "bof" => VbType.Boolean,
+            "activeconnection" or "fields" or "parameters" or
+            "errors" or "tag" => VbType.Object,
+            _ => VbType.Long,
+        };
+    }
+
     /// <summary>VB type of an OCX member from the model, for
     /// CodeGen inference (assignments/conversions). Null when the
-    /// control/member is not in a supplied type library.</summary>
+    /// control/member is not in a supplied type library. Also the
+    /// inference hook for Data-toolbox components (above).</summary>
     internal VbType? OcxMemberVbType(string controlType, string member)
     {
+        if (AdoMemberVbType(controlType, member) is { } adoType)
+            return adoType;
         if (!WinForms || OcxModelForType(controlType) is not { } model)
             return null;
         var coclass = model.CoClass;
@@ -318,6 +348,12 @@ public sealed partial class CodeGen
             "shape" => "VB7.WinForms.VbShape",
             "line" => "VB7.WinForms.VbLine",
             "datagrid" => "VB7.WinForms.VbDataGrid",
+            // Data toolbox: tray components are the ADO runtime
+            // classes; the grid is the same wrapper as DataGrid.
+            "adoconnection" => "VB7.Ado.Connection",
+            "adorecordset" => "VB7.Ado.Recordset",
+            "adocommand" => "VB7.Ado.Command",
+            "datagridview" => "VB7.WinForms.VbDataGrid",
             // .NET controls (VB7.* designer types)
             "treeview" => "VB7.WinForms.VbTreeView",
             "listview" => "VB7.WinForms.VbListView",
@@ -391,12 +427,20 @@ public sealed partial class CodeGen
         IsOcx(control) ||
         (CustomInfoFor(control) is { IsVisual: true });
 
+    /// <summary>Data-toolbox ADO tray components
+    /// (VB7.AdoConnection/AdoRecordset/AdoCommand).</summary>
+    private static bool IsAdoTrio(string shortType) =>
+        shortType.Equals("AdoConnection", StringComparison.OrdinalIgnoreCase) ||
+        shortType.Equals("AdoRecordset", StringComparison.OrdinalIgnoreCase) ||
+        shortType.Equals("AdoCommand", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Non-visual components (component tray): instantiated
     /// as fields, never added to a Controls collection.</summary>
     private bool IsNonVisual(FrmControl control) =>
         control.ShortType is "NotifyIcon" or "OpenFileDialog" or
             "SaveFileDialog" or "FolderBrowserDialog" or
             "ColorDialog" or "FontDialog" ||
+        IsAdoTrio(control.ShortType) ||
         (CustomInfoFor(control) is { IsVisual: false });
 
     private static bool IsStripItem(FrmControl control) =>
@@ -443,6 +487,8 @@ public sealed partial class CodeGen
                     "ListView/TabControl/TabPage/DateTimePicker/NumericUpDown/" +
                     "RichTextBox/ProgressBar/TrackBar/MonthCalendar/" +
                     "SplitContainer/ToolStrip/StatusStrip/NotifyIcon/dialogs; " +
+                    "Data mapping: VB7.AdoConnection/AdoRecordset/" +
+                    "AdoCommand/DataGridView; " +
                     "custom .NET controls via VB7Ext.<Assembly>.<Type>; " +
                     "OCX controls compile to a generated ActiveX wrapper " +
                     "when their type library is referenced, else a placeholder)");
@@ -540,6 +586,11 @@ public sealed partial class CodeGen
         foreach (var control in designer.AllControls())
             ApplyControlProperties(sb, module, control, pad);
 
+        // Data-toolbox references (ActiveConnection/DataSource)
+        // wire last: the referenced component fields exist and
+        // their own properties are already applied.
+        EmitDataBindings(sb, module, designer, pad);
+
         // Parenting. WinForms z-order: first added is front-most;
         // VB6 file order is back-to-front, so add in reverse.
         sb.AppendLine();
@@ -564,6 +615,61 @@ public sealed partial class CodeGen
         sb.AppendLine(pad + "ResumeLayout(false);");
         sb.AppendLine("    }");
         sb.AppendLine();
+    }
+
+    /// <summary>Design-time Data references: the .frm stores the
+    /// referenced component's name (ActiveConnection =
+    /// "Connection1", DataSource = "Recordset1"); emit the object
+    /// assignment once every control exists and is configured.
+    /// ActiveConnection first, then grid DataSource, so a grid
+    /// never binds to a recordset whose connection is unset.
+    /// A missing or wrong-typed reference is a compile error,
+    /// never a silent unbound component. Empty name = unset.</summary>
+    private void EmitDataBindings(StringBuilder sb, ModuleAst module,
+        FrmDocument designer, string pad)
+    {
+        void Emit(FrmControl control, string property,
+            string expectedShortType)
+        {
+            var referenced = control.GetString(property)?.Trim();
+            if (string.IsNullOrEmpty(referenced)) return;
+            var target = designer.AllControls().FirstOrDefault(c =>
+                c.Name.Equals(referenced,
+                    StringComparison.OrdinalIgnoreCase));
+            if (target is null)
+                throw new CompileException(
+                    $"{control.Name}.{property} = \"{referenced}\": " +
+                    $"no component named '{referenced}' on form " +
+                    $"{module.Name}. Set {property} to an existing " +
+                    $"{expectedShortType} component or clear it.");
+            if (!target.ShortType.Equals(expectedShortType,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new CompileException(
+                    $"{control.Name}.{property} = \"{referenced}\": " +
+                    $"'{referenced}' is a {target.TypeName}, not a " +
+                    $"{expectedShortType}. {property} must reference " +
+                    $"a {expectedShortType} component on the form.");
+            if (ControlArraySize(module, target.Name) > 0)
+                throw new CompileException(
+                    $"{control.Name}.{property} = \"{referenced}\": " +
+                    $"'{referenced}' is a control array; {property} " +
+                    "must reference a single component.");
+            sb.AppendLine(pad + $"{TargetExpr(module, control)}." +
+                          $"{property} = {target.Name};");
+        }
+
+        foreach (var control in designer.AllControls())
+            if (control.ShortType.Equals("AdoRecordset",
+                    StringComparison.OrdinalIgnoreCase) ||
+                control.ShortType.Equals("AdoCommand",
+                    StringComparison.OrdinalIgnoreCase))
+                Emit(control, "ActiveConnection", "AdoConnection");
+        foreach (var control in designer.AllControls())
+            if (control.ShortType.Equals("DataGrid",
+                    StringComparison.OrdinalIgnoreCase) ||
+                control.ShortType.Equals("DataGridView",
+                    StringComparison.OrdinalIgnoreCase))
+                Emit(control, "DataSource", "AdoRecordset");
     }
 
     private string TargetExpr(ModuleAst module, FrmControl control)
@@ -901,6 +1007,7 @@ public sealed partial class CodeGen
                 case "caption":
                     if (shortType is "Label" or "CommandButton" or "CheckBox" or
                         "OptionButton" or "Frame" or "Menu" or "DataGrid" or
+                        "DataGridView" or
                         "TabPage" or "ToolStripButton" or
                         "ToolStripStatusLabel" or "NotifyIcon")
                         sb.AppendLine(pad + $"{target}.Caption = {StrLit(control.GetString(name) ?? "")};");
@@ -944,7 +1051,10 @@ public sealed partial class CodeGen
                         sb.AppendLine(pad + $"{target}.MousePointer = {control.GetInt(name)};");
                     break;
                 case "tag":
-                    if (shortType != "Timer" && !IsNonVisual(control))
+                    // ADO tray components carry Tag like controls;
+                    // other non-visual components have no Tag member.
+                    if (shortType != "Timer" &&
+                        (!IsNonVisual(control) || IsAdoTrio(shortType)))
                         sb.AppendLine(pad + $"{target}.Tag = {StrLit(control.GetString(name) ?? "")};");
                     break;
                 case "tooltiptext":
@@ -1092,16 +1202,102 @@ public sealed partial class CodeGen
                         Unmapped(sb, pad, control, property);
                     break;
                 case "allowaddnew":
-                    if (shortType == "DataGrid")
+                    if (shortType is "DataGrid" or "DataGridView")
                         sb.AppendLine(pad + $"{target}.AllowUserToAddRows = {BoolLit(control.GetBool(name))};");
                     break;
                 case "allowdelete":
-                    if (shortType == "DataGrid")
+                    if (shortType is "DataGrid" or "DataGridView")
                         sb.AppendLine(pad + $"{target}.AllowUserToDeleteRows = {BoolLit(control.GetBool(name))};");
                     break;
                 case "allowupdate":
-                    if (shortType == "DataGrid")
+                    if (shortType is "DataGrid" or "DataGridView")
                         sb.AppendLine(pad + $"{target}.ReadOnly = {BoolLit(control.GetBool(name) != true)};");
+                    break;
+                // Data toolbox (ADO tray components): design-time
+                // properties assign straight onto the VB7.Ado.*
+                // runtime object. Each property belongs to one
+                // component type (CursorLocation: Connection and
+                // Recordset); on any other type it stays an
+                // explicit not-mapped comment.
+                case "connectionstring": case "provider":
+                case "defaultdatabase": case "source":
+                case "commandtext":
+                {
+                    var member = name.ToLowerInvariant() switch
+                    {
+                        "connectionstring" => "ConnectionString",
+                        "provider" => "Provider",
+                        "defaultdatabase" => "DefaultDatabase",
+                        "source" => "Source",
+                        _ => "CommandText",
+                    };
+                    var owner = member switch
+                    {
+                        "Source" => "AdoRecordset",
+                        "CommandText" => "AdoCommand",
+                        _ => "AdoConnection",
+                    };
+                    if (shortType.Equals(owner,
+                            StringComparison.OrdinalIgnoreCase))
+                        sb.AppendLine(pad + $"{target}.{member} = " +
+                            $"{StrLit(control.GetString(name) ?? "")};");
+                    else
+                        Unmapped(sb, pad, control, property);
+                    break;
+                }
+                case "connectiontimeout": case "cursorlocation":
+                case "cursortype": case "locktype":
+                case "commandtype": case "commandtimeout":
+                {
+                    var member = name.ToLowerInvariant() switch
+                    {
+                        "connectiontimeout" => "ConnectionTimeout",
+                        "cursorlocation" => "CursorLocation",
+                        "cursortype" => "CursorType",
+                        "locktype" => "LockType",
+                        "commandtype" => "CommandType",
+                        _ => "CommandTimeout",
+                    };
+                    var owners = member switch
+                    {
+                        "CursorLocation" =>
+                            new[] { "AdoConnection", "AdoRecordset" },
+                        "CursorType" or "LockType" =>
+                            new[] { "AdoRecordset" },
+                        "CommandType" or "CommandTimeout" =>
+                            new[] { "AdoCommand" },
+                        _ => new[] { "AdoConnection" },
+                    };
+                    if (owners.Any(o => shortType.Equals(o,
+                            StringComparison.OrdinalIgnoreCase)))
+                        sb.AppendLine(pad + $"{target}.{member} = " +
+                            $"{control.GetInt(name) ?? 0};");
+                    else
+                        Unmapped(sb, pad, control, property);
+                    break;
+                }
+                case "activeconnection": case "datasource":
+                    // Component-name reference, wired after every
+                    // control's properties (EmitDataBindings) —
+                    // but only on the types that own it. Elsewhere
+                    // (e.g. a VB6 data-bound TextBox) it keeps the
+                    // explicit not-mapped comment.
+                    bool OwnerIs(params string[] types) => types.Any(
+                        t => shortType.Equals(t,
+                            StringComparison.OrdinalIgnoreCase));
+                    if ((name.Equals("ActiveConnection",
+                             StringComparison.OrdinalIgnoreCase) &&
+                         OwnerIs("AdoRecordset", "AdoCommand")) ||
+                        (name.Equals("DataSource",
+                             StringComparison.OrdinalIgnoreCase) &&
+                         OwnerIs("DataGrid", "DataGridView")))
+                    {
+                        if (control.GetString(name) is null)
+                            Unmapped(sb, pad, control, property);
+                        // else: deferred, see EmitDataBindings
+                    }
+                    else
+                        Unmapped(sb, pad, control, property);
                     break;
                 case "picture": case "icon": case "mouseicon":
                 case "disabledpicture": case "downpicture": case "list":
@@ -1906,12 +2102,46 @@ public sealed partial class CodeGen
             "SplitterMoving", "ItemClicked", "CheckedChanged",
             "BalloonTipClicked", "BalloonTipClosed", "MouseClick",
             "MouseDoubleClick", "HelpRequest",
+            // Data toolbox ADO component events (EventHandler
+            // pass-through under the same name, see WinFormsEvent)
+            "ConnectComplete", "Disconnect", "ExecuteComplete",
+            "InfoMessage", "BeginTransComplete",
+            "CommitTransComplete", "RollbackTransComplete",
+            "RecordsetChangeComplete", "FetchComplete",
+            "MoveComplete", "EndOfRecordset", "RecordChangeComplete",
+            "FieldChangeComplete",
+        };
+
+    /// <summary>ADO component event name in canonical casing, or
+    /// null when the suffix is not an ADO event.</summary>
+    private static string? AdoEventName(string vbEvent) =>
+        vbEvent.ToLowerInvariant() switch
+        {
+            "connectcomplete" => "ConnectComplete",
+            "disconnect" => "Disconnect",
+            "executecomplete" => "ExecuteComplete",
+            "infomessage" => "InfoMessage",
+            "begintranscomplete" => "BeginTransComplete",
+            "committranscomplete" => "CommitTransComplete",
+            "rollbacktranscomplete" => "RollbackTransComplete",
+            "recordsetchangecomplete" => "RecordsetChangeComplete",
+            "fetchcomplete" => "FetchComplete",
+            "movecomplete" => "MoveComplete",
+            "endofrecordset" => "EndOfRecordset",
+            "recordchangecomplete" => "RecordChangeComplete",
+            "fieldchangecomplete" => "FieldChangeComplete",
+            _ => null,
         };
 
     /// <summary>VB6 event -> WinForms event name for a control type,
     /// or null when unmapped.</summary>
     private static string? WinFormsEvent(string shortType, string vbEvent) =>
-        vbEvent.ToLowerInvariant() switch
+        // ADO tray components raise plain EventHandler events
+        // under their ADO names; WireOne's parameterless path
+        // wires them as (s, e) => Handler().
+        IsAdoTrio(shortType) && AdoEventName(vbEvent) is { } adoEvent
+            ? adoEvent
+            : vbEvent.ToLowerInvariant() switch
         {
             "click" => "Click",
             "dblclick" => "DoubleClick",

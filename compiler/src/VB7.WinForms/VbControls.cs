@@ -871,21 +871,71 @@ public class VbDataGrid : DataGridView, IVbControl
         set { if (CurrentCell is not null) CurrentCell.Value = value; }
     }
 
+    // Recordset bound through DataSource, open or still closed
+    // (pending). Design-time binding assigns it in
+    // InitializeComponent before user code opens it, so a closed
+    // recordset must not throw here: it is remembered, its
+    // RecordsetChangeComplete/FetchComplete are subscribed, and
+    // the snapshot is (re)bound whenever it opens/changes/closes.
+    private VB7.Ado.Recordset? _boundRecordset;
+
+    private void OnBoundRecordsetChanged(object? sender, EventArgs e)
+    {
+        if (!IsDisposed) RebindRecordset();
+    }
+
+    private void RebindRecordset()
+    {
+        // Snapshot semantics (documented limit): the grid shows a
+        // copy (ToDataTable); grid edits do not write back to the
+        // recordset, and recordset edits show only on the next
+        // open/requery/close rebind. A closed recordset clears
+        // the grid instead of throwing.
+        base.DataSource = _boundRecordset is { State: 1 } rs
+            ? rs.ToDataTable()
+            : null;
+    }
+
+    private void UnbindRecordset()
+    {
+        if (_boundRecordset is null) return;
+        _boundRecordset.RecordsetChangeComplete -= OnBoundRecordsetChanged;
+        _boundRecordset.FetchComplete -= OnBoundRecordsetChanged;
+        _boundRecordset = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) UnbindRecordset();
+        base.Dispose(disposing);
+    }
+
     /// <summary>VB6 array binding: copies the array into rows/columns
-    /// (not a live binding, same as the interpreter).</summary>
+    /// (not a live binding, same as the interpreter). A Recordset
+    /// binds as a snapshot (see RebindRecordset); a closed one is
+    /// a pending binding that fills in when it opens. Assigning
+    /// null or anything else unsubscribes the recordset. The
+    /// getter returns the bound Recordset itself (as VB6 does),
+    /// not the snapshot table.</summary>
     public new object? DataSource
     {
-        get => base.DataSource;
+        get => _boundRecordset ?? base.DataSource;
         set
         {
             if (value is VB7.Ado.Recordset recordset)
             {
-                // Set DataGrid1.DataSource = rs: snapshot binding
-                // (copy; grid edits do not write back to the
-                // recordset — documented limit).
-                base.DataSource = recordset.ToDataTable();
+                // Set DataGrid1.DataSource = rs
+                if (!ReferenceEquals(_boundRecordset, recordset))
+                {
+                    UnbindRecordset();
+                    _boundRecordset = recordset;
+                    recordset.RecordsetChangeComplete += OnBoundRecordsetChanged;
+                    recordset.FetchComplete += OnBoundRecordsetChanged;
+                }
+                RebindRecordset();
                 return;
             }
+            UnbindRecordset();
             if (value is null || value is System.Collections.IList ||
                 value is System.ComponentModel.IListSource)
             {

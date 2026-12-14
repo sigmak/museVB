@@ -131,6 +131,31 @@ public static partial class Cases
             Debug.Print rs.State
             """, "0\n3,3,4\n0"),
 
+        // Data toolbox tray components are plain ADODB objects:
+        // design-time Name/Index/Left/Top/Tag carry designer state.
+        Ado("AdoComponentMembers", """
+            Dim cn As New ADODB.Connection
+            Dim rs As New ADODB.Recordset
+            Dim cmd As New ADODB.Command
+            Debug.Print "[" & cn.Name & "]" & cn.Index & "," & rs.Index & "," & cmd.Index
+            cn.Name = "Connection1"
+            cn.Left = 240
+            cn.Top = 360
+            cn.Tag = "tray"
+            rs.Name = "Recordset1"
+            cmd.Name = "Command1"
+            Debug.Print cn.Name & "/" & rs.Name & "/" & cmd.Name
+            Debug.Print cn.Left & "," & cn.Top & "," & cn.Tag
+            """, "[]-1,-1,-1\nConnection1/Recordset1/Command1\n240,360,tray"),
+
+        // NOTE: no VB-level component-event case here: WithEvents
+        // variables must be typed as a class module, so
+        // "Private WithEvents cn As ADODB.Connection" is a compile
+        // error today. Tray-component event handlers on a form are
+        // wired by WinForms codegen (like control events); the
+        // runtime events themselves are EventHandler members on
+        // Connection/Recordset/Command in Ado.cs.
+
         Ado("AdoFieldNullAndGetString", """
             Dim cn As New ADODB.Connection
             cn.Open "Provider=SQLOLEDB;Data Source=.;Initial Catalog=pubs;Integrated Security=SSPI"

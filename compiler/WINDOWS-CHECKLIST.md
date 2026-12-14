@@ -508,6 +508,24 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] 틀린 서버/비밀번호로 Open → ADO 오류 번호와 설명이
       상태줄에 뜨고 프로그램이 죽지 않는다
 - [ ] 통합 인증(SSPI)과 SQL 인증(User ID/Password) 둘 다 연결된다
+- [ ] Toolbox Data 그룹: AdoConnection/AdoRecordset/AdoCommand를
+      추가하면 폼 아래 컴포넌트 트레이에 표시되고, 선택·이동·
+      삭제·이름 변경이 되며 저장 후 다시 열어도 그대로다
+- [ ] AdoConnection 선택 → Object Inspector에서 ConnectionString
+      빌더 대화상자로 서버/DB/인증 방식을 골라 연결 문자열이
+      만들어지고, Provider/ConnectionTimeout/CursorLocation
+      편집이 저장·재열기 후에도 유지된다
+- [ ] AdoRecordset의 ActiveConnection 콤보에 폼의 AdoConnection만,
+      DataGrid/DataGridView의 DataSource 콤보에 AdoRecordset만
+      뜨고, 고른 연결이 저장·재열기 후에도 유지된다
+- [ ] 디자인 타임 DataSource만 설정한 그리드(DataGrid/
+      DataGridView)가 Recordset Open 시 자동으로 행을 표시하고,
+      AddNew/Update/Requery 후에도 그리드가 갱신된다
+- [ ] Connection1_ConnectComplete / Recordset1_MoveComplete
+      핸들러가 Events 탭에서 만들어지고 실행 시 호출된다
+- [ ] samples/11-Database 디자이너로 열기: Connection1/
+      Recordset1이 트레이에 보이고 속성(Source/CursorType/
+      ActiveConnection/DataSource)이 인스펙터에 그대로 뜬다
 
 ## 깨끗한 PC 확인
 

@@ -149,6 +149,23 @@ Set DataGrid1.DataSource = rs
 - Command/Parameters: `CommandText`, `CreateParameter`,
   `Parameters.Append`, `?` 자리표시자, `adCmdStoredProc`
   (프로시저 이름 + 이름 바인딩), `Execute`.
+- **Data 도구상자 컴포넌트**: 코드 선언 대신 디자이너에서
+  폼에 올려 쓰는 방식도 된다. Toolbox Data 그룹의
+  `AdoConnection`/`AdoRecordset`/`AdoCommand`는 컴포넌트
+  트레이에 놓이는 비주얼 아닌 컴포넌트로, Object Inspector에서
+  `ConnectionString`(연결 문자열 빌더 대화상자 제공)/`Provider`/
+  `Source`/`CommandText`/`CursorType`/`LockType` 등을 디자인
+  타임에 설정한다. `Recordset1.ActiveConnection = Connection1`,
+  `DataGrid1.DataSource = Recordset1` 같은 연결은 컴포넌트
+  이름으로 저장되고, 그리드는 레코드셋이 열릴 때 자동으로
+  바인딩된다(스냅샷). 코드에서는 ADODB 변수와 똑같이
+  `Connection1.Open`, `Recordset1.Open`(인자 없이 디자인 타임
+  Source/ActiveConnection 사용), `Recordset1.Fields(...)`로
+  쓰고, `Connection1_ConnectComplete`/`Recordset1_MoveComplete`
+  같은 ADO 이벤트 핸들러도 연결된다. `DataGridView`도 Data
+  그룹에 있으며 DataGrid와 같은 그리드다. 잘못된
+  ActiveConnection/DataSource 참조(없는 컴포넌트/다른 타입)는
+  컴파일 오류다.
 - 백엔드는 Microsoft.Data.SqlClient. VB7.Runtime에는 컴파일
   참조가 없고 실행 시 bin 폴더에서 로드한다. ADODB를 쓴
   프로젝트만 Make가 생성 publish 프로젝트에 SqlClient NuGet
@@ -160,8 +177,8 @@ Set DataGrid1.DataSource = rs
 - 한계: `Execute`의 RecordsAffected ByRef 인자, 비동기,
   `Filter`/`Sort`, DataGrid 편집의 Recordset 반영(스냅샷 바인딩),
   ODBC DSN/Access 등 MS-SQL 외 공급자는 미지원.
-- 샘플: `samples/11-Database` (pubs authors). 실제 MS-SQL
-  검증은 `WINDOWS-CHECKLIST.md` 항목.
+- 샘플: `samples/11-Database` (pubs authors, Data 컴포넌트
+  방식). 실제 MS-SQL 검증은 `WINDOWS-CHECKLIST.md` 항목.
 
 ## 합격 검사
 
@@ -169,20 +186,23 @@ Set DataGrid1.DataSource = rs
 ./run-conformance.sh
 ```
 
-- 적합성 263/263 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
+- 적합성 264/264 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
   인터프리터 스펙 이식 1차 Phase3 58케이스(Operator 99행 +
   BuiltInFunctions 110행 묶음) + 2차 Phase4 88케이스(언어·.NET
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
   `CONFORMANCE-COVERAGE.md` 참조.
 - 샘플 10/10 헤드리스 동작 (폼 코드는 `VBControl` 스텁 위에서 실행).
-- WinFormsCheck 39/39: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
+- WinFormsCheck 41/41: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
   왕복 (디자이너 구간 바이트 수준 일치), 샘플 10/10 WinForms 컴파일,
   전 컨트롤 합성 폼 컴파일, apphost 패치 검증,
   실제 ActiveX 호스팅(픽스처 타입 라이브러리 모델 → 생성 래퍼가
   VB7.WinForms에 대해 컴파일, 타입 있는 속성/메서드/이벤트 연결,
   .frx 속성 가방/OleObjectBlob, PE 비트수 + win-x86/win-x64 결정,
-  혼합 비트수 오류, 모델 없을 때 플레이스홀더+경고).
-- DesignerCheck 72/72: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
+  혼합 비트수 오류, 모델 없을 때 플레이스홀더+경고),
+  Data 도구상자 컴포넌트(AdoConnection/Recordset/Command +
+  DataGrid/DataGridView DataSource 연결, ADO 이벤트, 잘못된
+  참조 컴파일 오류).
+- DesignerCheck 75/75: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
   파일 바이트 단위 동일, 팔레트 추가(유일 이름)/이동·크기(그리드 스냅)/
   다중 선택·정렬/z-order/복제·삭제/실행 취소/이름 변경(코드 참조·핸들러
   동시 변경)/타입 있는 속성 편집, 편집한 샘플의 WinForms 재컴파일,
@@ -294,7 +314,9 @@ Set DataGrid1.DataSource = rs
   원래 `ToolboxBitmapAttribute` 비트맵을, OCX는 .ocx 안의
   아이콘/비트맵 리소스를 추출해 보여준다. 원래 아이콘이 없으면
   이름 이니셜 타일을 생성한다 (빈칸 없음). 상단 검색으로
-  이름/타입/그룹 필터링이 된다.
+  이름/타입/그룹 필터링이 된다. Data 그룹에는
+  AdoConnection/AdoRecordset/AdoCommand(컴포넌트 트레이)와
+  DataGridView가 있다 (ADO 절 참조).
 - **출력 폴더**: 중간 산출물(생성 C#, 배포 publish 임시 프로젝트)은
   프로젝트 옆 `obj/`에, `bin/`에는 실행 파일만 남는다. 예전
   vb7c가 bin에 남긴 생성 .cs는 다음 빌드 때 정리된다 (손으로 쓴
@@ -405,15 +427,17 @@ Object Inspector를 빌려 왔다.
   NumericUpDown/RichTextBox/ProgressBar/TrackBar/MonthCalendar/
   SplitContainer/ToolStrip/ToolStripButton/StatusStrip/StatusLabel/
   NotifyIcon) + Dialogs(OpenFileDialog/SaveFileDialog/
-  FolderBrowserDialog/ColorDialog/FontDialog). 클릭으로 추가하거나
-  캔버스로 드래그. 코드생성이 매핑하는 컨트롤만 제공하므로
+  FolderBrowserDialog/ColorDialog/FontDialog) +
+  Data(AdoConnection/AdoRecordset/AdoCommand/DataGridView).
+  클릭으로 추가하거나 캔버스로 드래그. 코드생성이 매핑하는 컨트롤만 제공하므로
   디자이너가 만든 폼은 항상 컴파일된다.
 - **.NET 컨트롤 저장 형식**: `Begin VB7.TreeView …` 같은 VB7 확장
   타입으로 .frm에 저장되고 바이트 단위로 왕복한다 (순수 VB6는 이
   블록을 열 수 없고, 나머지 파일은 VB6 형식 그대로다). TabControl은
   TabPage 2개, SplitContainer는 SplitterPanel 2개와 함께 생기고,
   ToolStripButton/StatusLabel은 스트립 블록 안에 중첩된다.
-  NotifyIcon과 대화상자는 비주얼 컴포넌트로 폼 아래 컴포넌트
+  NotifyIcon과 대화상자, Data 그룹의 ADO 컴포넌트
+  (VB7.AdoConnection 등)는 비주얼 컴포넌트로 폼 아래 컴포넌트
   트레이에 표시되고 Left/Top은 트레이 좌표다. 코드에서는
   `TreeView1.Nodes.Add "root"`, `dlg.ShowDialog() = 1`(1=OK)처럼
   .NET API를 그대로 쓴다. 이벤트 핸들러 이름은 WinForms 이벤트
@@ -798,8 +822,10 @@ exe와 폼 창에 아이콘이 항상 표시되고, 설정이 없어도 빈/
   지원한다 (위 참조). VB6 .frx 블롭 형식은 컨트롤별 비공개
   형식이라 VB7 가방 형식이 VB6과 바이트 호환이라고 주장하지
   않는다.
-- DataGrid는 기본만: 배열 DataSource 복사 바인딩, Row/Col/Text,
-  AddItem/RemoveItem/Clear. ADO/Recordset, Columns 컬렉션 없음.
+- DataGrid/DataGridView는 기본만: 배열·ADO Recordset
+  DataSource 스냅샷 바인딩(디자인 타임 DataSource 포함),
+  Row/Col/Text, AddItem/RemoveItem/Clear. 그리드 편집의
+  Recordset 반영과 Columns 컬렉션은 없음.
 - Shape 둥근 모서리/해치 FillStyle, Line DrawMode, ListBox
   Style=1(체크박스 목록), Frame BorderStyle=0은 근사/미매핑이다.
 - `ScaleMode`가 twips가 아닌 폼은 twips로 생성된다 (주석 표시).

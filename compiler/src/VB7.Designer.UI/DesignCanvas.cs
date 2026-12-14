@@ -1927,7 +1927,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             "VScrollBar" => new VbVScrollBar(),
             "Shape" => new VbShape(),
             "Line" => new VbLine(),
-            "DataGrid" => new VbDataGrid(),
+            "DataGrid" or "DataGridView" => new VbDataGrid(),
             "TreeView" => new VbTreeView(),
             "ListView" => new VbListView(),
             "TabControl" => new VbTabControl(),
