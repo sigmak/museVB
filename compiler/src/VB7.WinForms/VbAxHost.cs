@@ -24,10 +24,16 @@ namespace VB7.WinForms;
 //     IDispatch sink (ICustomQueryInterface answers the event
 //     interface IID with IDispatch, the standard dispinterface sink
 //     trick), dispatched by dispid to the wrapper's typed events.
-//   * Missing/unregistered/wrong-bitness OCX fails with a clear
-//     message naming the CLSID and the fix, never a bare COMException
-//     or a silent placeholder at run time. (The designer shows the
-//     labeled VbOcxPlaceholder instead; see DesignCanvas.)
+//   * Missing/unregistered/wrong-bitness OCX at run time
+//     degrades gracefully (2026-12-14: unregistered F1Book OCX
+//     killed a made exe with the raw JIT COMException dialog
+//     from AxHost.CreateHandle during form show): activation
+//     failure is caught, a clear Korean message names the
+//     control/CLSID/OCX file/bitness + regsvr32 fix, the
+//     control paints as a labeled placeholder, member access
+//     becomes no-op/default, and the app keeps running. The
+//     designer keeps its stricter contract (EnsureOcx throws,
+//     DesignCanvas swaps in VbOcxPlaceholder with the reason).
 //
 // Container site contract audit (2026-12-14, part B). AxHost's
 // private OleInterfaces object is the IOleClientSite the control
@@ -422,6 +428,15 @@ public class VbAxHost : AxHost, IVbControl
     private bool _inNotifyDispatch;
     private bool _designSitePending;
     private Control? _ambientParent;
+    // Runtime activation-failure degrade state (see header).
+    private bool _activationFailed;
+    private string _activationFailureMessage = "";
+    private string _activationFailureDetail = "";
+    private int? _activationFailureHResult;
+    private bool _failureMessagePending;
+    private static readonly HashSet<string> FailureMessageShown =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object FailureMessageLock = new();
 
     private sealed record QueuedOcxAction(
         string Kind, string Name, int DispId, object? Value,
@@ -435,11 +450,18 @@ public class VbAxHost : AxHost, IVbControl
 
     public VbAxHost(string clsid, string ocxTypeName,
         string? eventInterfaceId)
+        : this(clsid, ocxTypeName, eventInterfaceId, null, 0) { }
+
+    public VbAxHost(string clsid, string ocxTypeName,
+        string? eventInterfaceId, string? ocxFilePath,
+        int ocxExpectedBitnessBits)
         : base(clsid)
     {
         _clsid = clsid;
         OcxTypeName = ocxTypeName;
         _eventInterfaceId = eventInterfaceId;
+        OcxFilePath = ocxFilePath ?? "";
+        OcxExpectedBitnessBits = ocxExpectedBitnessBits;
     }
 
     /// <summary>Original OCX type name, e.g.
@@ -447,6 +469,25 @@ public class VbAxHost : AxHost, IVbControl
     public string OcxTypeName { get; set; }
 
     public string Clsid => _clsid;
+
+    /// <summary>OCX file the type library came from (generated
+    /// wrappers pass it), named in the runtime missing-OCX
+    /// message + regsvr32 command. Empty when unknown.</summary>
+    public string OcxFilePath { get; set; } = "";
+
+    /// <summary>Expected OCX bitness in bits (32/64, 0 =
+    /// unknown), from the type library at compile time.</summary>
+    public int OcxExpectedBitnessBits { get; set; }
+
+    /// <summary>True after activation failed and this host
+    /// degraded to the runtime placeholder (app keeps running;
+    /// member access is no-op/default).</summary>
+    public bool OcxActivationFailed => _activationFailed;
+
+    /// <summary>Korean end-user failure message (empty until
+    /// activation fails).</summary>
+    public string OcxActivationFailureMessage =>
+        _activationFailureMessage;
 
     public int Index { get; set; } = -1;
 
@@ -604,12 +645,36 @@ public class VbAxHost : AxHost, IVbControl
 
     // ---- OCX creation / failure reporting -------------------------------
 
+    /// <summary>Sentinel returned by EnsureOcx after a runtime
+    /// activation failure: interface probes (IOleObject,
+    /// ISpecifyPropertyPages, IPersist*) all miss, so verbs /
+    /// property pages / blob paths return empty instead of
+    /// throwing into user code.</summary>
+    private sealed class MissingOcx
+    {
+        public static readonly MissingOcx Instance = new();
+        public override string ToString() => "<missing OCX>";
+    }
+
+    private bool IsDesignTime => !_ambientUserMode ||
+        Site is { DesignMode: true };
+
     /// <summary>The underlying OCX object, created on demand.
-    /// Throws InvalidOperationException with the CLSID, the likely
-    /// cause (not registered / wrong bitness) and the fix when the
-    /// control cannot be created.</summary>
+    /// Design time: throws InvalidOperationException with the
+    /// CLSID/cause/fix (the designer swaps in its placeholder).
+    /// Run time: activation failure degrades to the placeholder
+    /// (Korean message + log, app keeps running) and this
+    /// returns a sentinel instead of throwing — a missing OCX
+    /// must never kill a made program with a raw JIT dialog.</summary>
     public object EnsureOcx()
     {
+        if (_activationFailed)
+        {
+            if (IsDesignTime)
+                throw new InvalidOperationException(
+                    _activationFailureDetail);
+            return MissingOcx.Instance;
+        }
         object? ocx;
         try
         {
@@ -617,10 +682,18 @@ public class VbAxHost : AxHost, IVbControl
             ocx = GetOcx();
         }
         catch (Exception ex)
+            when (ex is not OutOfMemoryException)
         {
-            throw CreationFailure(ex);
+            MarkActivationFailed(ex);
+            if (IsDesignTime) throw CreationFailure(ex);
+            return MissingOcx.Instance;
         }
-        if (ocx is null) throw CreationFailure(null);
+        if (ocx is null)
+        {
+            MarkActivationFailed(null);
+            if (IsDesignTime) throw CreationFailure(null);
+            return MissingOcx.Instance;
+        }
         if (!_ocxCreated)
         {
             _ocxCreated = true;
@@ -629,8 +702,354 @@ public class VbAxHost : AxHost, IVbControl
         return ocx;
     }
 
+    private AxBitness ExpectedBitness =>
+        OcxExpectedBitnessBits switch
+        {
+            32 => AxBitness.X86,
+            64 => AxBitness.X64,
+            _ => AxBitness.Unknown,
+        };
+
+    /// <summary>Record an activation failure once: compose the
+    /// Korean user message + English log detail, report the
+    /// detail (diagnostics + Trace), paint as placeholder, and
+    /// schedule the one-time (per CLSID) message dialog at run
+    /// time. Never throws.</summary>
+    private void MarkActivationFailed(Exception? inner,
+        int? hresultOverride = null)
+    {
+        if (_activationFailed) return;
+        _activationFailed = true;
+        _ocxCreated = false;
+        try
+        {
+            var server = RegisteredServer(_clsid);
+            var hresult = hresultOverride ??
+                          AxActivation.ExtractHResult(inner);
+            _activationFailureHResult = hresult;
+            _activationFailureDetail =
+                AxActivation.ComposeCreationFailure(
+                    DisplayName(), _clsid,
+                    PeBitness.CurrentProcess, server, hresult,
+                    inner?.Message);
+            _activationFailureMessage =
+                AxActivation.ComposeRuntimeFailureKorean(
+                    Name, OcxTypeName, _clsid,
+                    OcxFilePath.Length > 0 ? OcxFilePath : null,
+                    ExpectedBitness, PeBitness.CurrentProcess,
+                    server, hresult, inner?.Message);
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            // Diagnosis itself must never take the app down.
+            _activationFailureDetail =
+                $"Cannot create {DisplayName()} (CLSID {_clsid}): " +
+                (inner?.Message ?? "activation failed") +
+                $" (diagnosis failed: {ex.Message})";
+            _activationFailureMessage =
+                "ActiveX 컨트롤을 불러올 수 없습니다.\n\n" +
+                $"컨트롤: {DisplayName()}\nCLSID: {_clsid}\n\n" +
+                "OCX를 제공하는 제품을 설치하거나 regsvr32로 " +
+                "등록하세요. 이 컨트롤은 자리표시자로 표시되며 " +
+                "프로그램은 계속 실행됩니다.";
+        }
+        ReportDiagnostic("ActiveX: " + _activationFailureDetail);
+        System.Diagnostics.Trace.WriteLine(
+            "[VB7] " + _activationFailureDetail);
+        if (inner is not null)
+            System.Diagnostics.Trace.WriteLine(
+                "[VB7] activation exception: " + inner);
+        TabStop = false;
+        if (IsHandleCreated) Invalidate();
+        if (!IsDesignTime)
+        {
+            _failureMessagePending = true;
+            ScheduleFailureMessage();
+        }
+    }
+
+    private void ScheduleFailureMessage()
+    {
+        if (!_failureMessagePending || IsDesignTime) return;
+        Control? host = IsHandleCreated ? this
+            : Parent is { IsHandleCreated: true } parent
+                ? parent : null;
+        if (host is null) return; // OnHandleCreated retries
+        _failureMessagePending = false;
+        try
+        {
+            host.BeginInvoke(new Action(ShowFailureMessage));
+        }
+        catch (Exception ex)
+            when (ex is InvalidOperationException or
+                       System.ComponentModel.InvalidAsynchronousStateException)
+        {
+            _failureMessagePending = true;
+        }
+    }
+
+    private void ShowFailureMessage()
+    {
+        lock (FailureMessageLock)
+        {
+            // One dialog per CLSID per process: a form full of
+            // the same missing OCX must not stack dialogs; every
+            // instance still paints its placeholder + logs.
+            if (!FailureMessageShown.Add(_clsid)) return;
+        }
+        try
+        {
+            MessageBox.Show(FindForm(), _activationFailureMessage,
+                "ActiveX 컨트롤 오류", MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            ReportDiagnostic(
+                "ActiveX: failure message dialog failed: " +
+                ex.Message.Split('\n')[0]);
+        }
+    }
+
+    // Non-virtual Control method calls, for the placeholder
+    // state: AxHost overrides (CreateHandle/WndProc/
+    // OnVisibleChanged/OnHandleDestroyed/Dispose) drive OLE
+    // state transitions that re-attempt creation and throw
+    // again. Once activation failed, this host is a plain
+    // Control window and must use Control's implementations.
+    private delegate void WndProcDelegate(Control control,
+        ref Message message);
+
+    private static readonly Action<Control> PlainCreateHandle =
+        BuildPlainCall<Action<Control>>("CreateHandle",
+            typeof(void), Type.EmptyTypes,
+            il => il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0));
+    private static readonly WndProcDelegate PlainWndProc =
+        BuildPlainCall<WndProcDelegate>("WndProc", typeof(void),
+            new[] { typeof(Message).MakeByRefType() },
+            il =>
+            {
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+            });
+    private static readonly Action<Control, EventArgs>
+        PlainOnVisibleChanged =
+            BuildPlainCall<Action<Control, EventArgs>>(
+                "OnVisibleChanged", typeof(void),
+                new[] { typeof(EventArgs) },
+                il =>
+                {
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+                });
+    private static readonly Action<Control, EventArgs>
+        PlainOnHandleDestroyed =
+            BuildPlainCall<Action<Control, EventArgs>>(
+                "OnHandleDestroyed", typeof(void),
+                new[] { typeof(EventArgs) },
+                il =>
+                {
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+                });
+    private static readonly Action<Control, EventArgs>
+        PlainOnHandleCreated =
+            BuildPlainCall<Action<Control, EventArgs>>(
+                "OnHandleCreated", typeof(void),
+                new[] { typeof(EventArgs) },
+                il =>
+                {
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+                });
+    private static readonly Action<Control, PaintEventArgs>
+        PlainOnPaint =
+            BuildPlainCall<Action<Control, PaintEventArgs>>(
+                "OnPaint", typeof(void),
+                new[] { typeof(PaintEventArgs) },
+                il =>
+                {
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+                });
+    private static readonly Action<Control, bool> PlainDispose =
+        BuildPlainCall<Action<Control, bool>>("Dispose",
+            typeof(void), new[] { typeof(bool) },
+            il =>
+            {
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+            });
+
+    private static TDelegate BuildPlainCall<TDelegate>(
+        string methodName, Type returnType, Type[] parameters,
+        Action<System.Reflection.Emit.ILGenerator> emitArgs)
+        where TDelegate : Delegate
+    {
+        var method = typeof(Control).GetMethod(methodName,
+            System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic,
+            binder: null, types: parameters, modifiers: null)
+            ?? throw new InvalidOperationException(
+                $"Control.{methodName} not found");
+        var delegateParams = new List<Type> { typeof(Control) };
+        delegateParams.AddRange(parameters);
+        var dynamic = new System.Reflection.Emit.DynamicMethod(
+            "VbAxPlain_" + methodName, returnType,
+            delegateParams.ToArray(), typeof(VbAxHost),
+            skipVisibility: true);
+        var il = dynamic.GetILGenerator();
+        emitArgs(il);
+        // OpCodes.Call (not Callvirt): Control's implementation,
+        // bypassing the AxHost override.
+        il.Emit(System.Reflection.Emit.OpCodes.Call, method);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        return dynamic.CreateDelegate<TDelegate>();
+    }
+
+    /// <summary>Handle creation is where an unregistered OCX
+    /// used to kill the made exe (AxHost.CreateHandle ->
+    /// TransitionUpTo -> CreateInstance -> COMException
+    /// 0x80040154, unhandled during form show). Preflight the
+    /// registration in this process's registry view, catch any
+    /// other activation failure, and fall back to a plain
+    /// Control handle that paints the placeholder.</summary>
+    protected override void CreateHandle()
+    {
+        if (_activationFailed)
+        {
+            PlainCreateHandle(this);
+            return;
+        }
+        if (!_ocxCreated && PreflightActivationFailure() is { } hr)
+        {
+            MarkActivationFailed(null, hr);
+            PlainCreateHandle(this);
+            return;
+        }
+        try
+        {
+            ApplyLicenseKey();
+            base.CreateHandle();
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            MarkActivationFailed(ex);
+            if (!IsHandleCreated) PlainCreateHandle(this);
+        }
+    }
+
+    /// <summary>HRESULT when activation provably cannot succeed
+    /// in this process (no registration in the matching registry
+    /// view, registered file gone, or bitness mismatch), else
+    /// null and AxHost gets its normal attempt. Design time
+    /// skips preflight: the designer's own decision/placeholder
+    /// flow owns that path.</summary>
+    private int? PreflightActivationFailure()
+    {
+        if (IsDesignTime) return null;
+        try
+        {
+            var matchingView =
+                AxActivation.ViewsToProbe(
+                    PeBitness.CurrentProcess)[0];
+            var server = RegisteredServerInView(_clsid,
+                matchingView);
+            if (server is null)
+                return unchecked((int)0x80040154);
+            if (!server.FileExists)
+                return unchecked((int)0x80070002);
+            if (server.ServerBitness != AxBitness.Unknown &&
+                server.ServerBitness != PeBitness.CurrentProcess)
+                return unchecked((int)0x80040154);
+            return null;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            return null; // diagnosis failure: let AxHost try
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (_activationFailed)
+        {
+            PlainWndProc(this, ref m);
+            return;
+        }
+        try
+        {
+            base.WndProc(ref m);
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException &&
+                  !_ocxCreated)
+        {
+            // OLE transition triggered by a window message
+            // (show/activate) failed activation: degrade
+            // instead of unwinding into the message loop.
+            MarkActivationFailed(ex);
+            PlainWndProc(this, ref m);
+        }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (_activationFailed)
+        {
+            PlainOnVisibleChanged(this, e);
+            return;
+        }
+        try { base.OnVisibleChanged(e); }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException &&
+                  !_ocxCreated)
+        {
+            MarkActivationFailed(ex);
+            PlainOnVisibleChanged(this, e);
+        }
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_activationFailed)
+        {
+            PlainOnHandleDestroyed(this, e);
+            return;
+        }
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (!_activationFailed)
+        {
+            base.OnPaint(e);
+            return;
+        }
+        // Runtime placeholder: labeled rectangle, same spirit
+        // as the designer's VbOcxPlaceholder.
+        PlainOnPaint(this, e);
+        using var back = new SolidBrush(SystemColors.ControlLight);
+        e.Graphics.FillRectangle(back, ClientRectangle);
+        ControlPaint.DrawBorder(e.Graphics, ClientRectangle,
+            SystemColors.ControlDark, ButtonBorderStyle.Solid);
+        TextRenderer.DrawText(e.Graphics,
+            AxActivation.ComposePlaceholderLabel(
+                Name, OcxTypeName, _activationFailureHResult),
+            Font, ClientRectangle, SystemColors.GrayText,
+            TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter |
+            TextFormatFlags.WordBreak);
+    }
+
     protected override void AttachInterfaces()
     {
+        if (_activationFailed) return;
         base.AttachInterfaces();
         _ocxCreated = true;
         // Our sinks advise as soon as the object exists, before
@@ -715,20 +1134,45 @@ public class VbAxHost : AxHost, IVbControl
 
     protected override void OnHandleCreated(EventArgs e)
     {
+        if (_activationFailed)
+        {
+            // Plain placeholder handle: Control's
+            // OnHandleCreated (event/accessibility) without
+            // AxHost OCX probing, then schedule the dialog.
+            PlainOnHandleCreated(this, e);
+            ScheduleFailureMessage();
+            Invalidate();
+            return;
+        }
         // Handle creation can trigger OCX creation inside AxHost;
         // the license key must be in place before that.
         ApplyLicenseKey();
         base.OnHandleCreated(e);
-        if (!_ocxCreated && GetOcx() is not null)
+        if (_activationFailed)
         {
-            _ocxCreated = true;
-            FlushQueue();
+            ScheduleFailureMessage();
+            return;
+        }
+        try
+        {
+            if (!_ocxCreated && GetOcx() is not null)
+            {
+                _ocxCreated = true;
+                FlushQueue();
+            }
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            MarkActivationFailed(ex);
+            ScheduleFailureMessage();
         }
     }
 
     private void FlushQueue()
     {
-        if (_flushingQueue || _queue.Count == 0) return;
+        if (_activationFailed || _flushingQueue ||
+            _queue.Count == 0) return;
         _flushingQueue = true;
         // Applying stored design-time state is not a user edit:
         // OnChanged fired by these sets must not dirty the
@@ -864,36 +1308,45 @@ public class VbAxHost : AxHost, IVbControl
     {
         foreach (var view in AxActivation.ViewsToProbe(
                      PeBitness.CurrentProcess))
-        {
-            try
-            {
-                using var root = RegistryKey.OpenBaseKey(
-                    RegistryHive.ClassesRoot,
-                    view == AxRegistryView.Registry32
-                        ? RegistryView.Registry32
-                        : RegistryView.Registry64);
-                using var key = root.OpenSubKey(
-                    $@"CLSID\{clsid}\InprocServer32");
-                if (key?.GetValue(null) is not string raw ||
-                    raw.Length == 0)
-                    continue;
-                var path = AxActivation.NormalizeServerPath(raw);
-                var exists = File.Exists(path);
-                return new AxRegisteredServer(
-                    path, view,
-                    key.GetValue("ThreadingModel") as string,
-                    exists,
-                    exists ? PeBitness.ReadFile(path)
-                           : AxBitness.Unknown);
-            }
-            catch (Exception ex) when (ex is System.Security.SecurityException
-                                           or UnauthorizedAccessException
-                                           or IOException)
-            {
-                // Registry view unavailable: try the other view.
-            }
-        }
+            if (RegisteredServerInView(clsid, view) is { } server)
+                return server;
         return null;
+    }
+
+    /// <summary>Registration facts from ONE registry view (the
+    /// runtime preflight must know whether the view this
+    /// process can actually activate from has the CLSID; the
+    /// other view is diagnostic only).</summary>
+    internal static AxRegisteredServer? RegisteredServerInView(
+        string clsid, AxRegistryView view)
+    {
+        try
+        {
+            using var root = RegistryKey.OpenBaseKey(
+                RegistryHive.ClassesRoot,
+                view == AxRegistryView.Registry32
+                    ? RegistryView.Registry32
+                    : RegistryView.Registry64);
+            using var key = root.OpenSubKey(
+                $@"CLSID\{clsid}\InprocServer32");
+            if (key?.GetValue(null) is not string raw ||
+                raw.Length == 0)
+                return null;
+            var path = AxActivation.NormalizeServerPath(raw);
+            var exists = File.Exists(path);
+            return new AxRegisteredServer(
+                path, view,
+                key.GetValue("ThreadingModel") as string,
+                exists,
+                exists ? PeBitness.ReadFile(path)
+                       : AxBitness.Unknown);
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException
+                                       or UnauthorizedAccessException
+                                       or IOException)
+        {
+            return null; // registry view unavailable
+        }
     }
 
     // ---- late-bound IDispatch -------------------------------------------
@@ -1237,7 +1690,7 @@ public class VbAxHost : AxHost, IVbControl
     /// <summary>Dispid of a member by name (throws VB6-438-style
     /// when absent). Hidden/restricted members resolve too.</summary>
     public int GetDispId(string name) =>
-        ResolveDispId(Dispatch, name, 0);
+        _activationFailed ? 0 : ResolveDispId(Dispatch, name, 0);
 
     public bool TryGetDispId(string name, out int dispid)
     {
@@ -1250,6 +1703,7 @@ public class VbAxHost : AxHost, IVbControl
     /// (creates the OCX; false when it cannot be created).</summary>
     public bool HasMember(string name)
     {
+        if (_activationFailed) return false;
         try { GetDispId(name); return true; }
         catch (InvalidOperationException) { return false; }
     }
@@ -1267,7 +1721,8 @@ public class VbAxHost : AxHost, IVbControl
     /// standard dispids included; -4 is _NewEnum).</summary>
     public object? CallMemberByDispId(int dispid, object?[] args,
         int[]? vtHints = null) =>
-        InvokeDispatchCore(Dispatch, DisplayName(),
+        _activationFailed ? null
+        : InvokeDispatchCore(Dispatch, DisplayName(),
             "dispid " + dispid, dispid, DispatchFlags.Method, args,
             vtHints);
 
@@ -1280,7 +1735,8 @@ public class VbAxHost : AxHost, IVbControl
 
     public object? GetMemberByDispId(int dispid,
         params object?[] indexArgs) =>
-        InvokeDispatchCore(Dispatch, DisplayName(),
+        _activationFailed ? null
+        : InvokeDispatchCore(Dispatch, DisplayName(),
             "dispid " + dispid, dispid,
             DispatchFlags.PropertyGet, indexArgs, null);
 
@@ -1337,6 +1793,7 @@ public class VbAxHost : AxHost, IVbControl
     public void SetMemberByDispId(int dispid, object? value,
         int vtHint = 0, bool byRef = false)
     {
+        if (_activationFailed) return;
         var args = new object?[] { value };
         InvokeDispatchCore(Dispatch, DisplayName(),
             "dispid " + dispid, dispid,
@@ -1367,6 +1824,8 @@ public class VbAxHost : AxHost, IVbControl
     /// the control is not enumerable.</summary>
     public System.Collections.IEnumerator GetOcxEnumerator()
     {
+        if (_activationFailed)
+            return Array.Empty<object?>().GetEnumerator();
         var result = CallMemberByDispId(-4, Array.Empty<object?>());
         return VbAxEnumerator.FromObject(result, DisplayName());
     }
@@ -2526,10 +2985,17 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     private object? InvokeDispatch(string name, int dispid,
-        DispatchFlags flags, object?[] args, int[]? vtHints) =>
-        InvokeDispatchCore(Dispatch, DisplayName(), name,
-            ResolveDispId(Dispatch, name, dispid), flags, args,
+        DispatchFlags flags, object?[] args, int[]? vtHints)
+    {
+        // Runtime placeholder: member access is no-op/default
+        // (generated facades convert null to 0/""/False).
+        if (_activationFailed) return null;
+        var dispatch = Dispatch; // may degrade via EnsureOcx
+        if (_activationFailed) return null;
+        return InvokeDispatchCore(dispatch, DisplayName(), name,
+            ResolveDispId(dispatch, name, dispid), flags, args,
             vtHints);
+    }
 
     /// <summary>Shared IDispatch invoke (host + VbComObject):
     /// VARIANT marshaling with type-library hints, ByRef write-back
@@ -3188,7 +3654,11 @@ public class VbAxHost : AxHost, IVbControl
                     subscribe: false);
             _ambientParent = null;
         }
-        base.Dispose(disposing);
+        // Placeholder state: Control.Dispose only — AxHost
+        // disposal drives OLE transitions on a control that
+        // never activated.
+        if (_activationFailed) PlainDispose(this, disposing);
+        else base.Dispose(disposing);
     }
 
     // ---- COM interop ---------------------------------------------------------
@@ -3839,10 +4309,17 @@ public class VbComObject : IDisposable
     /// server fails with a clear message at use, like VB6.</summary>
     public VbComObject(string clsid, string typeName = "",
         string? eventInterfaceId = null)
+        : this(clsid, typeName, eventInterfaceId, null, 0) { }
+
+    public VbComObject(string clsid, string typeName,
+        string? eventInterfaceId, string? ocxFilePath,
+        int ocxExpectedBitnessBits)
     {
         Clsid = clsid;
         TypeName = typeName;
         EventInterfaceId = eventInterfaceId;
+        OcxFilePath = ocxFilePath ?? "";
+        OcxExpectedBitnessBits = ocxExpectedBitnessBits;
     }
 
     /// <summary>Wrap an existing COM dispatch object (returned by
@@ -3860,6 +4337,8 @@ public class VbComObject : IDisposable
     public string Clsid { get; }
     public string TypeName { get; }
     public string? EventInterfaceId { get; }
+    public string OcxFilePath { get; set; } = "";
+    public int OcxExpectedBitnessBits { get; set; }
 
     /// <summary>Generic event notification (dispid + boxed args);
     /// generated wrappers override OnComEvent for typed events.</summary>

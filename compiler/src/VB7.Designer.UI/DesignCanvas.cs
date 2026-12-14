@@ -1732,6 +1732,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // Back/ForeColor/Font sync from the parent form
             // client area / container on siting (VbAxHost).
             host.Name = control.Name;
+            host.OcxFilePath = model.Library.Path ?? "";
+            host.OcxExpectedBitnessBits =
+                model.Library.Bitness switch
+                {
+                    VB7.Compiler.ActiveX.AxBitness.X86 => 32,
+                    VB7.Compiler.ActiveX.AxBitness.X64 or
+                    VB7.Compiler.ActiveX.AxBitness.Arm64 => 64,
+                    _ => 0,
+                };
             host.AmbientDisplayName = control.Name;
             host.AmbientUserMode = false;
             // Bindable-property / data-change notifications from

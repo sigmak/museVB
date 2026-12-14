@@ -363,10 +363,21 @@ public static class AxWrapperGenerator
         var eventIid = coclass.EventInterfaceId == Guid.Empty
             ? "null"
             : StrLit(coclass.EventInterfaceId.ToString("B"));
+        // OCX file + bitness ride along so a made program on a
+        // PC without the OCX can name the file and the matching
+        // regsvr32 in its Korean missing-OCX message.
+        var ocxBits = library.Bitness switch
+        {
+            AxBitness.X86 => 32,
+            AxBitness.X64 or AxBitness.Arm64 => 64,
+            _ => 0,
+        };
         sb.AppendLine($"        public {className}() : base(" +
                       $"{StrLit(coclass.Clsid.ToString("B"))}, " +
                       $"{StrLit(library.Name + "." + coclass.Name)}, " +
-                      $"{eventIid}) {{ }}");
+                      $"{eventIid}, " +
+                      $"{StrLit(library.Path ?? "")}, " +
+                      $"{ocxBits}) {{ }}");
         if (!isControl)
         {
             sb.AppendLine($"        public {className}(object dispatch) " +
@@ -927,6 +938,8 @@ public static class AxWrapperGenerator
             "CreateControl", "Update", "Invalidate", "Select",
             "GetOcx", "OcxState", "ContainingControl", "EditMode",
             "Index", "OcxTypeName", "Clsid", "OcxLicenseKey",
+            "OcxFilePath", "OcxExpectedBitnessBits",
+            "OcxActivationFailed", "OcxActivationFailureMessage",
             "AmbientUserMode", "AmbientLocaleId",
             "AmbientDisplayName", "AmbientBackColor",
             "AmbientForeColor", "AmbientFont",

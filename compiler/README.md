@@ -99,6 +99,9 @@ publish\ide\VB7.IDE.exe ..\examples\01-Calculator\Calculator.vbp
 # 배포 형태 바꾸기 (기본 framework; 나머지는 빌드 시 SDK 필요):
 dotnet src/vb7c/bin/Release/net10.0/vb7c.dll ../examples/01-Calculator/Calculator.vbp /tmp/vb7out --deploy single-file
 dotnet src/vb7c/bin/Release/net10.0/vb7c.dll ../examples/01-Calculator/Calculator.vbp /tmp/vb7out --deploy self-contained-compressed
+# 설치 패키지 (OCX 등록 포함, 대상 PC에서 install.bat 실행):
+dotnet src/vb7c/bin/Release/net10.0/vb7c.dll Project1.vbp bin --setup
+# IDE: Build > Make Setup Package… (상세: DEPLOYMENT.md)
 # IDE 프로젝트 속성에서 고르면 .vbp에 VB7Deploy=<모드>로 저장된다.
 # 릴리스 패키지:
 ./package-release.sh        # release/VB7-v0.2.0-win-x64.zip
@@ -303,7 +306,7 @@ File.WriteAllText("a.txt", names(0))
   162,304 bytes + `VB7.Designer.dll` 56,832 + `VB7.Designer.Core.dll`
   54,272. 폴더 전체는 약 11.4MB인데 대부분 Roslyn(9.7MB, 컴파일러
   코어 참조 때문)이다.
-- IdeCheck 95/95: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
+- IdeCheck 97/97: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
   보존, 새 프로젝트 템플릿 WinForms 컴파일, 폼/모듈/클래스 추가·
   삭제·이름 변경(파일+.vbp+Attribute 동시), 시작 폼/프로젝트 속성,
   Save All 후 재열기, 토크나이저(무손실, 겹따옴표 문자열, &H),
@@ -723,6 +726,14 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   Events로), Esc 또는 바깥 클릭으로 나가면 스냅샷 diff
   동기화(undo 1단계)로 저장된다. **런타임(F5/만든 exe)에서는
   제한 없이 전부 동작한다**.
+- **OCX 미설치 PC에서 만든 exe 실행 (2026-12-14)**: 등록되지
+  않은 OCX 때문에 원시 JIT COMException(0x80040154) 대화상자로
+  죽지 않는다. 활성화 실패를 잡아 컨트롤 이름/타입, CLSID,
+  OCX 파일, 프로그램·OCX 비트수, 비트수에 맞는 regsvr32
+  명령을 적은 한글 안내를 한 번(CLSID당) 보여주고, 컨트롤
+  자리에는 이름이 적힌 자리표시자를 그리며, 속성/메서드
+  접근은 기본값/무동작으로 처리해 프로그램은 계속 실행된다.
+  상세 진단은 로그(Diagnostics/Trace)에 남는다.
 - **비트수 결정 (명시적)**: 대부분의 레거시 OCX는 32비트이고
   64비트 프로세스는 32비트 OCX를 인프로세스로 호스팅할 수 없다.
   32비트 OCX를 쓰는 프로젝트의 만든 exe는 **win-x86**을
