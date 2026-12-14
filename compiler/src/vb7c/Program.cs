@@ -610,10 +610,23 @@ static async Task PublishDeployment(DeploymentMode deploy,
                 Path.Combine(tempDir, fileName), bytes);
             embedded.Add((logicalName, fileName));
         }
+        // Exe icon via ApplicationIcon: the SDK stamps it into
+        // the apphost before bundling. Post-publish stamping of a
+        // single-file exe appended a .rsrc section after the
+        // bundle overlay and Windows refused the exe ("This app
+        // can't run on your PC", F1Book win-x86, 2026-12-14).
+        string? applicationIcon = null;
+        if (exeIcon is not null)
+        {
+            applicationIcon = "vb7-app.ico";
+            await File.WriteAllBytesAsync(
+                Path.Combine(tempDir, applicationIcon), exeIcon);
+        }
         await File.WriteAllTextAsync(projectPath,
             DeploymentPublish.ProjectXml(
                 assemblyName, runtimeDll, winFormsDll,
-                referenceAssemblies, runtimeId, embedded, usesAdo));
+                referenceAssemblies, runtimeId, embedded, usesAdo,
+                applicationIcon));
 
         var start = new ProcessStartInfo(dotnet)
         {
@@ -654,14 +667,29 @@ static async Task PublishDeployment(DeploymentMode deploy,
             fileCount++;
         }
         var exePath = Path.Combine(outDir, assemblyName + ".exe");
-        // The SDK stamps the publish apphost from the assembly
-        // attributes, but with InternalName/OriginalFilename =
-        // "<name>.dll"; re-stamp so the exe the user right-clicks
-        // carries the project version info under its final name.
-        // The resource tree (manifest included) is preserved and
-        // the single-file bundle overlay is never moved.
-        PeVersionResource.StampFile(exePath, version, exeFileName,
-            assemblyName, exeIcon);
+        // The SDK already stamped icon (ApplicationIcon above)
+        // and version info (assembly attributes in the generated
+        // C#) into the apphost before bundling, but with
+        // InternalName/OriginalFilename = "<name>.dll". Patch
+        // those two strings in place so the exe the user
+        // right-clicks carries its final name — same file length,
+        // no section appended after the single-file bundle
+        // (that produced an exe Windows would not run). Only a
+        // publish output with no version resource at all (and no
+        // bundle) falls back to full stamping.
+        var exeBytes = await File.ReadAllBytesAsync(exePath);
+        if (PeVersionResource.TryRead(exeBytes) is not null)
+        {
+            await File.WriteAllBytesAsync(exePath,
+                PeVersionResource.PatchVersionFileNames(
+                    exeBytes, exeFileName));
+        }
+        else if (!PeVersionResource.HasSingleFileBundle(
+                     exeBytes, out _))
+        {
+            PeVersionResource.StampFile(exePath, version,
+                exeFileName, assemblyName, exeIcon);
+        }
         Console.WriteLine($"compiled:  {exePath}  " +
                           $"{new FileInfo(exePath).Length:N0} bytes");
         Console.WriteLine($"deploy:    {deploy.CliName()}  " +

@@ -25,13 +25,22 @@ namespace VB7.Compiler;
 // the project VersionInfo, rebuild the PE resource tree preserving
 // every existing non-version resource (manifest, icons, ...), and
 // either overwrite the existing .rsrc section in place when the new
-// tree fits (publish output; the single-file bundle overlay after
-// the sections is never moved) or append a new .rsrc section at EOF
-// (framework apphost, which has header room for one more section
-// header). Appending after a single-file bundle is safe: the bundle
-// header offset is embedded in the host and does not move. This
-// keeps framework Make SDK-free and fast — no publish step, no
-// external rcedit binary.
+// tree fits or append a new .rsrc section at EOF (framework
+// apphost, which has header room for one more section header).
+// Appending after a single-file bundle is NOT safe, despite the
+// bundle header offset being embedded in the host: the publish
+// apphost's .rsrc holds a ~1.2MB RCDATA, so a version+icon tree
+// never fits in place, the append path added a section whose raw
+// data sits after the ~100MB bundle overlay, and Windows refused
+// the result ("This app can't run on your PC", F1Book win-x86
+// self-contained-single-file, 2026-12-14). Publish modes therefore
+// let the SDK stamp icon/version before bundling (ApplicationIcon
+// + assembly attributes) and only patch InternalName /
+// OriginalFilename in place afterwards (PatchVersionFileNames);
+// Stamp refuses the append path for a bundled exe instead of
+// silently producing one Windows will not run. This keeps
+// framework Make SDK-free and fast — no publish step, no external
+// rcedit binary.
 //
 // An Authenticode signature, if present, is removed (stamping
 // invalidates it anyway); VB7-produced exes are unsigned.
@@ -127,6 +136,15 @@ public static class PeVersionResource
         }
         else
         {
+            if (HasSingleFileBundle(pe, out _))
+                throw new CompileException(
+                    "Cannot stamp version info: this exe carries a " +
+                    ".NET single-file bundle and the new resource " +
+                    "tree does not fit the existing .rsrc section; " +
+                    "appending a section after the bundle produces " +
+                    "an exe Windows refuses to run. Stamp the icon " +
+                    "and version at publish time instead " +
+                    "(ApplicationIcon + assembly attributes).");
             // Append path: existing resource data stays where it
             // is (data entries keep pointing at its RVA); only the
             // directory tree + new version/icon blobs are written.
@@ -146,6 +164,131 @@ public static class PeVersionResource
         File.WriteAllBytes(path,
             Stamp(File.ReadAllBytes(path), version, fileName,
                 assemblyName, icon));
+
+    // SHA-256(".net core bundle\n") marker in every apphost; the
+    // 8 bytes before it hold the bundle header file offset (0 in a
+    // plain apphost).
+    private static readonly byte[] BundleMarker =
+    {
+        0x8B, 0x12, 0x02, 0xB9, 0x6A, 0x61, 0x20, 0x38,
+        0x72, 0x7B, 0x93, 0x02, 0x14, 0xD7, 0xA0, 0x32,
+        0x13, 0xF5, 0xB9, 0xE6, 0xEF, 0xAE, 0x33, 0x18,
+        0xEE, 0x3B, 0x2D, 0xCE, 0x24, 0xB3, 0x6A, 0xAE,
+    };
+
+    /// <summary>True when the PE carries a .NET single-file bundle
+    /// (marker present with a plausible non-zero header offset).
+    /// The marker bytes can also occur inside bundled assemblies,
+    /// so candidates are validated against the header shape.</summary>
+    public static bool HasSingleFileBundle(byte[] pe,
+        out long bundleHeaderOffset)
+    {
+        bundleHeaderOffset = 0;
+        for (var i = 8; i + BundleMarker.Length <= pe.Length; i++)
+        {
+            if (pe[i] != BundleMarker[0] ||
+                !pe.AsSpan(i, BundleMarker.Length)
+                    .SequenceEqual(BundleMarker))
+                continue;
+            var offset = BitConverter.ToInt64(pe, i - 8);
+            if (offset <= 0 || offset + 16 > pe.Length) continue;
+            var major = BitConverter.ToUInt32(pe, (int)offset);
+            var fileCount = BitConverter.ToInt32(pe, (int)offset + 8);
+            if (major is >= 1 and <= 6 && fileCount > 0)
+            {
+                bundleHeaderOffset = offset;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Patch InternalName/OriginalFilename in the existing
+    /// VERSIONINFO blob in place (same file length, no section or
+    /// overlay movement) — the only post-publish edit that is safe
+    /// on a single-file bundle. The SDK stamps those two strings
+    /// as "&lt;name&gt;.dll"; the exe the user right-clicks should
+    /// carry its final name. A value is rewritten only when the
+    /// new name fits the old value's character count (the usual
+    /// .dll -&gt; .exe case is exactly the same length); otherwise
+    /// it is left as the SDK wrote it. Returns the patched copy,
+    /// or the input unchanged when there is no version resource.</summary>
+    public static byte[] PatchVersionFileNames(byte[] pe,
+        string fileName)
+    {
+        PeImage image;
+        List<ResourceEntry> entries;
+        try
+        {
+            image = PeImage.Parse(pe);
+            entries = image.ReadResources();
+        }
+        catch (CompileException)
+        {
+            return pe;
+        }
+        var versionEntry = entries.FirstOrDefault(
+            e => e.TypeId == RtVersion);
+        if (versionEntry is null) return pe;
+        var bytes = (byte[])pe.Clone();
+        var blobOffset = image.ResourceDataOffset(versionEntry);
+        PatchVersionNode(bytes, blobOffset,
+            blobOffset + versionEntry.Data.Length, fileName);
+        image.WriteChecksum(bytes);
+        return bytes;
+    }
+
+    /// <summary>Patch a PE file's version file names on disk.</summary>
+    public static void PatchVersionFileNamesFile(string path,
+        string fileName) =>
+        File.WriteAllBytes(path,
+            PatchVersionFileNames(File.ReadAllBytes(path), fileName));
+
+    private static void PatchVersionNode(byte[] data, int offset,
+        int end, string fileName)
+    {
+        if (offset + 6 > end) return;
+        var length = BitConverter.ToUInt16(data, offset);
+        var valueLength = BitConverter.ToUInt16(data, offset + 2);
+        var nodeEnd = Math.Min(end, offset + length);
+        var keyStart = offset + 6;
+        var keyEnd = keyStart;
+        while (keyEnd + 1 < nodeEnd &&
+               BitConverter.ToUInt16(data, keyEnd) != 0)
+            keyEnd += 2;
+        var key = Encoding.Unicode.GetString(
+            data, keyStart, Math.Max(0, keyEnd - keyStart));
+        var valueStart = Align4(keyEnd + 2);
+        var valueBytes = key == "VS_VERSION_INFO" ||
+                         key == "Translation"
+            ? valueLength
+            : valueLength * 2;
+        if ((key == "InternalName" || key == "OriginalFilename") &&
+            valueLength > 0 &&
+            valueStart + valueBytes <= nodeEnd)
+        {
+            // valueLength counts WCHARs including the terminator.
+            var capacity = valueLength - 1;
+            if (fileName.Length <= capacity)
+            {
+                var value = Encoding.Unicode.GetBytes(
+                    fileName + "\0");
+                Array.Clear(data, valueStart, valueBytes);
+                value.CopyTo(data, valueStart);
+                BitConverter.GetBytes(
+                        (ushort)(fileName.Length + 1))
+                    .CopyTo(data, offset + 2);
+            }
+        }
+        var child = Align4(valueStart + valueBytes);
+        while (child + 6 <= nodeEnd)
+        {
+            var childLength = BitConverter.ToUInt16(data, child);
+            if (childLength < 6) break;
+            PatchVersionNode(data, child, nodeEnd, fileName);
+            child += Align4(childLength);
+        }
+    }
 
     /// <summary>Read the icon resources back, or null when the PE
     /// has no RT_GROUP_ICON. Used by the checks to verify the
@@ -825,6 +968,11 @@ public static class PeVersionResource
                 $"Cannot stamp version info: RVA 0x{rva:X} is not in " +
                 "any section.");
         }
+
+        /// <summary>File offset of a resource entry's data (for
+        /// in-place patches that must not move anything).</summary>
+        public int ResourceDataOffset(ResourceEntry entry) =>
+            RvaToOffset(_bytes, entry.ExistingRva);
 
         public List<ResourceEntry> ReadResources()
         {

@@ -423,7 +423,12 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       되고 64비트 IDE에서 실제 컨트롤이 그려진다. 32+64 혼합
       프로젝트는 명확한 컴파일 오류로 멈춘다
 - [ ] publish 배포 형태(single-file/self-contained)도 win-x86으로
-      퍼블리시되어 OCX 프로젝트가 동작한다. framework Make에서
+      퍼블리시되어 OCX 프로젝트가 동작한다. 특히 32비트 OCX
+      (F1Book/TTF16) self-contained-single-file exe가
+      "현재 PC에서는 이 앱을 실행할수 없습니다" 없이 실행된다
+      (2026-12-14 회귀: 번들 뒤 .rsrc 섹션 append가 원인,
+      아이콘은 ApplicationIcon으로 publish 시점에 스탬핑).
+      framework Make에서
       win-x86 apphost 팩이 없으면 안내 오류가 뜨고,
       `dotnet publish -r win-x86` 한 번 뒤에는 된다
 - [ ] 디자이너에서 실제 OCX 표면을 클릭해 선택/이동/크기 조절이
