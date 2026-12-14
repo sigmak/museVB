@@ -1043,6 +1043,33 @@ Check("activex: .frx property bag round-trip + frm bridge", () =>
     Assert(OleObjectBlob.Candidates(payload)[0]
                .SequenceEqual(payload),
         "raw VB7 blob tried as-is");
+
+    // Persistence fallback forms (fpSpread stream Save E_FAIL,
+    // 2026-12-14): IPersistStorage compound files are
+    // recognised raw or VB6-prefixed; IPersistFile vendor
+    // bytes are VB7-tagged so load routes them back to
+    // IPersistFile, never to the stream.
+    var compound = new byte[]
+        { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 1, 2 };
+    Assert(OleObjectBlob.IsCompoundFile(compound),
+        "compound file recognised");
+    Assert(OleObjectBlob.CompoundPayload(
+               BitConverter.GetBytes(compound.Length)
+                   .Concat(compound).ToArray())!
+               .SequenceEqual(compound),
+        "prefixed compound payload stripped");
+    Assert(!OleObjectBlob.IsCompoundFile(payload),
+        "stream payload is not compound");
+    var wrapped = OleObjectBlob.WrapFileState(payload);
+    Assert(OleObjectBlob.UnwrapFileState(wrapped)!
+               .SequenceEqual(payload),
+        "IPersistFile state round-trips through tag");
+    Assert(OleObjectBlob.UnwrapFileState(payload) is null,
+        "untagged blob is not file state");
+    Assert(OleObjectBlob.Fingerprint(payload) !=
+           OleObjectBlob.Fingerprint(compound) &&
+           OleObjectBlob.Fingerprint(null) == "none",
+        "blob fingerprints distinguish content");
 });
 
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>

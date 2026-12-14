@@ -3112,11 +3112,33 @@ public class VbAxHost : AxHost, IVbControl
 
     // ---- design-time state (.frx OleObjectBlob / Font) -------------------
 
-    /// <summary>Load an opaque VB6 OleObjectBlob (.frx) into the
-    /// control through IPersistStreamInit/IPersistStream — the
-    /// interface the blob was persisted through. Failure is a clear
-    /// error naming the control (the blob may belong to another
-    /// version), never a silent ignore.</summary>
+    // Persisted-state capture/load (OleObjectBlob). A sheet
+    // OCX's document state is NOT always behind
+    // IPersistStreamInit: fpSpread refuses stream Save with
+    // E_FAIL (0x80004005, clear-dirty retry included — user log
+    // 2026-12-14, 148 write-only cell properties whose state
+    // exists only in persisted form), and workbook controls
+    // (F1Book) keep the sheet behind IPersistStorage /
+    // IPersistFile while the stream holds properties only.
+    // Capture therefore tries, in order, IPersistStorage,
+    // IPersistStreamInit/IPersistStream, IPersistFile (the
+    // designer then falls back to IPersistPropertyBag), and
+    // EVERY attempt is logged with its HRESULT + byte count +
+    // fingerprint so the Output log shows exactly which
+    // interface carried (or refused) the state. Load mirrors
+    // it: VB7-tagged file state, compound-file storage state,
+    // stream candidates (genuine VB6 length prefix stripped),
+    // then storage/file attempts on the raw bytes.
+
+    private void PersistLog(string line) =>
+        ReportDiagnostic($"ActiveX: {DisplayName()} persist: {line}");
+
+    private static string Hr(int hr) => $"HRESULT 0x{hr:X8}";
+
+    /// <summary>Load persisted design-time state (.frx
+    /// OleObjectBlob) through whichever persistence interface
+    /// the blob came from. Failure is a clear error naming
+    /// every attempt, never a silent ignore.</summary>
     public void LoadOcxBlob(byte[] blob)
     {
         if (!_ocxCreated)
@@ -3126,113 +3148,361 @@ public class VbAxHost : AxHost, IVbControl
             return;
         }
         var ocx = EnsureOcx();
-        if (ocx is not IPersistStreamInit &&
-            ocx is not IPersistStream)
-            throw new InvalidOperationException(
-                $"{DisplayName()} does not implement " +
-                "IPersistStreamInit/IPersistStream, so its .frx " +
-                "OleObjectBlob cannot be loaded; the text " +
-                "properties in the .frm still apply.");
-        // Genuine VB6 .frx entries are length-prefixed; the
-        // persist stream expects the payload only. Try the
-        // candidate payloads (OleObjectBlob.Candidates) on fresh
-        // streams — feeding F1Book the prefixed slice left its
-        // design-time sheet blank instead of showing the loaded
-        // Excel form exactly as VB6 saved it (2026-12-14).
         var failures = new List<string>();
-        foreach (var candidate in OleObjectBlob.Candidates(blob))
+        PersistLog(
+            $"load {OleObjectBlob.Fingerprint(blob)}; interfaces: " +
+            $"storage={ocx is IPersistStorage} " +
+            $"streamInit={ocx is IPersistStreamInit} " +
+            $"stream={ocx is IPersistStream} " +
+            $"propertyBag={ocx is IPersistPropertyBag} " +
+            $"file={ocx is IPersistFile}");
+
+        // VB7-tagged IPersistFile state.
+        if (OleObjectBlob.UnwrapFileState(blob) is { } fileBytes)
         {
-            var stream = CreateStreamOnHGlobal(IntPtr.Zero, true,
-                out var streamObject);
-            if (stream < 0 || streamObject is null)
-                throw new InvalidOperationException(
-                    $"{DisplayName()}: cannot create a stream for " +
-                    "the .frx OleObjectBlob.");
-            try
+            if (TryLoadPersistFile(ocx, fileBytes, failures))
+                return;
+            throw LoadFailure(failures);
+        }
+        // Compound-file state goes to IPersistStorage first:
+        // feeding it to the stream is what left F1Book blank.
+        if (OleObjectBlob.CompoundPayload(blob) is { } compound &&
+            TryLoadPersistStorage(ocx, compound, failures))
+            return;
+        // Stream candidates (VB6 length prefix stripped first).
+        if (ocx is IPersistStreamInit or IPersistStream)
+        {
+            foreach (var candidate in
+                     OleObjectBlob.Candidates(blob))
             {
-                var hr = StreamWrite(streamObject, candidate,
-                    out _);
-                if (hr >= 0)
-                {
-                    streamObject.Seek(0, 0, out _);
-                    hr = ocx is IPersistStreamInit persistInit
-                        ? persistInit.Load(streamObject)
-                        : ((IPersistStream)ocx).Load(streamObject);
-                }
-                if (hr >= 0)
-                {
-                    if (candidate.Length != blob.Length)
-                        ReportDiagnostic(
-                            $"ActiveX: {DisplayName()} .frx " +
-                            "OleObjectBlob loaded " +
-                            $"({candidate.Length} of {blob.Length} " +
-                            "bytes; VB6 length prefix stripped).");
-                    return;
-                }
+                var hr = LoadStreamCandidate(ocx, candidate);
+                PersistLog(
+                    $"IPersistStream.Load {candidate.Length} " +
+                    $"bytes -> {Hr(hr)}");
+                if (hr >= 0) return;
                 failures.Add(
-                    $"{candidate.Length} bytes: HRESULT " +
-                    $"0x{hr:X8}");
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(streamObject);
+                    $"IPersistStream.Load {candidate.Length} " +
+                    $"bytes {Hr(hr)}");
             }
         }
-        throw new InvalidOperationException(
-            $"{DisplayName()}: loading the .frx OleObjectBlob " +
-            $"failed ({string.Join("; ", failures)}); the blob " +
-            "may be from a different version of the control.");
+        else
+            failures.Add("no IPersistStreamInit/IPersistStream");
+        // Last resorts on the raw bytes.
+        if (OleObjectBlob.CompoundPayload(blob) is null &&
+            TryLoadPersistStorage(ocx,
+                OleObjectBlob.Candidates(blob)[0], failures))
+            return;
+        if (TryLoadPersistFile(ocx,
+                OleObjectBlob.Candidates(blob)[0], failures))
+            return;
+        throw LoadFailure(failures);
     }
 
-    /// <summary>Persist the control's design-time state through
-    /// IPersistStreamInit/IPersistStream (the OleObjectBlob the
-    /// designer writes into the .frx). Null when the control does
-    /// not implement persistence.</summary>
+    private InvalidOperationException LoadFailure(
+        List<string> failures) => new(
+        $"{DisplayName()}: loading the .frx OleObjectBlob " +
+        $"failed ({string.Join("; ", failures)}); the blob " +
+        "may be from a different version of the control.");
+
+    private int LoadStreamCandidate(object ocx, byte[] candidate)
+    {
+        var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
+            out var streamObject);
+        if (hr < 0 || streamObject is null) return hr;
+        try
+        {
+            hr = StreamWrite(streamObject, candidate, out _);
+            if (hr < 0) return hr;
+            streamObject.Seek(0, 0, out _);
+            return ocx is IPersistStreamInit persistInit
+                ? persistInit.Load(streamObject)
+                : ((IPersistStream)ocx).Load(streamObject);
+        }
+        finally { Marshal.ReleaseComObject(streamObject); }
+    }
+
+    private bool TryLoadPersistStorage(object ocx, byte[] bytes,
+        List<string> failures)
+    {
+        if (ocx is not IPersistStorage persist)
+        {
+            failures.Add("no IPersistStorage");
+            return false;
+        }
+        var path = TempPersistPath(".ole");
+        try
+        {
+            File.WriteAllBytes(path, bytes);
+            var hr = StgOpenStorage(path, null,
+                StgmRead | StgmShareExclusive, IntPtr.Zero, 0,
+                out var storage);
+            PersistLog($"StgOpenStorage {bytes.Length} bytes " +
+                       $"-> {Hr(hr)}");
+            if (hr < 0 || storage is null)
+            {
+                failures.Add($"StgOpenStorage {Hr(hr)}");
+                return false;
+            }
+            try
+            {
+                hr = persist.Load(storage);
+                PersistLog($"IPersistStorage.Load -> {Hr(hr)}");
+                if (hr >= 0) return true;
+                failures.Add($"IPersistStorage.Load {Hr(hr)}");
+                return false;
+            }
+            finally { Marshal.ReleaseComObject(storage); }
+        }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+            failures.Add("IPersistStorage temp file: " +
+                         ex.Message.Split('\n')[0]);
+            return false;
+        }
+        finally { TryDeleteTemp(path); }
+    }
+
+    private bool TryLoadPersistFile(object ocx, byte[] bytes,
+        List<string> failures)
+    {
+        if (ocx is not IPersistFile persist)
+        {
+            failures.Add("no IPersistFile");
+            return false;
+        }
+        var path = TempPersistPath(".bin");
+        try
+        {
+            File.WriteAllBytes(path, bytes);
+            var hr = persist.Load(path, 0);
+            PersistLog($"IPersistFile.Load {bytes.Length} " +
+                       $"bytes -> {Hr(hr)}");
+            if (hr >= 0) return true;
+            failures.Add($"IPersistFile.Load {Hr(hr)}");
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+            failures.Add("IPersistFile temp file: " +
+                         ex.Message.Split('\n')[0]);
+            return false;
+        }
+        finally { TryDeleteTemp(path); }
+    }
+
+    /// <summary>Capture persisted design-time state through
+    /// the first interface that carries it: IPersistStorage,
+    /// IPersistStreamInit/IPersistStream, IPersistFile. Null
+    /// when the control implements none of them (the designer
+    /// then tries IPersistPropertyBag); throws an aggregate
+    /// naming every HRESULT when interfaces exist but all
+    /// refuse — the fpSpread E_FAIL case must not look like
+    /// "no state".</summary>
     public byte[]? SaveOcxBlob()
     {
         var ocx = EnsureOcx();
-        var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
-            out var streamObject);
-        if (hr < 0 || streamObject is null) return null;
+        var failures = new List<string>();
+        PersistLog(
+            "capture; interfaces: " +
+            $"storage={ocx is IPersistStorage} " +
+            $"streamInit={ocx is IPersistStreamInit} " +
+            $"stream={ocx is IPersistStream} " +
+            $"propertyBag={ocx is IPersistPropertyBag} " +
+            $"file={ocx is IPersistFile}");
+        if (TrySavePersistStorage(ocx, failures) is { } storage)
+            return storage;
+        if (TrySavePersistStream(ocx, failures) is { } stream)
+            return stream;
+        if (TrySavePersistFile(ocx, failures) is { } file)
+            return OleObjectBlob.WrapFileState(file);
+        if (failures.Count == 0) return null;
+        throw new InvalidOperationException(
+            $"{DisplayName()}: saving the OleObjectBlob " +
+            $"failed ({string.Join("; ", failures)}).");
+    }
+
+    private byte[]? TrySavePersistStorage(object ocx,
+        List<string> failures)
+    {
+        if (ocx is not IPersistStorage persist) return null;
+        PersistLog("IPersistStorage.IsDirty -> " +
+                   Hr(persist.IsDirty()));
+        var path = TempPersistPath(".ole");
         try
         {
-            if (ocx is IPersistStreamInit persistInit)
-                hr = persistInit.Save(streamObject, false);
-            else if (ocx is IPersistStream persist)
-                hr = persist.Save(streamObject, false);
-            else
+            var hr = StgCreateDocfile(path,
+                StgmCreate | StgmReadWrite | StgmShareExclusive,
+                0, out var storage);
+            if (hr < 0 || storage is null)
+            {
+                PersistLog($"StgCreateDocfile -> {Hr(hr)}");
+                failures.Add($"StgCreateDocfile {Hr(hr)}");
                 return null;
+            }
+            try
+            {
+                hr = persist.Save(storage, false);
+                PersistLog($"IPersistStorage.Save -> {Hr(hr)}");
+                if (hr >= 0)
+                {
+                    var completed = persist.SaveCompleted(null);
+                    var commit = storage.Commit(0);
+                    PersistLog(
+                        $"IPersistStorage.SaveCompleted -> " +
+                        $"{Hr(completed)}; IStorage.Commit -> " +
+                        Hr(commit));
+                }
+                else
+                    failures.Add(
+                        $"IPersistStorage.Save {Hr(hr)}");
+            }
+            finally { Marshal.ReleaseComObject(storage); }
+            if (hr < 0) return null;
+            var bytes = File.ReadAllBytes(path);
+            PersistLog("IPersistStorage captured " +
+                       OleObjectBlob.Fingerprint(bytes));
+            return bytes.Length > 0 ? bytes : null;
+        }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+            failures.Add("IPersistStorage temp file: " +
+                         ex.Message.Split('\n')[0]);
+            return null;
+        }
+        finally { TryDeleteTemp(path); }
+    }
+
+    private byte[]? TrySavePersistStream(object ocx,
+        List<string> failures)
+    {
+        if (ocx is not IPersistStreamInit &&
+            ocx is not IPersistStream)
+            return null;
+        var isDirty = ocx is IPersistStreamInit init
+            ? init.IsDirty()
+            : ((IPersistStream)ocx).IsDirty();
+        PersistLog("IPersistStream.IsDirty -> " + Hr(isDirty));
+        var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
+            out var streamObject);
+        if (hr < 0 || streamObject is null)
+        {
+            failures.Add($"CreateStreamOnHGlobal {Hr(hr)}");
+            return null;
+        }
+        try
+        {
+            hr = ocx is IPersistStreamInit persistInit
+                ? persistInit.Save(streamObject, false)
+                : ((IPersistStream)ocx).Save(streamObject, false);
+            PersistLog($"IPersistStream.Save(clearDirty=false) " +
+                       $"-> {Hr(hr)}");
             if (hr < 0)
             {
-                // Some controls refuse Save(fClearDirty: false)
-                // (vaSpread 0x80004005): retry once clearing the
-                // dirty flag, the form VB6's container uses.
-                // Truncate first: a partial first write must not
-                // leave trailing bytes after a shorter retry.
+                // Some controls refuse Save(fClearDirty: false);
+                // retry once clearing the dirty flag, the form
+                // VB6's container uses. Truncate first: a
+                // partial first write must not leave trailing
+                // bytes after a shorter retry.
                 streamObject.Seek(0, 0, out _);
                 streamObject.SetSize(0);
                 var retry = ocx is IPersistStreamInit init2
                     ? init2.Save(streamObject, true)
                     : ((IPersistStream)ocx).Save(streamObject,
                         true);
+                PersistLog(
+                    $"IPersistStream.Save(clearDirty=true) " +
+                    $"retry -> {Hr(retry)}");
                 if (retry < 0)
-                    throw new InvalidOperationException(
-                        $"{DisplayName()}: saving the " +
-                        $"OleObjectBlob failed (HRESULT " +
-                        $"0x{hr:X8}; clear-dirty retry " +
-                        $"0x{retry:X8}).");
+                {
+                    failures.Add(
+                        $"IPersistStream.Save {Hr(hr)}; " +
+                        $"clear-dirty retry {Hr(retry)}");
+                    return null;
+                }
             }
             streamObject.Seek(0, 2 /* STREAM_SEEK_END */,
                 out var end);
             var length = (int)end;
             streamObject.Seek(0, 0, out _);
-            return StreamRead(streamObject, length);
+            var bytes = StreamRead(streamObject, length);
+            PersistLog("IPersistStream captured " +
+                       OleObjectBlob.Fingerprint(bytes));
+            return bytes.Length > 0 ? bytes : null;
         }
-        finally
+        finally { Marshal.ReleaseComObject(streamObject); }
+    }
+
+    private byte[]? TrySavePersistFile(object ocx,
+        List<string> failures)
+    {
+        if (ocx is not IPersistFile persist) return null;
+        PersistLog("IPersistFile.IsDirty -> " +
+                   Hr(persist.IsDirty()));
+        var path = TempPersistPath(".bin");
+        try
         {
-            Marshal.ReleaseComObject(streamObject);
+            var hr = persist.Save(path, false);
+            PersistLog($"IPersistFile.Save -> {Hr(hr)}");
+            if (hr >= 0)
+                PersistLog("IPersistFile.SaveCompleted -> " +
+                           Hr(persist.SaveCompleted(path)));
+            else
+            {
+                failures.Add($"IPersistFile.Save {Hr(hr)}");
+                return null;
+            }
+            if (!File.Exists(path))
+            {
+                failures.Add("IPersistFile.Save wrote no file");
+                return null;
+            }
+            var bytes = File.ReadAllBytes(path);
+            PersistLog("IPersistFile captured " +
+                       OleObjectBlob.Fingerprint(bytes));
+            return bytes.Length > 0 ? bytes : null;
+        }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+            failures.Add("IPersistFile temp file: " +
+                         ex.Message.Split('\n')[0]);
+            return null;
+        }
+        finally { TryDeleteTemp(path); }
+    }
+
+    private static string TempPersistPath(string extension) =>
+        Path.Combine(Path.GetTempPath(),
+            "vb7-ocx-" + Guid.NewGuid().ToString("N") + extension);
+
+    private static void TryDeleteTemp(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or
+                                       UnauthorizedAccessException)
+        {
+            // Temp cleanup must never mask the persist result.
         }
     }
+
+    private const uint StgmRead = 0x00000000;
+    private const uint StgmReadWrite = 0x00000002;
+    private const uint StgmShareExclusive = 0x00000010;
+    private const uint StgmCreate = 0x00001000;
+
+    [DllImport("ole32.dll", CharSet = CharSet.Unicode)]
+    private static extern int StgCreateDocfile(string path,
+        uint mode, uint reserved,
+        [MarshalAs(UnmanagedType.Interface)] out IStorage? storage);
+
+    [DllImport("ole32.dll", CharSet = CharSet.Unicode)]
+    private static extern int StgOpenStorage(string path,
+        [MarshalAs(UnmanagedType.Interface)] IStorage? priority,
+        uint mode, IntPtr exclude, uint reserved,
+        [MarshalAs(UnmanagedType.Interface)] out IStorage? storage);
 
     /// <summary>Set a Picture/Icon property from image bytes:
     /// OleLoadPicture builds the StdPicture, putref assigns it.
@@ -3336,9 +3606,22 @@ public class VbAxHost : AxHost, IVbControl
         TrySaveOcxPropertyBag()
     {
         var ocx = EnsureOcx();
-        if (ocx is not IPersistPropertyBag persist) return null;
+        if (ocx is not IPersistPropertyBag persist)
+        {
+            PersistLog("IPersistPropertyBag not implemented");
+            return null;
+        }
         var bag = new CollectingPropertyBag();
         var hr = persist.Save(bag, false, true);
+        PersistLog(
+            $"IPersistPropertyBag.Save(saveAllProperties=true) " +
+            $"-> {Hr(hr)}; {bag.Entries.Count} entries written" +
+            (bag.Entries.Count > 0
+                ? ": " + string.Join(", ",
+                    bag.Entries.Take(12).Select(e => e.Name)) +
+                  (bag.Entries.Count > 12
+                      ? $", +{bag.Entries.Count - 12} more" : "")
+                : ""));
         if (hr < 0)
             throw new InvalidOperationException(
                 $"{DisplayName()}: IPersistPropertyBag.Save " +
@@ -4073,6 +4356,75 @@ public class VbAxHost : AxHost, IVbControl
             [MarshalAs(UnmanagedType.Bool)] bool clearDirty);
         [PreserveSig] int GetSizeMax(out long size);
         [PreserveSig] int InitNew();
+    }
+
+    [ComImport]
+    [Guid("0000010B-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPersistStorage : IPersist
+    {
+        [PreserveSig] int InitNew(
+            [MarshalAs(UnmanagedType.Interface)] IStorage storage);
+        [PreserveSig] int IsDirty();
+        [PreserveSig] int Load(
+            [MarshalAs(UnmanagedType.Interface)] IStorage storage);
+        [PreserveSig] int Save(
+            [MarshalAs(UnmanagedType.Interface)] IStorage storage,
+            [MarshalAs(UnmanagedType.Bool)] bool sameAsLoad);
+        [PreserveSig] int SaveCompleted(
+            [MarshalAs(UnmanagedType.Interface)] IStorage? storage);
+        [PreserveSig] int HandsOffStorage();
+    }
+
+    [ComImport]
+    [Guid("0000010B-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    // IStorage (only Commit is called; full vtable declared so
+    // the slot is right). Pointer parameters only — no arrays.
+    internal interface IStorage
+    {
+        [PreserveSig] int CreateStream(IntPtr name, uint mode,
+            uint reserved1, uint reserved2, out IntPtr stream);
+        [PreserveSig] int OpenStream(IntPtr name, IntPtr reserved1,
+            uint mode, uint reserved2, out IntPtr stream);
+        [PreserveSig] int CreateStorage(IntPtr name, uint mode,
+            uint reserved1, uint reserved2, out IntPtr storage);
+        [PreserveSig] int OpenStorage(IntPtr name,
+            IntPtr priority, uint mode, IntPtr exclude,
+            uint reserved, out IntPtr storage);
+        [PreserveSig] int CopyTo(uint count, IntPtr exclude,
+            IntPtr excludeStorage, IntPtr destination);
+        [PreserveSig] int MoveElementTo(IntPtr name,
+            IntPtr destination, IntPtr newName, uint flags);
+        [PreserveSig] int Commit(uint flags);
+        [PreserveSig] int Revert();
+        [PreserveSig] int EnumElements(uint reserved1,
+            IntPtr reserved2, uint reserved3, out IntPtr enumerator);
+        [PreserveSig] int DestroyElement(IntPtr name);
+        [PreserveSig] int RenameElement(IntPtr oldName,
+            IntPtr newName);
+        [PreserveSig] int SetElementTimes(IntPtr name,
+            IntPtr created, IntPtr accessed, IntPtr modified);
+        [PreserveSig] int SetClass(ref Guid clsid);
+        [PreserveSig] int SetStateBits(uint bits, uint mask);
+        [PreserveSig] int Stat(IntPtr stat, uint flags);
+    }
+
+    [ComImport]
+    [Guid("0000010B-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPersistFile : IPersist
+    {
+        [PreserveSig] int IsDirty();
+        [PreserveSig] int Load(
+            [MarshalAs(UnmanagedType.LPWStr)] string path,
+            uint mode);
+        [PreserveSig] int Save(
+            [MarshalAs(UnmanagedType.LPWStr)] string? path,
+            [MarshalAs(UnmanagedType.Bool)] bool remember);
+        [PreserveSig] int SaveCompleted(
+            [MarshalAs(UnmanagedType.LPWStr)] string? path);
+        [PreserveSig] int GetCurFile(out IntPtr path);
     }
 
     [ComImport]

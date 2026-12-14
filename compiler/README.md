@@ -719,7 +719,15 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   `grid_BeforeEdit(Row, Cancel)` 같은 OCX 이벤트가 타입 있는
   래퍼 이벤트로 연결된다(ByRef Cancel 되돌림 포함). .frm의 OCX
   속성은 파사드로 대입되고, BeginProperty Font는 StdFont로,
-  .frx OleObjectBlob은 IPersistStreamInit으로 컨트롤에 로드된다
+  .frx OleObjectBlob은 영속성 인터페이스 폴백 체인
+  (IPersistStorage → IPersistStreamInit/Stream →
+  IPersistPropertyBag → IPersistFile)으로 캡처/로드된다.
+  fpSpread처럼 스트림 Save가 E_FAIL(0x80004005)로 거부되는
+  컨트롤도 다음 인터페이스가 상태를 맡고, 시도마다
+  인터페이스/HRESULT/바이트 수/지문이 Output 로그에 남는다.
+  라이브 OCX 호스트는 캔버스 재구성에도 보존돼, 캡처가
+  실패해도 세션 안에서는 입력 상태가 옛 블롭으로 덮이지
+  않는다
   (VB7 속성 가방 형식의 .frx 블롭은 타입 있는 대입으로 풀린다.
   Picture 등 불투명 블롭은 문서화된 제한으로 주석이 남는다).
   디자이너 캔버스도 모델이 있고 등록돼 있고 비트수가 맞으면

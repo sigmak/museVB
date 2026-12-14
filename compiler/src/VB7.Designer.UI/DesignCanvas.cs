@@ -90,6 +90,23 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     // OCX internal-edit mode (VB6-like): state machine in
     // Designer.Core; snapshot taken on entry, synced on exit.
     private readonly OcxInternalEditMachine _internalEdit = new();
+    // Live OCX hosts preserved across Rebuild, keyed by the
+    // model control. Rebuild used to destroy and recreate every
+    // OCX from the stored .frx blob on ANY document change —
+    // including the change raised by the internal-edit exit
+    // sync itself — so when blob capture/load was lossy
+    // (fpSpread stream Save E_FAIL) the just-typed sheet state
+    // vanished on exit even though the live control held it.
+    // The live host is now authoritative in-session; persisted
+    // state is re-applied only when the stored blob actually
+    // changed under it (undo / reopen), tracked by fingerprint.
+    private readonly Dictionary<FrmControl, VbAxHost>
+        _preservedOcxHosts = new();
+    private readonly HashSet<VbAxHost> _reusedOcxHosts = new();
+    private readonly Dictionary<VbAxHost, string>
+        _ocxHostBlobFingerprint = new();
+    private readonly Dictionary<FrmControl, bool>
+        _ocxReloadPersisted = new();
     private OcxPropertySnapshot? _internalEditSnapshot;
     private bool _rebuildDeferredWhileEditing;
 
@@ -168,37 +185,73 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// IPersistStream blob, else IPersistPropertyBag as a VB7
     /// bag blob. May throw — callers isolate (non-fatal).</summary>
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
-        VbAxHost host)
+        VbAxHost host, string phase)
     {
         // No remembered-failure cache: a capture that fails
-        // before UI activation (select mode; the pre-dialog /
-        // pre-edit snapshot) may succeed at exit once the
-        // control has been activated and edited — caching the
-        // first failure poisoned persistence for the whole
-        // canvas lifetime and internal-edit input vanished on
-        // exit (F1Book 2026-12-14). Attempts are bounded by
-        // snapshot+sync per dialog/edit session, and the sync
-        // diagnostic is deduped in SyncOcxFromLive, so a
-        // permanently failing Save (fpSpread 0x80004005) costs
-        // one fast COM call per attempt, not log spam.
+        // before UI activation may succeed at exit. Every
+        // attempt logs (phase, interface, HRESULT, bytes,
+        // fingerprint) — fpSpread's stream Save genuinely
+        // fails E_FAIL, so the log must show which fallback
+        // (storage / property bag / file) carried the state.
+        LogOcx(
+            $"ActiveX: {control.Name} persist capture " +
+            $"({phase}) starting");
         try
         {
             if (host.SaveOcxBlob() is { Length: > 0 } blob)
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} persist capture " +
+                    $"({phase}) -> " +
+                    OleObjectBlob.Fingerprint(blob));
                 return blob;
+            }
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): no storage/stream/file state; " +
+                "trying IPersistPropertyBag");
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
-            // Stream persistence refused (fpSpread
-            // 0x80004005): fall back to the property bag
-            // instead of giving up on persisted state.
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): storage/stream/file failed: " +
+                ex.Message.Split('\n')[0] +
+                "; trying IPersistPropertyBag");
             if (host.TrySaveOcxPropertyBag() is not { } bagEntries)
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} persist capture " +
+                    $"({phase}): IPersistPropertyBag unavailable; " +
+                    "no persisted state captured");
                 throw;
-            return BagBytes(control, bagEntries);
+            }
+            return BagBytesLogged(control, bagEntries, phase);
         }
         if (host.TrySaveOcxPropertyBag() is { } entries)
-            return BagBytes(control, entries);
+            return BagBytesLogged(control, entries, phase);
+        LogOcx(
+            $"ActiveX: {control.Name} persist capture " +
+            $"({phase}): no persistence interface produced " +
+            "state");
         return null;
+    }
+
+    private byte[] BagBytesLogged(FrmControl control,
+        IReadOnlyList<(string Name, object? Value)> entries,
+        string phase)
+    {
+        var bag = BagBytes(control, entries);
+        LogOcx(
+            $"ActiveX: {control.Name} persist capture " +
+            $"({phase}) -> property bag, {entries.Count} " +
+            "entries (" +
+            string.Join(", ", entries.Take(12).Select(e => e.Name)) +
+            (entries.Count > 12
+                ? $", +{entries.Count - 12} more" : "") +
+            "), " + OleObjectBlob.Fingerprint(bag));
+        return bag;
     }
 
     private byte[] BagBytes(FrmControl control,
@@ -223,9 +276,17 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         try
         {
-            return _session.CaptureOcxSnapshot(control,
+            var snapshot = _session.CaptureOcxSnapshot(control,
                 property => ReadLiveOcxValue(host, property),
-                () => CaptureLiveOcxBlob(control, host));
+                () => CaptureLiveOcxBlob(control, host,
+                    "snapshot"));
+            if (snapshot is not null)
+                LogOcx(
+                    $"ActiveX: {control.Name} snapshot blob: " +
+                    OleObjectBlob.Fingerprint(snapshot.Blob) +
+                    (snapshot.BlobFailure is { } failure
+                        ? $"; capture failure: {failure}" : ""));
+            return snapshot;
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -255,12 +316,26 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             var result = _session.SyncOcxProperties(control,
                 property => ReadLiveOcxValue(host, property),
-                () => CaptureLiveOcxBlob(control, host),
+                () => CaptureLiveOcxBlob(control, host, "exit"),
                 snapshot);
+            // The model blob now matches the live host (or the
+            // capture failed and the live host is the only copy):
+            // record its fingerprint so the rebuild this sync
+            // triggers preserves the host instead of reloading
+            // stale persisted state over the user's input.
+            _ocxHostBlobFingerprint[host] =
+                StoredBlobFingerprint(control);
+            LogOcx(
+                $"ActiveX: {control.Name} sync done: changed=[" +
+                string.Join(", ", result.Changed) +
+                $"], blobChanged={result.BlobChanged}, " +
+                $"stored blob {StoredBlobFingerprint(control)}, " +
+                $"document dirty={_session.IsDirty}");
             foreach (var line in result.Diagnostics)
                 if (line.Contains("OleObjectBlob"))
-                    LogOcxOnce(control.Name + "\nblob",
-                        "ActiveX: " + line);
+                    // Every edit session reports its own blob
+                    // outcome; deduping hid repeat failures.
+                    LogOcx("ActiveX: " + line);
                 else if (line.Contains("write-only at design time"))
                     LogOcxOnce(control.Name + "\nwriteonly",
                         "ActiveX: " + line);
@@ -408,6 +483,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (disposing)
         {
             _internalEdit.Exit(OcxInternalEditExit.Disposed);
+            foreach (var host in _preservedOcxHosts.Values)
+                host.Dispose();
+            _preservedOcxHosts.Clear();
             Application.RemoveMessageFilter(this);
             _contextMenu?.Dispose();
             _contextMenu = null;
@@ -1207,6 +1285,17 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         HideSizeIndicator();
         _hoverHandle = null;
         SuspendLayout();
+        // Detach live OCX hosts before clearing: they survive
+        // the rebuild (see _preservedOcxHosts) instead of being
+        // recreated from the stored blob.
+        foreach (var (control, visual) in _visuals)
+            if (visual is VbAxHost host && !host.IsDisposed)
+            {
+                _preservedOcxHosts[control] = host;
+                host.Parent?.Controls.Remove(host);
+            }
+        _reusedOcxHosts.Clear();
+        _ocxReloadPersisted.Clear();
         Controls.Clear();
         _visuals.Clear();
         _adornments.Clear();
@@ -1433,8 +1522,27 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             Controls.Add(banner);
         }
         Controls.Add(_surface);
+        // Preserved hosts no control claimed (deleted control,
+        // session/document switch) are disposed now.
+        foreach (var (control, host) in
+                 _preservedOcxHosts.ToList())
+            if (!_reusedOcxHosts.Contains(host))
+            {
+                _preservedOcxHosts.Remove(control);
+                _ocxHostBlobFingerprint.Remove(host);
+                host.Dispose();
+            }
         DrawAdornments();
         ResumeLayout();
+    }
+
+    private string StoredBlobFingerprint(FrmControl control)
+    {
+        var property = control.GetProperty("OleObjectBlob");
+        var bytes = property is null
+            ? null
+            : _session.ReadFrxBlob(property);
+        return OleObjectBlob.Fingerprint(bytes);
     }
 
     private void PaintDotGrid(object? sender, PaintEventArgs e)
@@ -1722,6 +1830,26 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             return null;
         }
         var model = _session.ActiveXInfoFor(control)!.Value;
+        if (_preservedOcxHosts.TryGetValue(control,
+                out var preserved) && !preserved.IsDisposed)
+        {
+            _reusedOcxHosts.Add(preserved);
+            var stored = StoredBlobFingerprint(control);
+            var reload = !_ocxHostBlobFingerprint.TryGetValue(
+                             preserved, out var known) ||
+                         known != stored;
+            _ocxReloadPersisted[control] = reload;
+            if (reload)
+                _ocxHostBlobFingerprint[preserved] = stored;
+            LogOcx(
+                $"ActiveX: {control.Name} live host preserved " +
+                $"across rebuild (stored blob {stored}; " +
+                (reload
+                    ? "stored state changed under it, reloading"
+                    : "live state kept, no blob reload") + ")");
+            _ocxReasons.Remove(control);
+            return preserved;
+        }
         try
         {
             var host = new VbAxHost(
@@ -1740,7 +1868,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // Unknown/extender design-time properties are logged
             // and skipped by the host, never activation failures.
             host.OcxDiagnostic += line =>
-                LogOcxOnce(control.Name + "\n" + line, line);
+            {
+                // Persistence attempt lines are per-session
+                // evidence (interface/HRESULT/bytes), never
+                // deduped away.
+                if (line.Contains(" persist:"))
+                    LogOcx(line);
+                else
+                    LogOcxOnce(control.Name + "\n" + line, line);
+            };
             host.OcxApplyFailed += (name, _) =>
                 _session.NoteOcxApplyFailure(control, name);
             // Ambient DisplayName is answered from the container
@@ -1777,6 +1913,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // AddVisuals parents the host — the WinForms designer
             // order (BeginInit -> site -> EndInit).
             _ocxReasons.Remove(control);
+            _ocxReloadPersisted[control] = true;
+            _ocxHostBlobFingerprint[host] =
+                StoredBlobFingerprint(control);
             LogOcxOnce(control.Name, decision.LogLine);
             return host;
         }
@@ -1809,8 +1948,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // is not a user edit: suppress notify dispatch (the
             // host also suppresses inside its queue flush).
             using var suppressed = host.SuppressOcxPropertyNotify();
-            ((System.ComponentModel.ISupportInitialize)host)
-                .EndInit();
+            // A preserved host already completed BeginInit/
+            // EndInit in its first rebuild; repeating EndInit
+            // is not part of the AxHost protocol.
+            if (!_reusedOcxHosts.Contains(host))
+                ((System.ComponentModel.ISupportInitialize)host)
+                    .EndInit();
             host.EnsureOcx();
             // Right-click menu (incl. the OCX's property pages and
             // verbs) is built dynamically in
@@ -1857,6 +2000,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         parent.Controls.Add(placeholder);
         parent.Controls.SetChildIndex(placeholder, index);
         _visuals[control] = placeholder;
+        _preservedOcxHosts.Remove(control);
+        _reusedOcxHosts.Remove(host);
+        _ocxHostBlobFingerprint.Remove(host);
         host.Dispose();
     }
 
@@ -1865,7 +2011,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// Failures are ignored per property — a misbehaving setter
     /// must not break the designer.</summary>
     private void ApplyOcxDesignProperties(FrmControl control,
-        VbAxHost host)
+        VbAxHost host, bool includePersistedState = true)
     {
         // Design-time state application is not a user edit:
         // OnChanged fired by these sets must not dirty the
@@ -1906,6 +2052,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 }
                 if (property.Value is not FrmValue.FrxReference)
                     continue;
+                // Preserved live host: its in-session state is
+                // authoritative; reloading the stored blob/bag
+                // here is what erased internal-edit input when
+                // capture was lossy. Only a stored-blob change
+                // (undo/reopen) reloads, decided in
+                // TryCreateOcxVisual.
+                if (!includePersistedState) continue;
                 if (_session.ReadFrxBlob(property) is not
                     { Length: > 0 } blob)
                     continue;
@@ -2116,18 +2269,27 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 Math.Max(6, TwipsToPx(bounds.Height)));
         // Design-time: controls must not act (a Button must not click,
         // a TextBox must not take typing). Mouse gestures are ours.
-        visual.MouseDown += (_, e) => OnControlMouseDown(control, e, visual);
-        visual.MouseMove += OnMouseMove;
-        visual.MouseUp += OnMouseUp;
-        visual.DoubleClick += (_, _) =>
+        // A preserved OCX host already carries these handlers
+        // from its first rebuild; wiring again would double
+        // every gesture.
+        if (visual is not VbAxHost reusedHost ||
+            !_reusedOcxHosts.Contains(reusedHost))
         {
-            if (OcxInternalEditMachine
-                    .DoubleClickEntersInternalEdit(
-                        KindOf(control), visual is VbAxHost))
-                EnterOcxInternalEdit(control, visual as VbAxHost);
-            else
-                RequestDefaultHandler(control);
-        };
+            visual.MouseDown +=
+                (_, e) => OnControlMouseDown(control, e, visual);
+            visual.MouseMove += OnMouseMove;
+            visual.MouseUp += OnMouseUp;
+            visual.DoubleClick += (_, _) =>
+            {
+                if (OcxInternalEditMachine
+                        .DoubleClickEntersInternalEdit(
+                            KindOf(control), visual is VbAxHost))
+                    EnterOcxInternalEdit(control,
+                        visual as VbAxHost);
+                else
+                    RequestDefaultHandler(control);
+            };
+        }
         // Disabled controls receive no mouse events in WinForms, so
         // keep everything enabled and neutralize editing instead.
         switch (visual)
@@ -2294,7 +2456,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 ocx.Caption = caption ?? control.Name;
                 break;
             case VbAxHost axHost:
-                ApplyOcxDesignProperties(control, axHost);
+                ApplyOcxDesignProperties(control, axHost,
+                    includePersistedState:
+                        !_ocxReloadPersisted.TryGetValue(control,
+                            out var reload) || reload);
                 break;
             case Panel placeholder: // Timer / tray / missing custom
                 placeholder.BorderStyle = BorderStyle.FixedSingle;
