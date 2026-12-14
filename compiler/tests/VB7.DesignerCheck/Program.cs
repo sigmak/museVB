@@ -3290,6 +3290,32 @@ Check("ocx internal edit mode state machine", () =>
             DefaultEventHandler: () => ran.Add("handler")));
     Assert(ran.SequenceEqual(new[] { "edit" }),
         "dispatch routes internal edit");
+    // Activation sequence (F1Book 2026-12-14: pass-through
+    // alone = scrollbar only, cells dead): enter must
+    // in-place + UI activate, UIDead=false, release capture,
+    // focus OCX window; exit UI-deactivates, UIDead=true.
+    Assert(OcxInternalEditActivation.Plan(entering: true)
+            .SequenceEqual(new[]
+            {
+                OcxInternalEditStep.InPlaceActivate,
+                OcxInternalEditStep.UiActivate,
+                OcxInternalEditStep.NotifyUiDead,
+                OcxInternalEditStep.ReleaseCapture,
+                OcxInternalEditStep.FocusOcxWindow,
+            }), "enter activation sequence");
+    Assert(OcxInternalEditActivation.Plan(entering: false)
+            .SequenceEqual(new[]
+            {
+                OcxInternalEditStep.UiDeactivate,
+                OcxInternalEditStep.NotifyUiDead,
+            }), "exit deactivation sequence");
+    Assert(OcxInternalEditActivation.OleVerbInPlaceActivate == -5 &&
+           OcxInternalEditActivation.OleVerbUiActivate == -4 &&
+           OcxInternalEditActivation.AmbientUiDeadDispId == -710,
+        "OLE verb / UIDead constants");
+    Assert(!OcxInternalEditActivation.UiDeadWhile(editing: true) &&
+           OcxInternalEditActivation.UiDeadWhile(editing: false),
+        "UIDead live while editing");
 });
 
 Check("OCX verb mapping: menu verbs kept, actions dropped", () =>
