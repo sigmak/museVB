@@ -767,6 +767,9 @@ Check("activex: wrapper generation snapshot (fixture model)", () =>
         "namespace VB7.ActiveX.Generated",
         "public sealed class AxMSFlexGrid : VB7.WinForms.VbAxHost",
         "base(\"{6266d3a0-531b-11cf-91f6-c2863c385e30}\"",
+        // OCX file + bitness for the runtime missing-OCX
+        // Korean message (regsvr32 guidance).
+        "\"MSFLXGRD.OCX\", 32)",
         "public int Rows",
         "GetOcxProperty(\"Rows\", 13)",
         "SetOcxProperty(\"Rows\", 13, value, 3)",

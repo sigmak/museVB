@@ -684,6 +684,136 @@ Check("deployment: VB7Deploy .vbp key round-trip + build command", () =>
     finally { Directory.Delete(dir, recursive: true); }
 });
 
+
+Check("setup package: manifest, scripts, bitness paths, payload", () =>
+{
+    var dir = NewTempDir();
+    try
+    {
+        var bin = Path.Combine(dir, "bin");
+        Directory.CreateDirectory(bin);
+        File.WriteAllBytes(Path.Combine(bin, "Project1.exe"), new byte[16]);
+        File.WriteAllBytes(Path.Combine(bin, "Project1.dll"), new byte[8]);
+        File.WriteAllBytes(Path.Combine(bin, "VB7.Runtime.dll"), new byte[8]);
+        File.WriteAllBytes(Path.Combine(bin, "VB7.WinForms.dll"), new byte[8]);
+        // Fake OCX files: only the PE header matters for bitness.
+        static byte[] FakePe(ushort machine)
+        {
+            var bytes = new byte[512];
+            bytes[0] = (byte)'M'; bytes[1] = (byte)'Z';
+            BitConverter.GetBytes(0x80).CopyTo(bytes, 0x3C);
+            bytes[0x80] = (byte)'P'; bytes[0x81] = (byte)'E';
+            BitConverter.GetBytes(machine).CopyTo(bytes, 0x84);
+            return bytes;
+        }
+        var ocx32 = Path.Combine(dir, "TTF16.ocx");
+        File.WriteAllBytes(ocx32, FakePe(0x014c));
+        var dll64 = Path.Combine(dir, "Helper.dll");
+        File.WriteAllBytes(dll64, FakePe(0x8664));
+        Assert(PeBitness.ReadFile(ocx32) == AxBitness.X86, "x86 PE read");
+        Assert(PeBitness.ReadFile(dll64) == AxBitness.X64, "x64 PE read");
+        Assert(SetupPackage.Regsvr32Path(AxBitness.X86) ==
+               @"C:\Windows\SysWOW64\regsvr32.exe",
+            "32-bit OCX registers via SysWOW64 regsvr32");
+        Assert(SetupPackage.Regsvr32Path(AxBitness.X64) ==
+               @"C:\Windows\System32\regsvr32.exe",
+            "64-bit OCX registers via System32 regsvr32");
+
+        var app = new SetupAppInfo("색상테스트", "Project1.exe",
+            "1.0.0", "ACME", "win-x86",
+            DeploymentMode.FrameworkDependent);
+        Assert(app.RequiresDesktopRuntime,
+            "framework payload needs Desktop Runtime");
+        Assert(!new SetupAppInfo("A", "A.exe", "1", null, "win-x64",
+                DeploymentMode.SelfContainedSingleFile)
+            .RequiresDesktopRuntime,
+            "self-contained payload needs no runtime");
+
+        var setupDir = Path.Combine(dir, "setup");
+        var result = SetupPackage.Generate(setupDir, bin, app, new[]
+        {
+            new SetupComponent(ocx32, "TTF16.ocx",
+                PeBitness.ReadFile(ocx32), RegistrationRequired: true),
+            new SetupComponent(dll64, "Helper.dll",
+                PeBitness.ReadFile(dll64), RegistrationRequired: false),
+        });
+        Assert(result.PayloadFileCount == 6,
+            $"payload = 4 app files + 2 components ({result.PayloadFileCount})");
+        foreach (var name in new[] { "install.ps1", "install.bat",
+                     "uninstall.ps1", "uninstall.bat", "manifest.json",
+                     "README-설치.txt",
+                     "payload/Project1.exe", "payload/TTF16.ocx",
+                     "payload/Helper.dll" })
+            Assert(File.Exists(Path.Combine(setupDir, name)),
+                $"setup contains {name}");
+
+        var manifest = File.ReadAllText(
+            Path.Combine(setupDir, "manifest.json"));
+        Assert(manifest.Contains("\"runtimeId\": \"win-x86\"") &&
+               manifest.Contains("\"requiresDesktopRuntime\": true") &&
+               manifest.Contains("\"file\": \"TTF16.ocx\"") &&
+               manifest.Contains("\"bitness\": \"x86\"") &&
+               manifest.Contains("SysWOW64") &&
+               manifest.Contains("\"bitness\": \"x64\"") &&
+               manifest.Contains("System32"),
+            "manifest carries bitness + regsvr32 paths");
+
+        var install = File.ReadAllText(
+            Path.Combine(setupDir, "install.ps1"));
+        Assert(install.Contains("SysWOW64\\regsvr32.exe") &&
+               install.Contains("System32\\regsvr32.exe") &&
+               install.Contains("Microsoft.WindowsDesktop.App") &&
+               install.Contains("dotnet.microsoft.com/download") &&
+               install.Contains("ProgramFiles(x86)") &&
+               install.Contains("CurrentVersion\\Uninstall") &&
+               install.Contains("WScript.Shell") &&
+               install.Contains("RunAs"),
+            "install script: elevation, runtime check, registration, " +
+            "shortcuts, uninstall entry");
+        // UTF-8 BOM so Windows PowerShell 5.1 reads Korean correctly.
+        var installBytes = File.ReadAllBytes(
+            Path.Combine(setupDir, "install.ps1"));
+        Assert(installBytes.Take(3).SequenceEqual(
+                   new byte[] { 0xEF, 0xBB, 0xBF }),
+            "install.ps1 has UTF-8 BOM");
+
+        var uninstall = File.ReadAllText(
+            Path.Combine(setupDir, "uninstall.ps1"));
+        Assert(uninstall.Contains("'/u'") &&
+               uninstall.Contains("SysWOW64\\regsvr32.exe") &&
+               uninstall.Contains("CurrentVersion\\Uninstall"),
+            "uninstall script unregisters OCX + removes entry");
+
+        // Setup folder inside the payload source is rejected
+        // (copying would recurse into itself).
+        AssertThrows<CompileException>(() =>
+            SetupPackage.Generate(Path.Combine(bin, "setup"), bin,
+                app, Array.Empty<SetupComponent>()),
+            "setup inside bin rejected");
+        // Missing OCX file is a hard error, never a broken package.
+        AssertThrows<CompileException>(() =>
+            SetupPackage.Generate(Path.Combine(dir, "setup2"), bin,
+                app, new[] { new SetupComponent(
+                    Path.Combine(dir, "nope.ocx"), "nope.ocx",
+                    AxBitness.X86, RegistrationRequired: true) }),
+            "missing OCX rejected");
+
+        // IDE build command plumbing: --setup-dir only when asked.
+        var session = ProjectSession.CreateNew(
+            Path.Combine(dir, "proj"), "SetupApp");
+        var service = new BuildService();
+        Assert(!service.BuildCommand(session, "/tools/vb7c.dll")
+                .Arguments.Contains("--setup-dir"),
+            "plain Make has no --setup-dir");
+        var setupCommand = service.BuildCommand(session,
+            "/tools/vb7c.dll", setupDirectory: setupDir);
+        Assert(setupCommand.Arguments.TakeLast(2).SequenceEqual(
+                   new[] { "--setup-dir", setupDir }),
+            "setup Make carries --setup-dir");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 // ---- 8. first Windows user test fixes --------------------------------------
 
 Check("startup: cancel starts empty, open/create give a session", () =>
@@ -3297,6 +3427,52 @@ Check("ocx: activation failure message states both bitnesses + HRESULT", () =>
     Assert(unregistered.Contains("no InprocServer32") &&
            unregistered.Contains(@"SysWOW64\regsvr32"),
         "unregistered names the missing registration + fix");
+});
+
+Check("ocx: runtime missing-OCX Korean message + placeholder", () =>
+{
+    // 2026-12-14: made exe on a PC without F1Book OCX died
+    // with the raw JIT COMException 0x80040154 dialog from
+    // AxHost.CreateHandle. Runtime degrade contract: Korean
+    // message naming control/CLSID/file/bitness/regsvr32,
+    // placeholder label, app keeps running.
+    var message = AxActivation.ComposeRuntimeFailureKorean(
+        "F1Book1", "TTF160.F1Book",
+        "{11111111-2222-3333-4444-555555555555}",
+        @"C:\WINDOWS\SysWOW64\TTF16.ocx", AxBitness.X86,
+        AxBitness.X86, server: null,
+        unchecked((int)0x80040154));
+    Assert(message.Contains("ActiveX 컨트롤을 불러올 수 없습니다") &&
+           message.Contains("F1Book1") &&
+           message.Contains("TTF160.F1Book") &&
+           message.Contains("{11111111-2222-3333-4444-555555555555}") &&
+           message.Contains(@"C:\WINDOWS\SysWOW64\TTF16.ocx") &&
+           message.Contains("프로그램 32비트 (x86)") &&
+           message.Contains("OCX 32비트 (x86)") &&
+           message.Contains("0x80040154") &&
+           message.Contains("REGDB_E_CLASSNOTREG") &&
+           message.Contains("클래스가 등록되지 않았습니다") &&
+           message.Contains(@"C:\Windows\SysWOW64\regsvr32.exe") &&
+           message.Contains("자리표시자") &&
+           message.Contains("계속 실행됩니다"),
+        "unregistered 32-bit OCX: full Korean guidance");
+    Assert(AxActivation.Regsvr32Path(AxBitness.X64) ==
+           @"C:\Windows\System32\regsvr32.exe",
+        "64-bit OCX uses System32 regsvr32");
+    var mismatch = AxActivation.ComposeRuntimeFailureKorean(
+        "Grid1", "Acme.Grid", "{11111111}",
+        @"C:\OCX\grid.ocx", AxBitness.X86, AxBitness.X64,
+        server: null, unchecked((int)0x80040154));
+    Assert(mismatch.Contains("비트수가 다릅니다") &&
+           mismatch.Contains("프로그램 64비트 (x64)"),
+        "bitness mismatch is named in Korean");
+    var label = AxActivation.ComposePlaceholderLabel(
+        "F1Book1", "TTF160.F1Book",
+        unchecked((int)0x80040154));
+    Assert(label.Contains("F1Book1") &&
+           label.Contains("불러올 수 없습니다") &&
+           label.Contains("0x80040154"),
+        "placeholder label names control + HRESULT");
 });
 
 Check("ocx: same-bitness helper uses matching dotnet host", () =>

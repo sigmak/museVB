@@ -6,7 +6,7 @@ using VB7.Compiler.ActiveX;
 // usage: vb7c <input.bas|.cls|.frm|.vbp> <output-dir> [--headless]
 //        [--deploy framework|single-file|self-contained|
 //                  self-contained-single-file|self-contained-compressed]
-//        [--keep-generated]
+//        [--keep-generated] [--setup [--setup-dir <dir>]]
 //
 // A project with forms compiles to a framework-dependent
 // WinForms exe (win-x64, or win-x86 when it hosts a 32-bit OCX;
@@ -33,6 +33,8 @@ var keepGenerated = false;
 var keepGeneratedFromCli = false;
 var deploy = DeploymentMode.FrameworkDependent;
 var deployFromCli = false;
+var makeSetup = false;
+string? setupDir = null;
 for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -60,6 +62,17 @@ for (var i = 0; i < args.Length; i++)
                 return 2;
             }
             break;
+        case "--setup":
+            makeSetup = true;
+            break;
+        case "--setup-dir" when i + 1 < args.Length:
+            makeSetup = true;
+            setupDir = args[++i];
+            break;
+        case var arg when arg.StartsWith("--setup-dir="):
+            makeSetup = true;
+            setupDir = arg["--setup-dir=".Length..];
+            break;
         case var arg when arg.StartsWith("--"):
             Console.Error.WriteLine($"vb7c: unknown option {arg}");
             return 2;
@@ -72,7 +85,8 @@ if (positional.Count < 2)
 {
     Console.Error.WriteLine(
         "usage: vb7c <input.bas|.cls|.frm|.vbp> <output-dir> " +
-        "[--headless] [--deploy <mode>] [--keep-generated]");
+        "[--headless] [--deploy <mode>] [--keep-generated] " +
+        "[--setup [--setup-dir <dir>]]");
     return 2;
 }
 
@@ -237,6 +251,9 @@ try
         Console.WriteLine($"version:   {effectiveVersion.FileVersionText}" +
             (project.AutoIncrementVersion
                 ? " (auto-incremented, .vbp updated)" : ""));
+        if (makeSetup)
+            GenerateSetupPackage(project, effectiveVersion, exeFileName,
+                runtimeId, deploy, outDir, setupDir);
         return 0;
     }
     var dllPath = Path.Combine(outDir, project.AssemblyName + ".dll");
@@ -302,12 +319,89 @@ try
     Console.WriteLine($"version:   {effectiveVersion.FileVersionText}" +
         (project.AutoIncrementVersion
             ? " (auto-incremented, .vbp updated)" : ""));
+    if (makeSetup)
+    {
+        if (!winForms)
+            throw new CompileException(
+                "--setup needs a form project (headless/.bas/.cls " +
+                "output is a plain dll, nothing to install).");
+        GenerateSetupPackage(project, effectiveVersion, exeFileName,
+            runtimeId, deploy, outDir, setupDir);
+    }
     return 0;
 }
 catch (CompileException ex)
 {
     Console.Error.WriteLine("vb7c: " + ex.Message);
     return 1;
+}
+
+
+/// <summary>
+/// --setup: generate the installer package (install.ps1/.bat +
+/// manifest.json + payload/) for the just-built program. Default
+/// folder: "setup" next to the output folder (bin's sibling), so
+/// bin/ keeps only runnable files. OCX/COM references (except the
+/// CommonDialog shim and type-library-only .tlb files like
+/// stdole2.tlb, which ship with Windows) are copied into the
+/// payload and registered by the install script with the
+/// regsvr32 matching each file's PE bitness.
+/// </summary>
+static void GenerateSetupPackage(ProjectInputs project,
+    VersionInfo version, string exeFileName, string runtimeId,
+    DeploymentMode deploy, string outDir, string? setupDir)
+{
+    var components = new List<SetupComponent>();
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var reference in project.ComReferences)
+    {
+        if (reference.IsCommonDialogShim) continue;
+        var fileName = Path.GetFileName(
+            reference.Path.Replace('\\', '/'));
+        if (fileName.Length == 0) continue;
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is ".tlb" or ".olb")
+        {
+            Console.WriteLine($"setup:     {fileName} is a type " +
+                "library only; not shipped (Windows provides it)");
+            continue;
+        }
+        if (!seen.Add(fileName)) continue;
+        var path = ResolveOcxPath(reference, project.ProjectDirectory)
+            ?? throw new CompileException(
+                $"Setup: OCX/COM file not found: {reference.Path}. " +
+                "Restore the file or remove the reference, then " +
+                "make the setup package again.");
+        var bitness = PeBitness.ReadFile(path);
+        components.Add(new SetupComponent(path, fileName, bitness,
+            RegistrationRequired:
+                reference.Kind == ReferenceKind.OcxControl ||
+                ext == ".ocx"));
+    }
+    var target = setupDir is not null
+        ? Path.GetFullPath(setupDir)
+        : Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(outDir)) ??
+                Path.GetFullPath(outDir),
+            "setup");
+    var app = new SetupAppInfo(
+        Name: string.IsNullOrWhiteSpace(version.ProductName)
+            ? project.AssemblyName
+            : version.ProductName.Trim(),
+        ExeFileName: exeFileName,
+        Version: version.EffectiveProductVersion,
+        Company: version.Company,
+        RuntimeId: runtimeId,
+        Deployment: deploy);
+    var result = SetupPackage.Generate(target, outDir, app, components);
+    foreach (var warning in result.Warnings)
+        Console.WriteLine("warning:   setup: " + warning);
+    Console.WriteLine($"setup:     {result.SetupDirectory}  " +
+        $"{result.PayloadBytes:N0} bytes in " +
+        $"{result.PayloadFileCount} payload file(s), " +
+        $"{components.Count} OCX/COM component(s) to register");
+    Console.WriteLine("setup:     run install.bat in that folder " +
+        "on the target PC (admin rights requested automatically)");
 }
 
 /// <summary>Locate an OCX/COM reference file: stored path first,

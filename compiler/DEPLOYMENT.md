@@ -107,3 +107,44 @@ samples/11-Database, framework, win-x64): 전체 6,242,406 bytes /
 30파일. DB를 안 쓰는 프로그램은 종전 그대로 (약 295KB/6파일)다.
 대상 PC에는 .NET 10 Desktop Runtime + 도달 가능한 MS-SQL
 Server가 필요하다 (SqlClient dll은 bin에 함께 들어간다).
+
+## 설치 패키지 (setup, 2026-12-14)
+
+OCX를 쓰는 프로그램은 파일만 복사해서는 다른 PC에서 실행되지
+않는다 (OCX가 없거나 등록되지 않으면 REGDB_E_CLASSNOTREG).
+VB6 패키지 마법사에 해당하는 설치 패키지를 생성한다. Inno
+Setup/WiX 같은 외부 도구는 어느 PC에도 필요 없다.
+
+```
+vb7c Project1.vbp bin --setup            # bin 옆 setup/ 폴더 생성
+vb7c Project1.vbp bin --setup-dir D:\배포\Project1Setup
+```
+
+IDE에서는 Build > Make Setup Package… 로 폴더를 고르면 된다.
+생성되는 폴더:
+
+```
+setup/
+  install.bat / install.ps1     대상 PC에서 실행
+  uninstall.bat / uninstall.ps1
+  manifest.json                 설치 내용 (스크립트가 읽는다)
+  payload/                      exe + dll + OCX/DLL 파일
+  README-설치.txt
+```
+
+`install.bat` 동작: 관리자 권한 자동 상승 → .NET 10 Desktop
+Runtime(비트수 일치) 확인, 없으면 다운로드 안내 후 중단
+(self-contained 계열은 확인 생략) → Program Files(32비트 앱은
+Program Files (x86)) 아래 앱 이름 폴더로 복사
+(`-InstallDir`로 변경 가능) → OCX/COM 파일을 파일별 비트수에
+맞는 regsvr32로 등록 (32비트 = `SysWOW64\regsvr32.exe`,
+64비트 = `System32\regsvr32.exe`) → 바탕화면/시작 메뉴 바로가기
+→ 앱 제거 항목 등록. 제거하면 OCX 등록 해제(`/u`)까지 함께
+된다. CommonDialog shim 참조와 stdole2.tlb 같은 타입 라이브러리
+전용 파일은 동봉하지 않는다 (Windows 제공/내장). OCX 파일이
+없으면 패키지 생성이 오류로 중단된다 — 등록 못 하는 패키지를
+조용히 만들지 않는다.
+
+한계: OCX가 의존하는 다른 dll은 자동으로 찾지 못하므로, 그런
+파일은 프로젝트 참조로 넣거나 payload에 직접 복사해야 한다.
+설치 스크립트는 코드 서명이 없어 SmartScreen 경고가 뜰 수 있다.

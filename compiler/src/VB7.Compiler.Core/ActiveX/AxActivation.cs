@@ -234,4 +234,113 @@ static class AxActivation
         }
         return string.Join("; ", parts) + ".";
     }
+
+    /// <summary>regsvr32.exe matching an OCX's bitness. The
+    /// 32-bit registrar lives in SysWOW64 on 64-bit Windows;
+    /// using the System32 one for a 32-bit OCX is the classic
+    /// failed-registration trap, so the path is always named.</summary>
+    public static string Regsvr32Path(AxBitness ocxBitness) =>
+        ocxBitness == AxBitness.X86
+            ? @"C:\Windows\SysWOW64\regsvr32.exe"
+            : @"C:\Windows\System32\regsvr32.exe";
+
+    private static string KoreanBitness(AxBitness bitness) =>
+        bitness switch
+        {
+            AxBitness.X86 => "32비트 (x86)",
+            AxBitness.X64 => "64비트 (x64)",
+            AxBitness.Arm64 => "64비트 (ARM64)",
+            _ => "알 수 없음",
+        };
+
+    /// <summary>End-user Korean message for a made program whose
+    /// OCX cannot be activated (2026-12-14: unregistered F1Book
+    /// OCX killed the exe with the raw JIT COMException dialog).
+    /// Names the control instance + type, CLSID, OCX file,
+    /// both bitnesses and the concrete fix (install, or register
+    /// with the bitness-matching regsvr32), and states the
+    /// degrade contract: placeholder shown, program keeps
+    /// running, this control's features unavailable. The
+    /// English ComposeCreationFailure stays the log detail.</summary>
+    public static string ComposeRuntimeFailureKorean(
+        string controlName, string typeName, string clsid,
+        string? expectedOcxFile, AxBitness expectedBitness,
+        AxBitness processBitness, AxRegisteredServer? server,
+        int? hresult, string? innerMessage = null)
+    {
+        var ocxBitness = server is { ServerBitness: not
+                               AxBitness.Unknown }
+            ? server.ServerBitness
+            : expectedBitness;
+        var ocxFile = server?.Path ??
+                      (string.IsNullOrWhiteSpace(expectedOcxFile)
+                          ? null : expectedOcxFile.Trim());
+        var lines = new List<string>
+        {
+            "ActiveX 컨트롤을 불러올 수 없습니다.",
+            "",
+            $"컨트롤: {(controlName.Length > 0 ? controlName : typeName)}" +
+            (typeName.Length > 0 && typeName != controlName
+                ? $" ({typeName})" : ""),
+            $"CLSID: {clsid}",
+            "OCX 파일: " + (ocxFile ?? "(알 수 없음 — " +
+                "컨트롤을 제공하는 제품을 설치하세요)"),
+        };
+        if (server is not null &&
+            !string.IsNullOrWhiteSpace(expectedOcxFile) &&
+            !string.Equals(server.Path, expectedOcxFile.Trim(),
+                StringComparison.OrdinalIgnoreCase))
+            lines.Add($"등록된 파일: {server.Path} " +
+                      $"({(server.View == AxRegistryView.Registry32 ? "32비트" : "64비트")} 레지스트리)");
+        lines.Add($"비트수: 프로그램 {KoreanBitness(processBitness)}, " +
+                  $"OCX {KoreanBitness(ocxBitness)}");
+        if (hresult is { } hr)
+        {
+            var (name, _) = DescribeHResult(hr);
+            lines.Add($"오류: 0x{hr:X8}" +
+                      (name.Length > 0 ? $" ({name})" : "") +
+                      (unchecked((uint)hr) == 0x80040154
+                          ? " — 클래스가 등록되지 않았습니다."
+                          : ""));
+        }
+        else if (!string.IsNullOrWhiteSpace(innerMessage))
+            lines.Add("오류: " + innerMessage.Trim());
+        lines.Add("");
+        lines.Add("해결 방법:");
+        if (ocxBitness != AxBitness.Unknown &&
+            processBitness != AxBitness.Unknown &&
+            ocxBitness != processBitness)
+            lines.Add($"- OCX와 프로그램의 비트수가 다릅니다. " +
+                      $"{KoreanBitness(ocxBitness)}용으로 만든 " +
+                      "프로그램을 실행하세요.");
+        if (server is { FileExists: false })
+            lines.Add("- 등록된 OCX 파일이 없습니다. 제품을 " +
+                      "다시 설치하거나 OCX를 다시 등록하세요.");
+        lines.Add("- OCX를 제공하는 제품을 이 PC에 설치하세요.");
+        if (ocxFile is not null)
+            lines.Add("- 또는 관리자 권한 명령 프롬프트에서 " +
+                      "다음을 실행해 등록하세요:\n  " +
+                      $"{Regsvr32Path(ocxBitness)} \"{ocxFile}\"");
+        else
+            lines.Add("- OCX 파일이 있으면 관리자 권한 명령 " +
+                      "프롬프트에서 비트수에 맞는 regsvr32로 " +
+                      $"등록하세요 (32비트: {Regsvr32Path(AxBitness.X86)}, " +
+                      $"64비트: {Regsvr32Path(AxBitness.X64)}).");
+        lines.Add("");
+        lines.Add("이 컨트롤은 자리표시자로 표시되며 프로그램은 " +
+                  "계속 실행됩니다. 해당 컨트롤의 기능은 사용할 " +
+                  "수 없습니다.");
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Short Korean label painted inside the runtime
+    /// placeholder rectangle (the full message is the dialog +
+    /// log; the rectangle only needs identity + reason).</summary>
+    public static string ComposePlaceholderLabel(
+        string controlName, string typeName, int? hresult) =>
+        (controlName.Length > 0 ? controlName + "\n" : "") +
+        (typeName.Length > 0 ? typeName + "\n" : "") +
+        "ActiveX 컨트롤을 불러올 수 없습니다\n" +
+        "(OCX 미설치/미등록 — 자리표시자)" +
+        (hresult is { } hr ? $"\n0x{hr:X8}" : "");
 }

@@ -568,6 +568,8 @@ internal sealed class MainForm : Form
             Item("Build", async (_, _) =>
                 await BuildAsync(null, runAfter: false), "Ctrl+Shift+B"),
             Item("Make…", async (_, _) => await MakeAsync()),
+            Item("Make Setup Package…",
+                async (_, _) => await MakeSetupAsync()),
             Item("Run", async (_, _) =>
                 await BuildAsync(null, runAfter: true), "F5"),
         });
@@ -1852,6 +1854,27 @@ internal sealed class MainForm : Form
 
     // ---- build / make / run --------------------------------------------------------------
 
+    /// <summary>Build + generate the installer package folder
+    /// (install.bat/ps1 + payload + OCX registration) the user
+    /// hands to another PC — the VB6 Package Wizard equivalent.</summary>
+    private async Task MakeSetupAsync()
+    {
+        if (_project is null)
+        {
+            SetStatus("Open or create a project first.");
+            return;
+        }
+        using var picker = new FolderBrowserDialog
+        {
+            Description = "Make Setup Package: choose the setup " +
+                "folder to create (install.bat + payload)",
+            SelectedPath = _project.ProjectDirectory,
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        await BuildAsync(null, runAfter: false,
+            setupDirectory: picker.SelectedPath);
+    }
+
     private async Task MakeAsync()
     {
         if (_project is null)
@@ -1879,7 +1902,7 @@ internal sealed class MainForm : Form
     /// only the runnable exe, and reports that path/size.
     /// </summary>
     private async Task<bool> BuildAsync(string? outputDirectory,
-        bool runAfter)
+        bool runAfter, string? setupDirectory = null)
     {
         if (_project is null)
         {
@@ -1904,7 +1927,7 @@ internal sealed class MainForm : Form
         }
 
         var command = _buildService.BuildCommand(
-            project, vb7c, outputDirectory);
+            project, vb7c, outputDirectory, setupDirectory);
         var outDir = outputDirectory ?? project.DefaultOutputDirectory;
         ShowOutputPanel(true);
         _outputTabs.SelectedIndex = 0;

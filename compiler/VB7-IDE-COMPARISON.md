@@ -73,7 +73,7 @@ IDE 축만 보면 아직 후발 주자다.
   H1 이후에도 무변경 통과 — 하이브리드 원칙(§0) 검증.
 - **샘플 10/10** 헤드리스 동작 + WinForms 컴파일,
   샘플 .frm 11개 디자이너 왕복 바이트 동일.
-- **WinFormsCheck 44/44, DesignerCheck 77/77, IdeCheck 95/95**:
+- **WinFormsCheck 44/44, DesignerCheck 77/77, IdeCheck 97/97**:
   .frm/.vbp 왕복, OCX 래퍼 생성·컴파일, 디자이너 편집 연산,
   Git/인코딩/버전 스탬프/참조 대화상자 등 헤드리스 검증.
 - **크기 실측**: framework 배포 Calculator 전체 333,319B/6파일,

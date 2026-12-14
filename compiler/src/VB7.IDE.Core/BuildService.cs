@@ -132,7 +132,8 @@ public sealed class BuildService
     /// vb7c produces even when ExeName32 differs (Make renames).
     /// </summary>
     public CompileCommand BuildCommand(ProjectSession project,
-        string vb7cPath, string? outputDirectory = null)
+        string vb7cPath, string? outputDirectory = null,
+        string? setupDirectory = null)
     {
         var outDir = outputDirectory ?? project.DefaultOutputDirectory;
         var expectedExe = Path.Combine(
@@ -149,7 +150,14 @@ public sealed class BuildService
         var keepArgs = project.Project.KeepGenerated
             ? new[] { "--keep-generated" }
             : Array.Empty<string>();
-        var extraArgs = deployArgs.Concat(keepArgs).ToArray();
+        // Setup package (2026-12-14): --setup-dir makes vb7c also
+        // generate the installer folder (install.ps1 + payload +
+        // OCX registration) after a successful build.
+        var setupArgs = setupDirectory is null
+            ? Array.Empty<string>()
+            : new[] { "--setup-dir", setupDirectory };
+        var extraArgs = deployArgs.Concat(keepArgs)
+            .Concat(setupArgs).ToArray();
         if (vb7cPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             return new CompileCommand("dotnet",
                 new[] { vb7cPath, project.ProjectPath, outDir }

@@ -279,6 +279,13 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 같은 프로젝트로 다시 연다). 만든 exe는 win-x86이며 대상 PC에
 32비트 .NET 10 Desktop Runtime + OCX 등록이 필요하다.
 
+- [ ] **OCX 미설치/미등록 PC에서 만든 exe 실행**
+      (2026-12-14 재확인: F1Book OCX가 없는 PC에서 단일 파일
+      exe가 원시 JIT COMException 0x80040154 대화상자로 죽던
+      문제 수정). 이제 한글 안내(컨트롤/CLSID/OCX 파일/비트수/
+      SysWOW64 regsvr32 명령)가 한 번 뜨고, 폼은 열리며,
+      컨트롤 자리에는 자리표시자가 그려지고 프로그램은 계속
+      실행되어야 한다
 - [ ] 32비트 OCX 참조를 추가하면 도구상자 Custom 그룹에
       coclass별 항목(예: MSFlexGrid)이 뜬다. 폼에 올리면 실제
       그리드가 그려진다(회색 플레이스홀더 아님)
@@ -563,3 +570,15 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       키워드로 강조되고, 프로시저 드롭다운/스캐너가 깨지지 않는다.
 - [ ] 기존 VB6 프로젝트를 수정 없이 열어 Make가 그대로 된다
       (하이브리드 문법을 쓰지 않는 파일 의미 무변경).
+
+## 설치 패키지 (setup, 2026-12-14)
+
+- [ ] F1Book 프로젝트 Build > Make Setup Package… → setup 폴더에
+      install.bat/manifest.json/payload(TTF16.ocx 포함)가 생긴다
+- [ ] OCX가 등록 안 된 PC에서 install.bat 실행 → 관리자 권한
+      상승, Program Files (x86)에 설치, TTF16.ocx가
+      SysWOW64 regsvr32로 등록되고 exe가 실행된다
+- [ ] .NET 10 Desktop Runtime(32비트)이 없는 PC에서는 설치가
+      다운로드 안내와 함께 중단된다
+- [ ] 바탕화면/시작 메뉴 바로가기가 생기고, 설정 > 앱에서
+      제거하면 OCX 등록 해제 + 폴더/바로가기 삭제가 된다
