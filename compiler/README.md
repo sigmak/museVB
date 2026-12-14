@@ -255,8 +255,11 @@ File.WriteAllText("a.txt", names(0))
 ./run-conformance.sh
 ```
 
-- 적합성 281/281 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
+- 적합성 320/320 (언어 코어 + 오류 처리/파일/클래스/DotNet + ADO 9케이스 +
   하이브리드 H1 15케이스 + 콜론 문장 구분자 2케이스 +
+  ERP 관용구 감사 Phase6 36케이스(Mid 문장형/LSet·RSet/IsMissing/
+  이름 있는 인자/GoSub·행번호/Static/고정 길이 문자열/Declare/
+  Collection/기본 속성/Random·Binary 파일/DefInt/타입 접미사 등) +
   인터프리터 스펙 이식 1차 Phase3 58케이스(Operator 99행 +
   BuiltInFunctions 110행 묶음) + 2차 Phase4 88케이스(언어·.NET
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
@@ -604,6 +607,13 @@ Object Inspector를 빌려 왔다.
   `Resume / Resume Next / Resume label`, `Err.Number/Description/
   Source/Clear/Raise`, `Error` 문. 프로시저 단위 상태 머신으로
   생성하며, VB6 오류 번호(0으로 나누기 11, 파일 없음 53 등)를 유지.
+- **App 객체**: `App.Path/EXEName/Title/Major/Minor/Revision/
+  ProductName/CompanyName/FileDescription/LegalCopyright/
+  LegalTrademarks/Comments/hInstance/ThreadID/PrevInstance/
+  LogPath/LogMode/HelpFile`, `App.StartLogging/LogEvent`
+  (파일 로그만; NT 이벤트 로그 모드는 파일 로그로 처리).
+  버전 문자열은 `.vbp` Version* 키에서 스탬핑된 어셈블리
+  속성에서 읽는다.
 - **파일 입출력**: `Open For Input/Output/Append`, `Print #`,
   `Write #`, `Input #`, `Line Input #`, `Close/Reset`, `EOF`,
   `FreeFile`. UTF-8 텍스트만. Binary/Random은 오류 54.

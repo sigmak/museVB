@@ -2077,8 +2077,17 @@ STRINGLITERAL
    ;
 
 
+// VB7: the original HASH (~[#])* HASH also matched a file number
+// plus everything up to the next '#' on the line ("Open ... As #1:
+// Print #1, x" lexed "#1: Print #" as a date literal, and
+// "Write #1, #2021-01-29#" likewise). Restrict to date/time shapes:
+// 2021-01-29, 1/29/2021 3:30:00 PM, 12:00:00 PM, 29-Jan-2021,
+// Jan 29, 2021.
 DATELITERAL
-   : HASH (~ [#\r\n])* HASH
+   : HASH [0-9]+ ([./-] [0-9]+)+ ([ ] [0-9]+ (COLON [0-9]+)* ([ ] [AaPp] [Mm])?)? HASH
+   | HASH [0-9]+ COLON [0-9]+ (COLON [0-9]+)? ([ ] [AaPp] [Mm])? HASH
+   | HASH [0-9]+ [./-] [A-Za-z]+ [./-] [0-9]+ HASH
+   | HASH [A-Za-z]+ [ ] [0-9]+ COMMA? [ ] [0-9]+ HASH
    ;
 
 
@@ -2088,12 +2097,12 @@ COLORLITERAL
 
 
 INTEGERLITERAL
-   : (PLUS | MINUS)? ('0' .. '9') + (('e' | 'E') INTEGERLITERAL)* (HASH | AMPERSAND | EXCLAMATIONMARK | AT)?
+   : (PLUS | MINUS)? ('0' .. '9') + (('e' | 'E' | 'd' | 'D') (PLUS | MINUS)? ('0' .. '9') +)? (HASH | AMPERSAND | EXCLAMATIONMARK | AT | PERCENT)?
    ;
 
 
 DOUBLELITERAL
-   : (PLUS | MINUS)? ('0' .. '9')* DOT ('0' .. '9') + (('e' | 'E') (PLUS | MINUS)? ('0' .. '9') +)* (HASH | AMPERSAND | EXCLAMATIONMARK | AT)?
+   : (PLUS | MINUS)? ('0' .. '9')* DOT ('0' .. '9') + (('e' | 'E' | 'd' | 'D') (PLUS | MINUS)? ('0' .. '9') +)? (HASH | AMPERSAND | EXCLAMATIONMARK | AT)?
    ;
 
 

@@ -236,7 +236,10 @@ public static class VBNet
     {
         var hasParams = parms.Length > 0 &&
             parms[^1].GetCustomAttribute<ParamArrayAttribute>() is not null;
-        if (!hasParams && parms.Length != args.Length) return null;
+        if (!hasParams && (args.Length > parms.Length ||
+            parms.Skip(args.Length).Any(p => !p.IsOptional &&
+                p.GetCustomAttribute<ParamArrayAttribute>() is null)))
+            return null;
         if (hasParams && args.Length < parms.Length - 1) return null;
         var cost = 0;
         for (var i = 0; i < args.Length; i++)
@@ -288,7 +291,9 @@ public static class VBNet
             }
             else
             {
-                result.Add(i < args.Length ? ConvertArg(args[i], paramType) : null);
+                result.Add(i < args.Length
+                    ? ConvertArg(args[i], paramType)
+                    : parms[i].HasDefaultValue ? parms[i].DefaultValue : null);
             }
         }
         return result.ToArray();

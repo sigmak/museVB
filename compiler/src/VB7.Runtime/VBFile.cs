@@ -7,21 +7,24 @@ namespace VB7;
 /// VB6 sequential file I/O (Open / Print # / Write # / Input # /
 /// Line Input # / Close / EOF / FreeFile), one file table per process
 /// like VB6. Same deliberate limits as the interpreter:
-///  - Only For Input / Output / Append. Binary/Random raise error 54.
-///    Put/Get/Seek/Lock are not implemented.
+///  - For Input / Output / Append (text) and Binary / Random
+///    (Put/Get/Seek/Loc/LOF, VBFileBinary.cs). Lock/Unlock/Width
+///    are accepted no-ops.
 ///  - Print # zones are 14 columns; Tab(n) is a 1-based column;
 ///    Spc(n) writes n spaces.
 ///  - Files are UTF-8 text; VB6 ANSI encoding is not reproduced.
 /// </summary>
-public static class VBFile
+public static partial class VBFile
 {
-    private enum Mode { Input, Output, Append }
+    private enum Mode { Input, Output, Append, Binary, Random }
 
     private sealed class OpenFile
     {
         public required Mode FileMode { get; init; }
         public StreamReader? Reader { get; init; }
         public StreamWriter? Writer { get; init; }
+        public FileStream? Raw { get; init; }
+        public int RecordLength { get; init; } = 128;
         public int Column { get; set; }
         // Input # token buffer: VB6 reads comma-separated fields that may
         // span lines; we tokenize the remaining stream lazily.
@@ -31,15 +34,17 @@ public static class VBFile
 
     private static readonly Dictionary<int, OpenFile> Files = new();
 
-    public static int FreeFile()
+    public static int FreeFile(object? range = null)
     {
-        for (var i = 1; i <= 255; i++)
+        var (lo, hi) = range is not null && VB.CLng(range) == 1
+            ? (256, 511) : (1, 255);
+        for (var i = lo; i <= hi; i++)
             if (!Files.ContainsKey(i))
                 return i;
         throw new VBRuntimeException(67);
     }
 
-    public static void Open(object? path, string mode, object? fileNumber)
+    public static void Open(object? path, string mode, object? fileNumber, object? recordLength = null)
     {
         var n = VB.CLng(fileNumber);
         if (n < 1 || n > 255) throw new VBRuntimeException(52);
@@ -73,9 +78,23 @@ public static class VBFile
                     };
                     return;
                 }
+                case "binary":
+                case "random":
+                {
+                    var random = mode.Equals("random", StringComparison.OrdinalIgnoreCase);
+                    var stream = new FileStream(pathString, FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite, FileShare.ReadWrite);
+                    Files[n] = new OpenFile
+                    {
+                        FileMode = random ? Mode.Random : Mode.Binary,
+                        Raw = stream,
+                        RecordLength = recordLength is null
+                            ? (random ? 128 : 1) : VB.CLng(recordLength),
+                    };
+                    return;
+                }
                 default:
-                    throw new VBRuntimeException(54,
-                        "Only For Input / Output / Append are supported (Binary and Random are not)");
+                    throw new VBRuntimeException(54);
             }
         }
         catch (VBRuntimeException) { throw; }
@@ -85,6 +104,7 @@ public static class VBFile
     private static OpenFile Get(int n, bool forInput)
     {
         if (!Files.TryGetValue(n, out var f)) throw new VBRuntimeException(52);
+        if (f.FileMode is Mode.Binary or Mode.Random) return f;
         if (forInput && f.FileMode != Mode.Input) throw new VBRuntimeException(54);
         if (!forInput && f.FileMode == Mode.Input) throw new VBRuntimeException(54);
         return f;
@@ -103,6 +123,7 @@ public static class VBFile
             if (!Files.TryGetValue(n, out var f)) throw new VBRuntimeException(52);
             f.Reader?.Dispose();
             f.Writer?.Dispose();
+            f.Raw?.Dispose();
             Files.Remove(n);
         }
     }
@@ -113,6 +134,7 @@ public static class VBFile
         {
             f.Reader?.Dispose();
             f.Writer?.Dispose();
+            f.Raw?.Dispose();
         }
         Files.Clear();
     }
@@ -120,6 +142,7 @@ public static class VBFile
     public static bool Eof(object? fileNumber)
     {
         var f = Get(VB.CLng(fileNumber), forInput: true);
+        if (f.Raw is not null) return f.Raw.Position >= f.Raw.Length;
         if (f.PendingText is not null && f.PendingPos < f.PendingText.Length)
             return false;
         return f.Reader!.EndOfStream;

@@ -1,6 +1,6 @@
 # VB7 컴파일러 적합성 커버리지 감사
 
-기준일: 2026-12-13. 목적: "VB6 호환성은 실제 프로젝트를 열어보고 실패를
+기준일: 2026-12-14 (ERP 관용구 감사 Phase6 반영). 목적: "VB6 호환성은 실제 프로젝트를 열어보고 실패를
 보고받는 방식이 아니라, 로드맵대로 테스트 숫자로 증명한다"는 원칙의
 진행 상황을 파일 단위 숫자로 기록한다.
 
@@ -13,16 +13,18 @@
   `Array_Bound_OptionBase`의 `[TestCase]`와 중복된 `[Test]` 1개.
   이 문서의 파일별 숫자는 속성 개수 기준이라 OperatorTests는 101로
   적혀 있지만 실행 행은 99개다.
-- 컴파일러 적합성 케이스: **254개** (Phase1 38 + Phase2 70 + Phase3 58 +
-  Phase4 88, tranche 2),
+- 컴파일러 적합성 케이스: **320개** (Phase1~4 254 + ADO 9 + 하이브리드
+  H1 15 + 콜론 구분자 등 6 + Phase6 ERP 관용구 감사 36),
   `tests/VB7.Conformance/`에서 VB6 스니펫을 컴파일·실행해 출력 비교.
 - **1:1 등가가 아니다.** 적합성 케이스 1개가 인터프리터 행 여러 개를
   묶는다 (예: `ImpBoolTable` 1케이스 = 인터프리터 9행, Phase3 전체
   58케이스에 `Debug.Print` 단언 330여 개, Phase4 88케이스도 행
   묶음 방식). 반대로 인터프리터 행 중
   일부는 아래 "남은 갭"처럼 아직 케이스가 없다.
-- 그 외 하네스: 샘플 프로젝트 10/10, WinFormsCheck 26/26,
-  DesignerCheck 23/23, IdeCheck 29/29 (`./run-conformance.sh`).
+- 그 외 하네스: 샘플 프로젝트 10/10, WinFormsCheck 44/44,
+  DesignerCheck 77/77, IdeCheck 97/97 (`./run-conformance.sh`,
+  2026-12-14 실측; HTTP 3케이스는 로컬 TCP 정책에 따라 간헐 실패할
+  수 있는 환경 의존 케이스다).
 
 ## 파일별 매핑
 
@@ -109,16 +111,33 @@ Phase4 `RgbQbColorLoadPicture`로 헤드리스 검증했다. 폼 행의 컴파�
 - (해결됨, tranche 2) Null 산술 전파(`+ - * / \ Mod ^` 단항 `-`
   포함)와 타입 변수·타입 인자·명시 변환의 Null 오류 94를 구현하고
   Phase4 4케이스로 고정했다.
-- `Select Case Null`의 Case 매칭, `IsMissing`, `Mid` 문장형 대입
-  (`Mid(s, 1, 2) = "x"`), `Len(UDT)`, Format의 Currency 등
-  로케일 의존 이름 형식, Variant 안 Integer 리터럴의 서브타입
-  보존(`Dim v As Variant: v = 5`의 VarType은 3으로 나옴, VB6는 2).
+- (해결됨, Phase6 2026-12-14) `Select Case Null`(Null 비교는
+  매칭 없음), `IsMissing`, `Mid`/`Mid$` 문장형 대입, `LSet`/`RSet`,
+  `Len(UDT)`/`LenB`, Variant Integer 서브타입(VarType 2), 이름 있는
+  인자, GoSub/Return·On GoTo/GoSub·행번호, Static 지역/프로시저,
+  고정 길이 문자열, 타입 접미사(`% & $ ! # @`)·`&HFFFF`=-1,
+  DefInt 등 DefType, Collection, 기본 속성(VB_UserMemId=0),
+  Random/Binary 파일(Put/Get/Seek/Loc/LOF), Declare P/Invoke,
+  Partition/Filter/Dir/파일 문장, App/Clipboard, 괄호 인자 ByVal
+  강제. Phase6 36케이스로 고정.
+- Format의 Currency 등 로케일 의존 이름 형식은 여전히 갭이다.
+- Phase6 의도적 차이/한계: GoSub 서브루틴으로의 fall-through는
+  VB6와 다름(서브루틴 구간을 건너뜀), 서브루틴 안 On Error/Resume
+  및 ByRef 인자 캡처는 컴파일 오류, Resume 단위는 GoSub 문장,
+  Erl 미추적, Binary/Random 문자열은 UTF-8(VB6 ANSI/CP949 파일과
+  바이트 호환 아님; VB7끼리는 왕복), Lock/Width/Beep/Stop/Load/
+  Date·Time 문장/AppActivate/SendKeys는 무동작, DoEvents는 0 반환,
+  Clipboard는 헤드리스 인프로세스 저장소, SaveSetting은 인프로세스
+  (레지스트리 아님), Declare `As Any` 쓰기 되돌림 없음·Variant/
+  Object/UDT 반환은 컴파일 오류, 컨트롤/OCX 호출의 이름 있는
+  인자는 C# 이름 인자로 그대로 방출(대소문자 일치 필요),
+  Select Case Else 위치는 관대하게 허용.
 - 폼/컨트롤 의미론 전반 (위 표의 폼 분류): 헤드리스 검증이 없고
   Windows 실기 확인이 남아 있다.
 
 ## 다음 단계
 
-언어·.NET 행 포팅은 tranche 2로 완료됐다. 남은 것은 폼 행의
-Windows 실기 확인(위 선언)과, 스펙 행에 없는 알려진 갭
-(`Select Case Null`, `IsMissing`, `Mid` 문장형 대입, `Len(UDT)`,
-Format 로케일 이름, Variant Integer 서브타입)뿐이다.
+언어·.NET 행 포팅은 tranche 2로 완료됐고, ERP 관용구 감사
+Phase6(2026-12-14)로 스펙 행에 없던 실전 관용구 갭 대부분을
+닫았다. 남은 것은 폼 행의 Windows 실기 확인(위 선언), Format
+로케일 이름, 그리고 위 Phase6 한계 목록뿐이다.

@@ -20,7 +20,7 @@ public enum VbTypeKind
 }
 
 public sealed record VbType(VbTypeKind Kind, string? Name = null, bool IsArray = false,
-    List<VbType>? TypeArgs = null)
+    List<VbType>? TypeArgs = null, int FixedLength = 0)
 {
     public static readonly VbType Variant = new(VbTypeKind.Variant);
     public static readonly VbType Boolean = new(VbTypeKind.Boolean);
@@ -68,7 +68,7 @@ public sealed record FieldDecl(
     string Name, VbType Type, List<(Expr? Lower, Expr Upper)>? Bounds,
     bool IsPublic, bool WithEvents = false, bool AsNew = false,
     // Hybrid H1: Dim x As T = <expr> initializer (additive syntax).
-    Expr? Initializer = null);
+    Expr? Initializer = null, bool IsStatic = false);
 public sealed record ConstDecl(string Name, VbType? Type, Expr Value, bool IsPublic);
 public sealed record EnumDecl(string Name, List<(string Name, Expr? Value)> Members);
 public sealed record TypeDecl(string Name, List<(string Name, VbType Type, List<(Expr? Lower, Expr Upper)>? Bounds)> Fields);
@@ -82,7 +82,12 @@ public enum ProcKind { Sub, Function, PropertyGet, PropertyLet, PropertySet }
 public sealed record ProcDecl(
     string Name, bool IsFunction, VbType ReturnType,
     List<ParamDecl> Params, List<Stmt> Body, bool IsPublic,
-    ProcKind Kind = ProcKind.Sub);
+    ProcKind Kind = ProcKind.Sub, bool IsStaticProc = false,
+    // Attribute VB_UserMemId = 0: the class default member.
+    bool IsDefault = false,
+    // Declare Function/Sub ... Lib "..." [Alias "..."]: Body is empty,
+    // CodeGen emits a P/Invoke wrapper instead of a body.
+    string? DeclareLib = null, string? DeclareAlias = null);
 
 // ---- statements -------------------------------------------------------
 public abstract record Stmt;
@@ -114,7 +119,7 @@ public enum ResumeMode { Retry, Next, Label }
 public sealed record ResumeStmt(ResumeMode Mode, string? Label) : Stmt;
 public sealed record ErrorStmt(Expr Number) : Stmt;
 public sealed record SetStmt(Expr Target, Expr Value) : Stmt;
-public sealed record OpenStmt(Expr Path, string Mode, Expr FileNumber) : Stmt;
+public sealed record OpenStmt(Expr Path, string Mode, Expr FileNumber, Expr? RecordLength = null) : Stmt;
 public sealed record CloseStmt(List<Expr> FileNumbers) : Stmt; // empty = all
 public sealed record PrintFileStmt(Expr FileNumber, List<(Expr? Value, char Sep)> Items, bool IsWrite) : Stmt;
 public sealed record InputFileStmt(Expr FileNumber, List<Expr> Targets) : Stmt;
@@ -126,6 +131,17 @@ public sealed record RaiseEventStmt(string Name, List<CallArg> Args) : Stmt;
 public sealed record RandomizeStmt(Expr? Seed) : Stmt;
 public sealed record UnloadStmt(Expr Target) : Stmt;
 public sealed record ImplementsStmt(string Name) : Stmt;
+// 2026-12-14 ERP-idiom audit additions.
+public sealed record GoSubStmt(string Label) : Stmt;
+public sealed record ReturnStmt : Stmt;
+public sealed record OnGoToStmt(Expr Index, List<string> Labels, bool IsGoSub) : Stmt;
+public sealed record LSetStmt(Expr Target, Expr Value, bool Right) : Stmt;
+public sealed record PutGetStmt(bool IsPut, Expr FileNumber, Expr? Record, Expr TargetOrValue) : Stmt;
+public sealed record SeekStmt(Expr FileNumber, Expr Position) : Stmt;
+// Kill/MkDir/RmDir/ChDir/ChDrive/FileCopy/Name/SetAttr/Width/Lock/
+// Unlock/Beep/SaveSetting/DeleteSetting/AppActivate/SendKeys/Date/Time/
+// Stop/Load: one runtime dispatch (VB.FileCommand).
+public sealed record FileCommandStmt(string Kind, List<Expr> Args) : Stmt;
 
 // ---- expressions ------------------------------------------------------
 public abstract record Expr;
@@ -140,7 +156,7 @@ public sealed record NewExpr(string TypeName, List<CallArg>? Args = null,
 // Hybrid H1: a type used as an expression operand (TypeOf x Is T).
 public sealed record TypeExpr(VbType Type) : Expr;
 public sealed record CallExpr(Expr Target, List<CallArg> Args) : Expr;
-public sealed record CallArg(Expr? Value, bool ForceByVal);
+public sealed record CallArg(Expr? Value, bool ForceByVal, string? Name = null);
 public sealed record BinaryExpr(string Op, Expr Left, Expr Right) : Expr;
 public sealed record UnaryExpr(string Op, Expr Operand) : Expr;
 

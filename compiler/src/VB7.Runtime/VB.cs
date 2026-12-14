@@ -72,6 +72,13 @@ public sealed class VBArray<T> : System.Collections.Generic.IEnumerable<T>
         }
     }
 
+    public static VBArray<T> FromList(System.Collections.Generic.List<T> items, int lower)
+    {
+        var a = new VBArray<T>(lower, lower + items.Count - 1);
+        for (var i = 0; i < items.Count; i++) a[lower + i] = items[i];
+        return a;
+    }
+
     public static VBArray<object> FromParams(object?[] items)
     {
         var a = new VBArray<object>(0, items.Length - 1);
@@ -86,7 +93,7 @@ public sealed class VBArray<T> : System.Collections.Generic.IEnumerable<T>
 /// interpreter fork (the behavior spec): banker's rounding for
 /// CInt/CLng/Round, VB6 zero date 1899-12-30, invariant formatting.
 /// </summary>
-public static class VB
+public static partial class VB
 {
     /// <summary>VB6 Empty (uninitialized Variant). Distinct from Null
     /// (null) and from "": IsEmpty(Empty) is True, IsEmpty("") is
@@ -104,6 +111,9 @@ public static class VB
 
     /// <summary>The VB6 Err object.</summary>
     public static readonly VBErrObject Err = new();
+
+    /// <summary>The VB6 App object.</summary>
+    public static readonly VBApp App = VBApp.Instance;
 
     /// <summary>
     /// Unload form (phase 2: headless stub hides the form; phase 3
@@ -170,7 +180,8 @@ public static class VB
     /// code wraps Variant/Object sources with this; the lenient
     /// CStr/CLng/... below stay usable internally (Concat, printing).</summary>
     public static object NonNull(object? v) =>
-        v ?? throw new VBRuntimeException(94);
+        v is VBMissing ? throw new VBRuntimeException(448)
+        : v ?? throw new VBRuntimeException(94);
 
     // ---- conversions -------------------------------------------------
     public static double ToDouble(object? v) => v switch
@@ -294,6 +305,9 @@ public static class VB
     {
         null => 1,
         VBEmpty => 0,
+        VBMissing => 10,
+        VBErrorValue => 10,
+        byte => 17,
         short => 2,
         int => 3,
         float => 4,
@@ -322,6 +336,7 @@ public static class VB
     {
         null => "Null",
         VBEmpty => "Empty",
+        VBErrorValue => "Error",
         short => "Integer",
         int => "Long",
         float => "Single",
@@ -350,7 +365,7 @@ public static class VB
         double => 8,
         decimal => 8,
         DateTime => 8,
-        _ => CStr(v).Length,
+        _ => v.GetType().IsValueType ? RecordLength(v) : CStr(v).Length,
     };
 
     public static string? Left(object? s, object? n)
@@ -734,7 +749,12 @@ public static class VB
             }
             if (pc == '[')
             {
-                var end = p.IndexOf(']', pi + 1);
+                // VB6: a ']' right after '[' or '[!' is a literal
+                // member of the list, not the terminator.
+                var searchFrom = pi + 1;
+                if (searchFrom < p.Length && p[searchFrom] == '!') searchFrom++;
+                if (searchFrom < p.Length && p[searchFrom] == ']') searchFrom++;
+                var end = p.IndexOf(']', searchFrom);
                 if (end < 0) throw new VBRuntimeException(93);
                 var list = p[(pi + 1)..end];
                 var negate = list.StartsWith('!');
@@ -904,8 +924,12 @@ public static class VB
         for (var i = 0; i < items.Length; i++) a[i] = items[i];
         return a;
     }
-    public static int UBound<T>(VBArray2<T> a, object? dim = null) => dim is not null && CLng(dim) == 2 ? a.Upper2 : a.Upper1;
-    public static int LBound<T>(VBArray2<T> a, object? dim = null) => dim is not null && CLng(dim) == 2 ? a.Lower2 : a.Lower1;
+    public static int UBound<T>(VBArray2<T> a, object? dim = null) =>
+        a is null || !a.Allocated ? throw new VBRuntimeException(9)
+        : dim is not null && CLng(dim) == 2 ? a.Upper2 : a.Upper1;
+    public static int LBound<T>(VBArray2<T> a, object? dim = null) =>
+        a is null || !a.Allocated ? throw new VBRuntimeException(9)
+        : dim is not null && CLng(dim) == 2 ? a.Lower2 : a.Lower1;
     public static int UBound(object? a, object? dim = null) =>
         a is Array arr ? arr.GetUpperBound(0) : throw new InvalidCastException("Not an array");
     public static int LBound(object? a, object? dim = null) =>
@@ -995,8 +1019,12 @@ public sealed class VBArray2<T>
     public int Upper1 => Lower1 + _items.GetLength(0) - 1;
     public int Upper2 => Lower2 + _items.GetLength(1) - 1;
 
-    public VBArray2(int lower1, int upper1, int lower2, int upper2)
+    public bool Allocated { get; private set; } = true;
+
+    public VBArray2(int lower1, int upper1, int lower2, int upper2,
+        bool allocated = true)
     {
+        Allocated = allocated;
         Lower1 = lower1; Lower2 = lower2;
         _items = new T[Math.Max(0, upper1 - lower1 + 1), Math.Max(0, upper2 - lower2 + 1)];
         for (var i = 0; i < _items.GetLength(0); i++)
@@ -1025,6 +1053,11 @@ public sealed class VBArray2<T>
 
     public void ReDim(int lower1, int upper1, int lower2, int upper2, bool preserve)
     {
+        // VB6 ReDim Preserve: only the last dimension may change.
+        if (preserve && Allocated &&
+            (lower1 != Lower1 || upper1 != Upper1))
+            throw new VBRuntimeException(9);
+        Allocated = true;
         var old = _items; var ol1 = Lower1; var ol2 = Lower2;
         Lower1 = lower1; Lower2 = lower2;
         _items = new T[Math.Max(0, upper1 - lower1 + 1), Math.Max(0, upper2 - lower2 + 1)];

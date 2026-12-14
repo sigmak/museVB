@@ -27,6 +27,7 @@ public static class VbParser
             source = designer.Code;
             if (designer.Root.IsForm) kindHint = ModuleKind.Form;
         }
+        source = RewriteLineNumbers(source);
         var lexer = new VB6Lexer(new AntlrInputStream(new StringReader(source)));
         var parser = new VB6Parser(new CommonTokenStream(lexer));
         var errors = new List<string>();
@@ -39,6 +40,49 @@ public static class VbParser
         if (errors.Count > 0)
             throw new CompileException("VB6 parse errors:\n" + string.Join("\n", errors));
         return new Builder(moduleName, kindHint, designer).Build(tree);
+    }
+
+    // VB6 line numbers ("100 Debug.Print x" / "GoTo 100", still found
+    // in old ERP code) become ordinary labels. Erl is not tracked
+    // (documented gap). Only a number at line start followed by a
+    // letter-led statement is rewritten, so continuation lines and
+    // Case values are untouched.
+    private static string RewriteLineNumbers(string source)
+    {
+        var lines = source.Replace("\r\n", "\n").Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(lines[i],
+                @"^(\s*)(\d+)([ \t]+)(?=[A-Za-z])");
+            if (m.Success && m.Groups[2].Value != "0")
+                lines[i] = m.Groups[1].Value + "vbline" + m.Groups[2].Value +
+                           ": " + lines[i][m.Length..];
+            lines[i] = System.Text.RegularExpressions.Regex.Replace(lines[i],
+                @"\b(GoTo|GoSub|Resume)([ \t]+)([1-9]\d*)\b",
+                "$1$2vbline$3", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            // "Done: a = 1" — a label colon followed by a space lexes
+            // as the NEWLINE separator token, losing the label. A
+            // line-initial identifier-colon is always a label in VB6
+            // (Case clauses excluded), so drop the space.
+            lines[i] = System.Text.RegularExpressions.Regex.Replace(lines[i],
+                @"^(\s*)(?!Case\b)([A-Za-z][A-Za-z0-9_]*):[ \t]+(?=[A-Za-z])",
+                "$1$2:", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+        // Mid-line label definitions for referenced labels:
+        // "a = 1: Done: b = 2".
+        var referenced = new HashSet<string>(
+            System.Text.RegularExpressions.Regex.Matches(source,
+                    @"\b(?:GoTo|GoSub|Resume)[ \t]+([A-Za-z][A-Za-z0-9_]*)",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                .Select(m => m.Groups[1].Value),
+            StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < lines.Length; i++)
+            foreach (var label in referenced)
+                lines[i] = System.Text.RegularExpressions.Regex.Replace(
+                    lines[i],
+                    @"(?<![\w"".])(" + label + @"):[ \t]+(?=[A-Za-z])",
+                    "$1:", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return string.Join("\n", lines);
     }
 
     // Errors are module-prefixed ("{module}: line {l}:{c} {msg}") so
@@ -126,6 +170,7 @@ public static class VbParser
         private readonly List<(string, string)> _controls = new();
         private readonly List<string> _imports = new();
         private bool _optionCompareText;
+        private readonly Dictionary<char, VbType> _defTypes = new();
         private int _optionBase;
         private string _name = moduleName;
         private ModuleKind _kind = kindHint;
@@ -182,6 +227,8 @@ public static class VbParser
                     _optionBase = b;
             }
 
+            foreach (var dt in Descendants(tree).Where(n => Rule(n) == "DeftypeStmt"))
+                ParseDefType(dt);
             foreach (var el in Descendants(tree).Where(n => Rule(n) == "ModuleBodyElement"))
             {
                 var child = RuleKids(el).FirstOrDefault();
@@ -201,6 +248,8 @@ public static class VbParser
                     case "TypeStmt": _types.Add(ParseType(child)); break;
                     case "EventStmt": _events.Add(ParseEvent(child)); break;
                     case "ModuleBlock": ParseModuleBlock(child); break;
+                    case "DeclareStmt": _procs.Add(ParseDeclare(child)); break;
+                    case "DeftypeStmt": break; // applied in the pre-scan
                     case "ModuleOption": break;
                     case "OptionExplicitStmt": break;
                     default:
@@ -222,6 +271,71 @@ public static class VbParser
                 foreach (var arg in RuleKids(argList).Where(n => Rule(n) == "Arg"))
                     parms.Add(ParseParam(arg));
             return new EventDecl(name, parms);
+        }
+
+        private void ParseDefType(ParserRuleContext node)
+        {
+            var text = node.GetText();
+            var type = text[..5].ToLowerInvariant() switch
+            {
+                "defbo" => VbType.Boolean, "defby" => VbType.Byte,
+                "defin" => VbType.Integer, "defln" => VbType.Long,
+                "defcu" => new VbType(VbTypeKind.Currency),
+                "defsn" => VbType.Single, "defdb" => VbType.Double,
+                "defde" => new VbType(VbTypeKind.Decimal),
+                "defda" => VbType.Date, "defst" => VbType.String,
+                "defob" => VbType.Object, _ => VbType.Variant,
+            };
+            foreach (var range in RuleKids(node).Where(n => Rule(n) == "Letterrange"))
+            {
+                var letters = range.GetText().Where(char.IsLetter).ToList();
+                if (letters.Count == 1)
+                    _defTypes[char.ToUpperInvariant(letters[0])] = type;
+                else if (letters.Count >= 2)
+                    for (var c = char.ToUpperInvariant(letters[0]);
+                         c <= char.ToUpperInvariant(letters[1]); c++)
+                        _defTypes[c] = type;
+            }
+        }
+
+        private VbType DefTypeFor(string name) =>
+            name.Length > 0 && _defTypes.TryGetValue(
+                char.ToUpperInvariant(name[0]), out var t) ? t : VbType.Variant;
+
+        private static VbType? TypeHintOf(ParserRuleContext node)
+        {
+            var hint = RuleKids(node).FirstOrDefault(n => Rule(n) == "TypeHint");
+            return hint?.GetText() switch
+            {
+                "%" => VbType.Integer, "&" => VbType.Long,
+                "$" => VbType.String, "!" => VbType.Single,
+                "#" => VbType.Double,
+                "@" => new VbType(VbTypeKind.Currency),
+                _ => null,
+            };
+        }
+
+        private ProcDecl ParseDeclare(ParserRuleContext node)
+        {
+            var name = Ident(RuleKids(node).First(n => Rule(n) == "AmbiguousIdentifier"));
+            var isFunction = HasToken(node, "Function");
+            var strings = Kids(node).OfType<ITerminalNode>()
+                .Select(t => t.GetText())
+                .Where(t => t.StartsWith('"')).ToList();
+            var lib = strings[0].Trim('"');
+            var alias = strings.Count > 1 ? strings[1].Trim('"') : null;
+            var parms = new List<ParamDecl>();
+            var argList = RuleKids(node).FirstOrDefault(n => Rule(n) == "ArgList");
+            if (argList is not null)
+                foreach (var arg in RuleKids(argList).Where(n => Rule(n) == "Arg"))
+                    parms.Add(ParseParam(arg));
+            var returnType = isFunction
+                ? ParseAsType(node) ?? TypeHintOf(node) ?? DefTypeFor(name)
+                : VbType.Void;
+            return new ProcDecl(name, isFunction, returnType, parms,
+                new List<Stmt>(), !HasVisibility(node, "Private"),
+                isFunction ? ProcKind.Function : ProcKind.Sub,
+                DeclareLib: lib, DeclareAlias: alias);
         }
 
         private void ParseModuleBlock(ParserRuleContext block)
@@ -271,7 +385,9 @@ public static class VbParser
             var name = Ident(RuleKids(node).First(n => Rule(n) == "AmbiguousIdentifier"));
             var isPublic = !HasVisibility(node, "Private");
             var isFunction = kind is ProcKind.Function or ProcKind.PropertyGet;
-            var returnType = isFunction ? ParseAsType(node) ?? VbType.Variant : VbType.Void;
+            var returnType = isFunction
+                ? ParseAsType(node) ?? TypeHintOf(node) ?? DefTypeFor(name)
+                : VbType.Void;
             var parms = new List<ParamDecl>();
             var argList = RuleKids(node).FirstOrDefault(n => Rule(n) == "ArgList");
             if (argList is not null)
@@ -279,7 +395,13 @@ public static class VbParser
                     parms.Add(ParseParam(arg));
             var block = RuleKids(node).FirstOrDefault(n => Rule(n) == "Block");
             var body = block is null ? new List<Stmt>() : ParseBlock(block);
-            return new ProcDecl(name, isFunction, returnType, parms, body, isPublic, kind);
+            var isDefault = block is not null && Descendants(block)
+                .Where(n => Rule(n) == "AttributeStmt")
+                .Any(a => a.GetText().Contains("VB_UserMemId",
+                              StringComparison.OrdinalIgnoreCase) &&
+                          a.GetText().TrimEnd().EndsWith("0"));
+            return new ProcDecl(name, isFunction, returnType, parms, body, isPublic, kind,
+                IsStaticProc: HasToken(node, "Static"), IsDefault: isDefault);
         }
 
         private ParamDecl ParseParam(ParserRuleContext arg)
@@ -290,7 +412,7 @@ public static class VbParser
             // VB6 default is ByRef; ParamArray is always ByVal-ish.
             var byRef = !paramArray && !HasToken(arg, "ByVal");
             var isArray = HasToken(arg, "(");
-            var type = ParseAsType(arg) ?? VbType.Variant;
+            var type = ParseAsType(arg) ?? TypeHintOf(arg) ?? DefTypeFor(name);
             Expr? def = null;
             var defNode = RuleKids(arg).FirstOrDefault(n => Rule(n) == "ArgDefaultValue");
             if (defNode is not null)
@@ -305,8 +427,21 @@ public static class VbParser
             if (clause is null) return null;
             // 'As New' is handled by the caller (FieldDecl.AsNew).
             var typeNode = RuleKids(clause).FirstOrDefault(n => Rule(n) == "Type");
-            if (typeNode is null) return MapType(clause.GetText().Trim());
-            return ParseTypeNode(typeNode);
+            var type = typeNode is null
+                ? MapType(clause.GetText().Trim()) : ParseTypeNode(typeNode);
+            // As String * n: fixed-length string (UDT fields, locals).
+            var fieldLength = RuleKids(clause)
+                .FirstOrDefault(n => Rule(n) == "FieldLength");
+            if (fieldLength is not null && type.Kind == VbTypeKind.String)
+            {
+                var lenText = fieldLength.GetText().TrimStart('*').Trim();
+                if (int.TryParse(lenText, out var len))
+                    type = type with { FixedLength = len };
+                else
+                    throw new CompileException(
+                        $"Fixed string length must be a number: {fieldLength.GetText()}");
+            }
+            return type;
         }
 
         // Hybrid H1 type syntax: base/complex name, optional generic
@@ -348,6 +483,8 @@ public static class VbParser
             "longlong" => new VbType(VbTypeKind.LongLong),
             "decimal" => new VbType(VbTypeKind.Decimal),
             "variant" => VbType.Variant,
+            "any" => new VbType(VbTypeKind.Variant, "Any"),
+            "collection" => new VbType(VbTypeKind.UserType, "Collection"),
             "object" => new VbType(VbTypeKind.Object),
             _ => _enums.Any(e => string.Equals(e.Name, text, StringComparison.OrdinalIgnoreCase))
                     ? new VbType(VbTypeKind.EnumType, text)
@@ -372,11 +509,11 @@ public static class VbParser
         }
 
         private FieldDecl ParseVariableSub(ParserRuleContext sub, bool isPublic,
-            bool withEvents = false)
+            bool withEvents = false, bool isStatic = false)
         {
             var name = Ident(RuleKids(sub).First(n => Rule(n) == "AmbiguousIdentifier"));
             var bounds = ParseBounds(sub);
-            var type = ParseAsType(sub) ?? VbType.Variant;
+            var type = ParseAsType(sub) ?? TypeHintOf(sub) ?? DefTypeFor(name);
             if (HasToken(sub, "(") && bounds is null)
                 bounds = new List<(Expr?, Expr)>(); // Dim a() dynamic
             var asClause = RuleKids(sub).FirstOrDefault(n => Rule(n) == "AsTypeClause");
@@ -401,7 +538,7 @@ public static class VbParser
                     initializer = new NewExpr(type.Name ?? name, ctorArgs, type);
             }
             return new FieldDecl(name, type, bounds, isPublic, withEvents, asNew,
-                initializer);
+                initializer, isStatic);
         }
 
         // ---- statements --------------------------------------------------
@@ -448,9 +585,10 @@ public static class VbParser
                 {
                     var withEvents = HasVisibility(node, "WithEvents");
                     var isPublic = HasVisibility(node, "Public") || HasVisibility(node, "Global");
+                    var isStatic = HasToken(node, "Static");
                     var decls = Descendants(node)
                         .Where(n => Rule(n) == "VariableSubStmt")
-                        .Select(s => ParseVariableSub(s, isPublic, withEvents)).ToList();
+                        .Select(s => ParseVariableSub(s, isPublic, withEvents, isStatic)).ToList();
                     return new DimStmt(decls);
                 }
                 case "ConstStmt":
@@ -460,7 +598,8 @@ public static class VbParser
                     {
                         var cName = Ident(RuleKids(c).First(n => Rule(n) == "AmbiguousIdentifier"));
                         var val = ParseExpr(RuleKids(c).First(n => Rule(n).StartsWith("Vs")));
-                        return new ConstDecl(cName, ParseAsType(c), val, isPublic);
+                        return new ConstDecl(cName,
+                            ParseAsType(c) ?? TypeHintOf(c), val, isPublic);
                     }).ToList();
                     return new ConstStmt(decls);
                 }
@@ -598,7 +737,8 @@ public static class VbParser
                         : HasToken(node, "BINARY") ? "Binary"
                         : HasToken(node, "RANDOM") ? "Random"
                         : HasToken(node, "OUTPUT") ? "Output" : "Input";
-                    return new OpenStmt(ParseExpr(values[0]), mode, ParseExpr(values[1]));
+                    return new OpenStmt(ParseExpr(values[0]), mode, ParseExpr(values[1]),
+                        values.Count > 2 ? ParseExpr(values[2]) : null);
                 }
                 case "CloseStmt":
                     return new CloseStmt(RuleKids(node)
@@ -653,11 +793,77 @@ public static class VbParser
                 case "UnloadStmt":
                     return new UnloadStmt(ParseExpr(RuleKids(node).First(n => Rule(n).StartsWith("Vs"))));
 
+                case "GoSubStmt":
+                    return new GoSubStmt(LabelName(node));
+                case "ReturnStmt":
+                    return new ReturnStmt();
+                case "OnGoToStmt":
+                case "OnGoSubStmt":
+                {
+                    var values = RuleKids(node).Where(n => Rule(n).StartsWith("Vs")).ToList();
+                    return new OnGoToStmt(ParseExpr(values[0]),
+                        values.Skip(1).Select(v => Ident(Descendants(v)
+                            .First(n => Rule(n) == "AmbiguousIdentifier"))).ToList(),
+                        Rule(node) == "OnGoSubStmt");
+                }
+                case "LsetStmt":
+                case "RsetStmt":
+                {
+                    var target = ParseExpr(RuleKids(node)
+                        .First(n => Rule(n) == "ImplicitCallStmt_InStmt"));
+                    var value = ParseExpr(RuleKids(node).First(n => Rule(n).StartsWith("Vs")));
+                    return new LSetStmt(target, value, Rule(node) == "RsetStmt");
+                }
+                case "PutStmt":
+                case "GetStmt":
+                {
+                    var values = RuleKids(node).Where(n => Rule(n).StartsWith("Vs")).ToList();
+                    return values.Count == 3
+                        ? new PutGetStmt(Rule(node) == "PutStmt", ParseExpr(values[0]),
+                            ParseExpr(values[1]), ParseExpr(values[2]))
+                        : new PutGetStmt(Rule(node) == "PutStmt", ParseExpr(values[0]),
+                            null, ParseExpr(values[1]));
+                }
+                case "SeekStmt":
+                {
+                    var values = RuleKids(node).Where(n => Rule(n).StartsWith("Vs")).ToList();
+                    return new SeekStmt(ParseExpr(values[0]), ParseExpr(values[1]));
+                }
+                case "KillStmt": return FileCmd("Kill", node);
+                case "MkdirStmt": return FileCmd("MkDir", node);
+                case "RmdirStmt": return FileCmd("RmDir", node);
+                case "ChDirStmt": return FileCmd("ChDir", node);
+                case "ChDriveStmt": return FileCmd("ChDrive", node);
+                case "FilecopyStmt": return FileCmd("FileCopy", node);
+                case "NameStmt": return FileCmd("Name", node);
+                case "SetattrStmt": return FileCmd("SetAttr", node);
+                case "WidthStmt": return FileCmd("Width", node);
+                case "LockStmt": return FileCmd("Lock", node);
+                case "UnlockStmt": return FileCmd("Unlock", node);
+                case "BeepStmt": return FileCmd("Beep", node);
+                case "SaveSettingStmt": return FileCmd("SaveSetting", node);
+                case "DeleteSettingStmt": return FileCmd("DeleteSetting", node);
+                case "AppActivateStmt": return FileCmd("AppActivate", node);
+                case "SendkeysStmt": return FileCmd("SendKeys", node);
+                case "DateStmt": return FileCmd("Date", node);
+                case "TimeStmt": return FileCmd("Time", node);
+                case "StopStmt": return FileCmd("Stop", node);
+                case "LoadStmt": return FileCmd("Load", node);
+                case "DeftypeStmt":
+                    return new DimStmt(new List<FieldDecl>()); // pre-scanned
                 default:
                     throw new CompileException(
                         $"Unsupported statement '{Rule(node)}' in phase 1: {node.GetText()[..Math.Min(60, node.GetText().Length)]}");
             }
         }
+
+        private static string LabelName(ParserRuleContext node) =>
+            Ident(Descendants(RuleKids(node).First(n => Rule(n).StartsWith("Vs")))
+                .First(n => Rule(n) == "AmbiguousIdentifier"));
+
+        private FileCommandStmt FileCmd(string kind, ParserRuleContext node) =>
+            new(kind, RuleKids(node).Where(n => Rule(n).StartsWith("Vs"))
+                .Select(ParseExpr).ToList());
 
         private List<(Expr? Value, char Sep)> ParseOutputList(ParserRuleContext? outputList)
         {
@@ -691,7 +897,7 @@ public static class VbParser
                         var arg = ParseArgs(rule).FirstOrDefault()?.Value
                             ?? new LiteralExpr(1L, VbType.Long, "1");
                         var fn = HasToken(rule, "TAB") ? "Tab" : "Spc";
-                        pending = new CallExpr(new NameExpr("__" + fn),
+                        pending = new CallExpr(new NameExpr(fn),
                             new List<CallArg> { new(arg, false) });
                     }
                     havePending = true;
@@ -724,7 +930,13 @@ public static class VbParser
                 return new CallStmt(new CallExpr(target, ParseArgs(inner)));
             }
             var name = Ident(RuleKids(inner).First(n => Rule(n) == "CertainIdentifier"));
-            return new CallStmt(new CallExpr(new NameExpr(name), ParseArgs(inner)));
+            var callArgs = ParseArgs(inner);
+            // "Error 53" statement (the grammar's errorStmt alternative
+            // loses to the implicit-call alternative in prediction).
+            if (string.Equals(name, "Error", StringComparison.OrdinalIgnoreCase) &&
+                callArgs.Count == 1 && callArgs[0].Value is not null)
+                return new ErrorStmt(callArgs[0].Value!);
+            return new CallStmt(new CallExpr(new NameExpr(name), callArgs));
         }
 
         private Stmt ParseIf(ParserRuleContext node)
@@ -810,8 +1022,26 @@ public static class VbParser
                 if (kid is ParserRuleContext rule && Rule(rule) == "ArgCall")
                 {
                     var expr = RuleKids(rule).FirstOrDefault(n => Rule(n).StartsWith("Vs"));
-                    current = new CallArg(
-                        expr is null ? null : ParseExpr(expr), HasToken(rule, "ByVal"));
+                    if (expr is not null && Rule(expr) == "VsAssign")
+                    {
+                        // Named argument: name:=value.
+                        var parts = RuleKids(expr).ToList();
+                        var argName = Ident(Descendants(parts[0])
+                            .First(n => Rule(n) == "AmbiguousIdentifier"));
+                        var valueNode = parts.First(n => Rule(n).StartsWith("Vs"));
+                        current = new CallArg(ParseExpr(valueNode),
+                            HasToken(rule, "ByVal"), argName);
+                    }
+                    else
+                    {
+                        // A parenthesized variable argument forces
+                        // ByVal in VB6: Inc (x) does not modify x.
+                        var parenByVal = expr is not null &&
+                            Rule(expr) == "VsStruct";
+                        current = new CallArg(
+                            expr is null ? null : ParseExpr(expr),
+                            HasToken(rule, "ByVal") || parenByVal);
+                    }
                     sawAny = true;
                 }
                 else if (kid.GetText() == ",")
@@ -1010,18 +1240,69 @@ public static class VbParser
             }
             if (text.StartsWith('#') && text.EndsWith('#') && text.Length > 2)
             {
-                var dt = DateTime.Parse(text[1..^1], CultureInfo.InvariantCulture);
+                var inner = text[1..^1];
+                var dt = DateTime.Parse(inner, CultureInfo.InvariantCulture);
+                // Time-only literal (#3:30 PM#) is 1899-12-30 in VB6,
+                // not today (DateTime.Parse fills in the current date).
+                if (!inner.Any(c => c is '/' or '-') &&
+                    !inner.Any(char.IsLetter))
+                    dt = new DateTime(1899, 12, 30, dt.Hour, dt.Minute, dt.Second);
+                else if (inner.Contains(':') && !inner.Any(c => c is '/' or '-') &&
+                         !System.Text.RegularExpressions.Regex.IsMatch(inner,
+                             @"[A-Za-z]{3,}"))
+                    dt = new DateTime(1899, 12, 30, dt.Hour, dt.Minute, dt.Second);
                 return new LiteralExpr(dt, VbType.Date, text);
             }
-            if (text.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
-                return new LiteralExpr(Convert.ToInt32(text[2..], 16), VbType.Long, text);
-            if (text.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
-                return new LiteralExpr(Convert.ToInt32(text[2..], 8), VbType.Long, text);
-            var cleaned = text.TrimEnd('%', '&', '!', '#', '@');
-            if (cleaned.Contains('.') || cleaned.Contains('E') || cleaned.Contains('e'))
-                return new LiteralExpr(double.Parse(cleaned, CultureInfo.InvariantCulture), VbType.Double, text);
+            if (text.StartsWith("&H", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
+            {
+                var radix = char.ToUpperInvariant(text[1]) == 'H' ? 16 : 8;
+                var digits = text[2..].TrimEnd('&');
+                var forceLong = text.EndsWith('&');
+                var raw = Convert.ToInt64(digits, radix);
+                // VB6: &HFFFF is Integer -1, &H10000 is Long,
+                // &HFFFFFFFF is Long -1; a trailing & forces Long.
+                if (!forceLong && raw <= 0xFFFF)
+                    return new LiteralExpr((long)(short)raw, VbType.Integer, text);
+                if (raw <= 0xFFFFFFFFL)
+                    return new LiteralExpr((long)(int)raw, VbType.Long, text);
+                throw new CompileException($"Literal out of range: {text}");
+            }
+            var suffix = text.Length > 0 && text[^1] is '%' or '&' or '!' or '#' or '@'
+                ? text[^1] : '\0';
+            var cleaned = text.TrimEnd('%', '&', '!', '#', '@')
+                .Replace('D', 'E').Replace('d', 'E');
+            var isFloat = cleaned.Contains('.') ||
+                          cleaned.Contains('E');
+            if (isFloat || suffix is '!' or '#' or '@')
+            {
+                var d = double.Parse(cleaned, CultureInfo.InvariantCulture);
+                return suffix switch
+                {
+                    '!' => new LiteralExpr((float)d, VbType.Single, text),
+                    '@' => new LiteralExpr((decimal)d,
+                        new VbType(VbTypeKind.Currency), text),
+                    _ => new LiteralExpr(d, VbType.Double, text),
+                };
+            }
             if (long.TryParse(cleaned, out var l))
-                return new LiteralExpr(l, l is >= short.MinValue and <= short.MaxValue ? VbType.Integer : VbType.Long, text);
+            {
+                return suffix switch
+                {
+                    '%' => l is >= short.MinValue and <= short.MaxValue
+                        ? new LiteralExpr(l, VbType.Integer, text)
+                        : throw new CompileException($"Literal out of range: {text}"),
+                    '&' => new LiteralExpr(l, VbType.Long, text),
+                    _ => l is >= short.MinValue and <= short.MaxValue
+                        ? new LiteralExpr(l, VbType.Integer, text)
+                        : l is >= int.MinValue and <= int.MaxValue
+                            ? new LiteralExpr(l, VbType.Long, text)
+                            // Beyond Long: VB6 makes it Double, but keep
+                            // the exact digits so a hybrid LongLong
+                            // initializer does not lose precision.
+                            : new LiteralExpr(l, VbType.Double, text),
+                };
+            }
             throw new CompileException($"Unsupported literal: {text}");
         }
     }

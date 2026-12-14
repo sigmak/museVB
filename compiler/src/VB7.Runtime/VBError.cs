@@ -26,9 +26,8 @@ public sealed class VBErrObject
     public string Description { get; set; } = "";
     public string Source { get; set; } = "";
 
-    // No Win32 API calls in compiled code yet (Declare -> P/Invoke is a
-    // later phase), so this is always 0, same as the interpreter.
-    public int LastDllError => 0;
+    public int LastDllError =>
+        System.Runtime.InteropServices.Marshal.GetLastWin32Error();
 
     public void Clear()
     {
