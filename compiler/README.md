@@ -295,7 +295,7 @@ File.WriteAllText("a.txt", names(0))
   내장 VbCommonDialog, cdl* 상수, win-x64 유지),
   배포 publish의 WFO1000 오류 방지와 win-x86
   self-contained-single-file exe 구조(번들 뒤 섹션 append 없음).
-- DesignerCheck 78/78: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
+- DesignerCheck 81/81: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
   파일 바이트 단위 동일, 팔레트 추가(유일 이름)/이동·크기(그리드 스냅)/
   다중 선택·정렬/z-order/복제·삭제/실행 취소/이름 변경(코드 참조·핸들러
   동시 변경)/타입 있는 속성 편집, 편집한 샘플의 WinForms 재컴파일,
@@ -313,7 +313,11 @@ File.WriteAllText("a.txt", names(0))
   OCX 동사 매핑(-7 자체 디자이너 우선), 속성 페이지 스냅샷
   동기화(바뀐 값만, 적용 실패 속성·블롭 캡처 실패 반복
   방지), 이동 십자 커서 통일(종류×창 구조×선택 상태 행렬,
-  기하학적 히트 후보 선택, 디자인/런타임 구분 라우팅)).
+  기하학적 히트 후보 선택, 디자인/런타임 구분 라우팅),
+  VB6식 도구상자 배치(도구 선택 상태/그린 사각형·클릭 기본
+  크기/더블클릭 중앙 배치/트레이·메뉴·자식 항목·OCX·커스텀
+  분류와 그린 크기 저장), 도구상자 그룹 접기/펴기(검색 중
+  강제 펼침, 영속 형태 정규화).
 - 크기 (프레임워크 종속): exe(apphost+버전+기본 아이콘 리소스)
   198,144 bytes, Calculator dll 8,192 bytes,
   `VB7.Runtime.dll` 58,368 bytes, `VB7.WinForms.dll`
@@ -326,7 +330,7 @@ File.WriteAllText("a.txt", names(0))
   162,304 bytes + `VB7.Designer.dll` 56,832 + `VB7.Designer.Core.dll`
   54,272. 폴더 전체는 약 11.4MB인데 대부분 Roslyn(9.7MB, 컴파일러
   코어 참조 때문)이다.
-- IdeCheck 101/101: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
+- IdeCheck 103/103: 샘플 .vbp 파싱→직렬화 바이트 동일 + 모르는 키
   보존, 새 프로젝트 템플릿 WinForms 컴파일, 폼/모듈/클래스 추가·
   삭제·이름 변경(파일+.vbp+Attribute 동시), 시작 폼/프로젝트 속성,
   Save All 후 재열기, 토크나이저(무손실, 겹따옴표 문자열, &H),
@@ -355,7 +359,10 @@ File.WriteAllText("a.txt", names(0))
   x86 IDE publish(진행 표시·캐시 재사용·오프라인), OCX
   플레이스홀더 구체적 이유와 타입 라이브러리 캐시 무효화,
   GetNames BSTR 배열 마샬링 회귀, 활성화 진단(비트수 양쪽·
-  서버 경로·HRESULT)과 라이선스 키 전달.
+  서버 경로·HRESULT)과 라이선스 키 전달, 시작 대화상자 최근
+  프로젝트(없는 파일 정리·영속, 이름/위치 표시 분리), 레이아웃
+  기억(패널 너비/도구상자 분할·접힌 그룹 왕복, 구 window.json
+  기본값, 범위 클램프, 작은 창 맞춤).
 - IDE 크기 (win-x64 프레임워크 종속 퍼블리시): 폴더 전체
   11,224,979 bytes/16개 파일, 대부분 Roslyn(9,727,568 bytes).
   5단계에서 Release PDB를 제거했다 (11,600,519/23개에서 감소).
@@ -465,7 +472,11 @@ File.WriteAllText("a.txt", names(0))
   더티 *, 시작 폼 ▶, 컨텍스트 메뉴), 문서 탭(폼은 디자인/코드 탭
   F7/Shift+F7 전환), 오른쪽 Toolbox+Object Inspector(항상 표시, View에서 토글),
   하단 출력/오류 목록(더블클릭으로 파일/줄 점프), 문서 탭 하단
-  문서 상태 표시줄 + IDE 상태 표시줄(메시지/Git).
+  문서 상태 표시줄 + IDE 상태 표시줄(메시지/Git). 창 위치/크기·
+  최대화와 함께 탐색기/오른쪽 패널 너비, Toolbox/인스펙터 분할,
+  출력 패널 높이, Toolbox 표시 여부, 접힌 도구상자 그룹을
+  기억해 다음 실행에 그대로 복원한다(작은 화면에서는 문서
+  영역을 남기고 클램프).
 - **코드 편집기**: 자체 RichTextBox 편집기 (무거운 편집기 의존성
   없음 — AvalonEdit은 WPF 전용, ScintillaNET은 네이티브 dll).
   구문 강조(키워드/문자열/주석/숫자), 줄 번호 거터, Tab 들여쓰기·
@@ -493,8 +504,11 @@ File.WriteAllText("a.txt", names(0))
 - **Build/Make/Run**: Save All 후 vb7c 한 번이 전부다. Standalone
   런타임, 수동 퍼블리시 단계가 없다. F5 실행, Ctrl+Shift+B 빌드,
   Make는 폴더를 골라 exe를 만들고 경로/크기를 보고한다
-  (ExeName이 다르면 그 이름으로 변경). 새 프로젝트 대화상자,
-  최근 프로젝트 메뉴, 프로젝트 속성 대화상자, 더티 확인.
+  (ExeName이 다르면 그 이름으로 변경). 시작/새 프로젝트
+  대화상자는 최근 프로젝트 목록(클릭/더블클릭으로 바로 열기,
+  없는 파일은 목록에서 제거)과 새 프로젝트 만들기를 함께
+  보여준다. 최근 프로젝트 메뉴, 프로젝트 속성 대화상자,
+  더티 확인.
   PerMonitorV2 DPI.
 - 범위 밖: 디버거, 코드 완성/리팩터링, 찾기 전체 파일, 플러그인,
   OCX/COM — 로드맵대로 분리한다.
@@ -522,8 +536,16 @@ Object Inspector를 빌려 왔다.
   NotifyIcon) + Dialogs(OpenFileDialog/SaveFileDialog/
   FolderBrowserDialog/ColorDialog/FontDialog) +
   Data(AdoConnection/AdoRecordset/AdoCommand/DataGridView).
-  클릭으로 추가하거나 캔버스로 드래그. 코드생성이 매핑하는 컨트롤만 제공하므로
-  디자이너가 만든 폼은 항상 컴파일된다.
+  VB6식 배치: 항목을 클릭하면 도구만 선택되고(맨 위 Pointer가
+  선택 도구), 폼 위를 드래그해 위치·크기를 그리거나 클릭해
+  기본 크기로 놓는다. 항목 더블클릭은 기본 크기로 중앙 배치,
+  Esc/우클릭/Pointer는 선택 취소, 배치 후에는 Pointer로
+  복귀한다. 캔버스로 드래그-드롭도 된다. 그룹 헤더를 클릭하면
+  접히고/펴지며(검색 중에는 결과 그룹이 항상 펴짐) IDE가 그
+  상태를 기억한다. 트레이 컴포넌트·메뉴·TabPage/스트립 항목은
+  폼/트레이/부모를 클릭해 놓고, OCX·커스텀 컨트롤도 같은
+  방식으로 그려 배치한다. 코드생성이 매핑하는 컨트롤만
+  제공하므로 디자이너가 만든 폼은 항상 컴파일된다.
 - **.NET 컨트롤 저장 형식**: `Begin VB7.TreeView …` 같은 VB7 확장
   타입으로 .frm에 저장되고 바이트 단위로 왕복한다 (순수 VB6는 이
   블록을 열 수 없고, 나머지 파일은 VB6 형식 그대로다). TabControl은
