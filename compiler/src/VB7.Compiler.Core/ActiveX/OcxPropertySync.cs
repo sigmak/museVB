@@ -405,23 +405,30 @@ public static class OcxPropertySync
         // so it reflects the same post-dialog state. Capture
         // failure is a non-fatal diagnostic only (fpSpread
         // 0x80004005): property edits still apply and the
-        // control stays hosted. With a snapshot, the blob is
-        // written only when a property actually changed or the
-        // blob bytes differ from the pre-dialog capture — an
-        // open/close with no edits must not dirty the document.
+        // control stays hosted.
+        //
+        // The capture is ALWAYS attempted at sync time, even
+        // when the pre-dialog snapshot capture failed or came
+        // back empty (F1Book 2026-12-14: internal-edit /
+        // designer-window input vanished on exit). The snapshot
+        // is taken before the control is UI-activated (select
+        // mode never activates it), so a sheet OCX may refuse
+        // IPersistStream.Save then and only persist once
+        // activated/edited; skipping the exit capture because
+        // the entry capture failed discarded exactly the state
+        // the user just typed, and the canvas rebuild then
+        // recreated the control from the old .frx blob. Sheet-
+        // internal edits also change no sync-eligible scalar,
+        // so "a property changed" must not gate the blob when
+        // there is no snapshot blob to diff against: a captured
+        // blob that differs from the stored one is itself the
+        // proven change. An open/close with no edits still does
+        // not dirty: the captured blob then equals the snapshot
+        // blob, or equals the stored blob (length-prefix aware,
+        // so a genuine VB6 .frx entry is not rewritten merely
+        // for lacking VB7's raw form).
         var blobChanged = false;
-        if (snapshot?.BlobFailure is { } blobFailure)
-        {
-            // The pre-dialog capture already failed (fpSpread
-            // IPersistStream.Save 0x80004005): do NOT retry the
-            // same capture on sync — one attempt per dialog,
-            // one diagnostic, property edits still apply.
-            diagnostics.Add(
-                $"{control.Name}.OleObjectBlob: capture " +
-                $"failed: {blobFailure}");
-            skipped.Add(("OleObjectBlob", "capture failed"));
-        }
-        else if (blobGetter is not null)
+        if (blobGetter is not null)
         {
             try
             {
@@ -432,12 +439,15 @@ public static class OcxPropertySync
                         ? existingBlob?.Invoke(existing)
                         : null;
                     var differsFromModel = existingBytes is null ||
-                        !existingBytes.AsSpan().SequenceEqual(blob);
+                        !OleObjectBlob.Candidates(existingBytes)
+                            .Any(candidate => candidate.AsSpan()
+                                .SequenceEqual(blob));
                     var differsFromSnapshot =
                         snapshot?.Blob is { } before &&
                         !before.AsSpan().SequenceEqual(blob);
                     var provenChange = snapshot is null ||
-                        changed.Count > 0 || differsFromSnapshot;
+                        changed.Count > 0 || differsFromSnapshot ||
+                        snapshot.Blob is null;
                     if (differsFromModel && provenChange)
                     {
                         edits.Add(new OcxSyncEdit("OleObjectBlob",

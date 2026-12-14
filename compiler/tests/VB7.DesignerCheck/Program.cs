@@ -3872,16 +3872,122 @@ Check("ocx sync: un-appliable property + blob failure idempotent",
         string.Join(",", reads));
     Assert(spread.GetProperty("TypeOwnerDrawStyle") is null,
         "un-appliable value never persisted");
-    // One blob attempt per snapshot; sync does not retry a
-    // capture the snapshot already proved failing.
-    Assert(blobAttempts == 3,
-        $"blob attempted once per dialog, not per sync ({blobAttempts})");
+    // Snapshot + sync each attempt the capture: a snapshot
+    // taken before UI activation may fail where the exit
+    // capture succeeds (F1Book internal edit, 2026-12-14), so
+    // sync must retry — but the failure is still diagnosed
+    // once per sync and never dirties by itself.
+    Assert(blobAttempts == 6,
+        $"blob attempted at snapshot and sync ({blobAttempts})");
 
     // Explicit inspector edit clears the memory.
     session.SetPropertyFromText(spread, "TypeOwnerDrawStyle",
         "1");
     Assert(!session.IsOcxUnappliable(spread,
         "TypeOwnerDrawStyle"), "explicit edit clears failure");
+});
+
+Check("ocx sync: internal-edit blob survives exit + reopen",
+    () =>
+{
+    // F1Book 2026-12-14: type into the sheet in internal edit
+    // (or the designer verb window), exit, re-enter — input
+    // gone. Sheet-internal edits change no sync-eligible
+    // scalar; persistence is the OleObjectBlob alone. The
+    // entry snapshot is taken before UI activation, so its
+    // blob capture may fail or come back empty; the exit
+    // capture must still run and a blob differing from the
+    // stored one must be written, or the canvas rebuild
+    // recreates the control from the old .frx state.
+    var library = SyncFixtureLibrary();
+    var dir = Directory.CreateDirectory(Path.Combine(
+        Path.GetTempPath(), "vb7-internal-edit-" +
+        Guid.NewGuid().ToString("N")));
+    try
+    {
+        var frmPath = Path.Combine(dir.FullName, "Form1.frm");
+        var session = DesignerSession.NewForm();
+        session.ActiveXTypeLibraries = new[] { library };
+        var sheet = session.AddControl(
+            PaletteItem.ForOcx(library.Classes[0]),
+            left: 240, top: 240);
+        // Stored VB6 state: length-prefixed .frx entry.
+        var oldPayload = new byte[] { 1, 2, 3 };
+        var prefixed = BitConverter.GetBytes(oldPayload.Length)
+            .Concat(oldPayload).ToArray();
+        session.SyncOcxProperties(sheet, _ => null,
+            () => prefixed);
+        session.Save(frmPath);
+        Assert(!session.IsDirty, "baseline saved");
+
+        // Reopen; entry snapshot blob capture FAILS (control
+        // not UI-activated yet), no scalar changes during the
+        // edit, exit capture returns the edited sheet.
+        session = DesignerSession.Open(frmPath);
+        session.ActiveXTypeLibraries = new[] { library };
+        sheet = session.Document.FindControl(sheet.Name)!;
+        var edited = new byte[] { 9, 9, 9, 9, 9 };
+        var snapshot = session.CaptureOcxSnapshot(sheet,
+            _ => null,
+            () => throw new InvalidOperationException(
+                "saving the OleObjectBlob failed " +
+                "(HRESULT 0x80004005)"))!;
+        Assert(snapshot.Blob is null &&
+               snapshot.BlobFailure is not null,
+            "entry capture failed pre-activation");
+        var result = session.SyncOcxProperties(sheet,
+            _ => null, () => edited, snapshot);
+        Assert(result.Changed.Contains("OleObjectBlob") &&
+               result.BlobChanged,
+            "exit capture retried and blob synced: " +
+            string.Join(",", result.Changed));
+        Assert(session.ReadFrxBlob(
+                   sheet.GetProperty("OleObjectBlob")!)!
+                   .SequenceEqual(edited),
+            "edited sheet blob in .frx store");
+        Assert(session.IsDirty, "internal edit marks dirty");
+
+        // Save + reopen: edited state is what comes back.
+        session.Save(frmPath);
+        var reopened = DesignerSession.Open(frmPath);
+        reopened.ActiveXTypeLibraries = new[] { library };
+        var again = reopened.Document.FindControl(sheet.Name)!;
+        Assert(reopened.ReadFrxBlob(
+                   again.GetProperty("OleObjectBlob")!)!
+                   .SequenceEqual(edited),
+            "edited blob survives save/reopen");
+
+        // Entry capture empty (null) instead of failing: same
+        // exit persistence, still no scalar change.
+        var edited2 = new byte[] { 7, 7, 7 };
+        var snapshot2 = reopened.CaptureOcxSnapshot(again,
+            _ => null, () => null)!;
+        var result2 = reopened.SyncOcxProperties(again,
+            _ => null, () => edited2, snapshot2);
+        Assert(result2.Changed.Contains("OleObjectBlob") &&
+               reopened.ReadFrxBlob(
+                   again.GetProperty("OleObjectBlob")!)!
+                   .SequenceEqual(edited2),
+            "empty entry blob does not gate exit blob");
+
+        // No-edit exit: captured blob equals the stored payload
+        // (raw form of the length-prefixed VB6 entry) — no
+        // rewrite, no dirty.
+        var clean = DesignerSession.Open(frmPath);
+        clean.ActiveXTypeLibraries = new[] { library };
+        var cleanSheet = clean.Document.FindControl(sheet.Name)!;
+        var snapshot3 = clean.CaptureOcxSnapshot(cleanSheet,
+            _ => null, () => edited)!;
+        var noop = clean.SyncOcxProperties(cleanSheet,
+            _ => null, () => edited, snapshot3);
+        Assert(!noop.AnyChange && !clean.IsDirty,
+            "no-edit exit writes nothing: " +
+            string.Join(",", noop.Changed));
+    }
+    finally
+    {
+        dir.Delete(recursive: true);
+    }
 });
 
 // ---- OCX site contract: property-notify dispatch (2026-12-14) -----

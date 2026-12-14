@@ -287,7 +287,7 @@ File.WriteAllText("a.txt", names(0))
   내장 VbCommonDialog, cdl* 상수, win-x64 유지),
   배포 publish의 WFO1000 오류 방지와 win-x86
   self-contained-single-file exe 구조(번들 뒤 섹션 append 없음).
-- DesignerCheck 77/77: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
+- DesignerCheck 78/78: 샘플 .frm 11개를 디자이너 세션으로 열어 저장하면
   파일 바이트 단위 동일, 팔레트 추가(유일 이름)/이동·크기(그리드 스냅)/
   다중 선택·정렬/z-order/복제·삭제/실행 취소/이름 변경(코드 참조·핸들러
   동시 변경)/타입 있는 속성 편집, 편집한 샘플의 WinForms 재컴파일,
