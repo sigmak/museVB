@@ -104,6 +104,7 @@ public static class VBErrorDescriptions
         440 => "Automation error",
         450 => "Wrong number of arguments or invalid property assignment",
         461 => "Method or data member not found",
+        32755 => "Cancel was selected.",
         _ => number >= 513 ? "Application-defined or object-defined error" : $"Run-time error '{number}'",
     };
 }

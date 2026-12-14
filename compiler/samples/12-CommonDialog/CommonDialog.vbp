@@ -1,0 +1,5 @@
+Name=CommonDialog
+Type=EXE
+Object={F9043C85-F6F2-101A-A3C9-08002B2F8F29}#1.2#0; COMDLG32.OCX
+Form=Form1.frm
+Startup=Form1

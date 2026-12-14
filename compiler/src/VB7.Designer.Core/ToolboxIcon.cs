@@ -157,6 +157,7 @@ public static class ToolboxIcons
             ["VB7.FolderBrowserDialog"] = "folderbrowserdialog",
             ["VB7.ColorDialog"] = "colordialog",
             ["VB7.FontDialog"] = "fontdialog",
+            ["MSComDlg.CommonDialog"] = "commondialog",
             ["VB7.AdoConnection"] = "adoconnection",
             ["VB7.AdoRecordset"] = "adorecordset",
             ["VB7.AdoCommand"] = "adocommand",

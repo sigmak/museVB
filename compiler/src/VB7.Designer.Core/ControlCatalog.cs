@@ -209,6 +209,9 @@ public static class ControlCatalog
         new PaletteItem("VB7.FolderBrowserDialog", "FolderBrowserDialog", DialogsGroup, "FolderBrowserDialog", 480, 480),
         new PaletteItem("VB7.ColorDialog", "ColorDialog", DialogsGroup, "ColorDialog", 480, 480),
         new PaletteItem("VB7.FontDialog", "FontDialog", DialogsGroup, "FontDialog", 480, 480),
+        // VB6 CommonDialog shim: stored with its VB6 type name so
+        // .frm files round-trip to VB6; no OCX needed at runtime.
+        new PaletteItem("MSComDlg.CommonDialog", "CommonDialog", DialogsGroup, "CommonDialog", 480, 480),
     };
 
     /// <summary>Toolbox group display order. Custom comes right
@@ -277,7 +280,8 @@ public static class ControlCatalog
     public static bool IsNonVisual(FrmControl control) =>
         control.ShortType is "NotifyIcon" or "OpenFileDialog" or
             "SaveFileDialog" or "FolderBrowserDialog" or
-            "ColorDialog" or "FontDialog" or "AdoConnection" or
+            "ColorDialog" or "FontDialog" or "CommonDialog" or
+            "AdoConnection" or
             "AdoRecordset" or "AdoCommand";
 
     /// <summary>ToolStrip/StatusStrip items: nested inside their
@@ -398,6 +402,7 @@ public static class ControlCatalog
              "toolstripstatuslabel" or "notifyicon" or
              "openfiledialog" or "savefiledialog" or
              "folderbrowserdialog" or "colordialog" or "fontdialog" or
+             "commondialog" or
              "adoconnection" or "adorecordset" or "adocommand");
 
     private static readonly PropertyDescriptor[] Geometry =
@@ -521,6 +526,31 @@ public static class ControlCatalog
                     I("Left"), I("Top"), B("ShowColor"), B("ShowEffects"),
                     B("ShowApply"), B("ShowHelp"), I("MinSize"),
                     I("MaxSize"), I("Index"),
+                });
+                break;
+            case "commondialog":
+                list.AddRange(new[]
+                {
+                    I("Left"), I("Top"), B("CancelError"),
+                    T("DialogTitle"), T("FileName"),
+                    new PropertyDescriptor("FileTitle",
+                        PropertyKind.Text, ReadOnly: true,
+                        Description: "File name without path " +
+                            "(set by ShowOpen/ShowSave)."),
+                    T("Filter"), I("FilterIndex"), T("DefaultExt"),
+                    T("InitDir"), I("Flags"), I("MaxFileSize"),
+                    C("Color"), T("FontName"), N("FontSize"),
+                    B("FontBold"), B("FontItalic"),
+                    B("FontUnderline"), B("FontStrikethru"),
+                    I("Min"), I("Max"), I("Copies"), I("FromPage"),
+                    I("ToPage"), B("PrinterDefault"),
+                    new PropertyDescriptor("Orientation",
+                        PropertyKind.Enum,
+                        new[] { "Portrait", "Landscape" },
+                        ChoiceValues: new long[] { 1, 2 }),
+                    I("PaperSize"), T("HelpFile"), I("HelpCommand"),
+                    I("HelpContext"), T("HelpKey"), T("Tag"),
+                    I("Index"),
                 });
                 break;
             case "adoconnection":
@@ -1215,6 +1245,8 @@ public static class ControlCatalog
             "openfiledialog" or "savefiledialog" or
             "folderbrowserdialog" or "colordialog" or "fontdialog" =>
                 new[] { Ev("HelpRequest", "", true) },
+            // VB6 CommonDialog raises no events.
+            "commondialog" => Array.Empty<EventDescriptor>(),
             "adoconnection" => new[]
             {
                 Ev("ConnectComplete", "", true), Ev("Disconnect"),
