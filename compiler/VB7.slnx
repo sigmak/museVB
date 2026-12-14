@@ -10,6 +10,7 @@
     <Project Path="src/VB7.Designer/VB7.Designer.csproj" />
     <Project Path="src/VB7.IDE.Core/VB7.IDE.Core.csproj" />
     <Project Path="src/VB7.IDE/VB7.IDE.csproj" />
+    <Project Path="src/VB7.Launcher/VB7.Launcher.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/VB7.Conformance/VB7.Conformance.csproj" />

@@ -777,25 +777,12 @@ public sealed class ProjectSession
         return result;
     }
 
-    private string? ResolveOcxPath(ProjectReference reference)
-    {
-        var resolved = reference.ResolvePath(ProjectDirectory);
-        if (resolved is not null && File.Exists(resolved))
-            return resolved;
-        // VB6 Object= lines often carry a bare file name
-        // (MSCOMCTL.OCX) that lives in the Windows system folders.
-        var fileName = Path.GetFileName(
-            reference.Path.Replace('\\', '/'));
-        if (fileName.Length == 0) return null;
-        var windows = Environment.GetFolderPath(
-            Environment.SpecialFolder.Windows);
-        foreach (var folder in new[] { "SysWOW64", "System32" })
-        {
-            var candidate = Path.Combine(windows, folder, fileName);
-            if (File.Exists(candidate)) return candidate;
-        }
-        return null;
-    }
+    // One resolution rule with the "(missing)" marker and vb7c:
+    // stored path, Windows system folders for bare VB6 file names
+    // (MSCOMCTL.OCX lives in SysWOW64), registered type-library
+    // path by GUID. See ProjectReference.ResolveExistingPath.
+    private string? ResolveOcxPath(ProjectReference reference) =>
+        reference.ResolveExistingPath(ProjectDirectory);
 
     /// <summary>Toolbox Custom-group entries: chosen .NET controls
     /// plus OCX controls (one per coclass when the type library is

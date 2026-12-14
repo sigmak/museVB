@@ -1410,46 +1410,59 @@ internal sealed class AddReferenceDialog : Form
         Close();
     }
 
-    /// <summary>Enumerate registered COM/OCX components off the UI
-    /// thread (both registry views can hold thousands of keys),
-    /// once per dialog. The loader's generation guard drops a
-    /// completion that lands after the dialog closed or after a
-    /// newer load; awaiting (instead of BeginInvoke from the
-    /// background thread) resumes on the UI thread and cannot
-    /// race a not-yet-created/disposed window handle.</summary>
+    /// <summary>Installed COM/OCX list, immediate (2026-12-14):
+    /// seed from the shared cache (memory, else disk) and render
+    /// synchronously — already-used items pre-checked from the
+    /// staged state — then refresh the registry scan in the
+    /// background and re-render only if rows changed. The dialog
+    /// waits on a scan only when no cache exists at all (first
+    /// run on this PC). Awaiting resumes on the UI thread; a
+    /// completion after close is dropped.</summary>
     private async void LoadRegisteredCom()
     {
-        bool applied;
+        var cache = RegisteredComCache.Shared;
+        var seeded = cache.Catalog;
+        if (seeded is not null && _comLoader.Seed(seeded))
+        {
+            _comProgress.Visible = false;
+            _comTab.Text =
+                $"COM / OCX ({seeded.Components.Count})";
+            RefreshComList();
+        }
+        RegisteredComCatalog? fresh;
         try
         {
-            applied = await _comLoader.LoadAsync(
+            fresh = await cache.RefreshAsync(
                 new WindowsRegisteredComSource());
         }
         catch (Exception ex)
         {
-            // LoadAsync turns source failures into loader Error;
-            // this is only a last-resort guard for async void.
-            if (IsDisposed || _comLoader.IsClosed) return;
+            if (IsDisposed || _comLoader.IsClosed ||
+                seeded is not null) return;
             _comProgress.Visible = false;
             _comTab.Text = "COM / OCX";
             _comStatus.Text = "Could not read the registry: " +
                 ex.Message + " Browse for a file instead.";
             return;
         }
-        if (!applied || IsDisposed || _comLoader.IsClosed) return;
+        if (IsDisposed || _comLoader.IsClosed) return;
         _comProgress.Visible = false;
-        if (_comLoader.Error is { } error)
+        if (fresh is null)
         {
-            _comTab.Text = "COM / OCX";
-            _comStatus.Text = error;
+            if (seeded is null)
+            {
+                _comTab.Text = "COM / OCX";
+                _comStatus.Text =
+                    new WindowsRegisteredComSource()
+                        .UnavailableReason ??
+                    "Registered COM/OCX components are " +
+                    "unavailable. Browse for a file instead.";
+            }
             return;
         }
-        // Render immediately, whichever tab is selected, and put
-        // the count in the tab title so the installed list is
-        // visibly there without switching tabs to coax it.
-        _comTab.Text = _comLoader.Catalog is { } catalog
-            ? $"COM / OCX ({catalog.Components.Count})"
-            : "COM / OCX";
+        if (ReferenceEquals(fresh, seeded)) return;
+        if (!_comLoader.Seed(fresh)) return;
+        _comTab.Text = $"COM / OCX ({fresh.Components.Count})";
         RefreshComList();
     }
 
@@ -1457,8 +1470,12 @@ internal sealed class AddReferenceDialog : Form
         RegisteredComComponent component, bool isChecked) =>
         component.StableKey + (isChecked ? "\u001f1" : "\u001f0");
 
-    private string ComCheckedSignature() => string.Join(
-        "\n", _state.References.Select(r => r.Identity));
+    // Catalog instance included: a background refresh replacing
+    // the rows must recompute pre-checks for the new components.
+    private string ComCheckedSignature() =>
+        (_comLoader.Catalog?.GetHashCode() ?? 0) + "\n" +
+        string.Join("\n",
+            _state.References.Select(r => r.Identity));
 
     /// <summary>Checked row keys, always derived from
     /// ReferenceDialogState (the staged source of truth) but

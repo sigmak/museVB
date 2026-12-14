@@ -123,6 +123,33 @@ public static class OcxIdeRelaunch
                 $"디자인하려면 {rid} IDE가 필요합니다. 지금 프로젝트를 " +
                 $"{rid} IDE로 다시 열까요?");
 
+        // Dual-bitness build output (VS2026 build of VB7.IDE puts
+        // ide\win-x86\VB7.IDE.dll and ide\win-x64\VB7.IDE.dll side
+        // by side): the sibling dll launched through the matching
+        // dotnet host — no publish-on-demand.
+        var siblingDll = FindSiblingIdeDll(ideExeDirectory, rid,
+            fileExists);
+        if (siblingDll is not null)
+        {
+            var siblingHost = dotnetHostChecked
+                ? dotnetHostPath
+                : FindDotnetHost(rid, fileExists,
+                    getEnvironmentVariable);
+            if (siblingHost is null)
+                return new OcxRelaunchPlan(
+                    OcxRelaunchAction.ShowInstructions, needed, null,
+                    null, null,
+                    RuntimeMissingMessage(rid, label));
+            return new OcxRelaunchPlan(
+                OcxRelaunchAction.Relaunch, needed, siblingDll,
+                null, null,
+                $"이 프로젝트는 {label}를 참조합니다. 실제 컨트롤을 " +
+                $"디자인하려면 {rid} IDE가 필요합니다. 지금 프로젝트를 " +
+                $"{rid} IDE로 다시 열까요?",
+                LaunchViaDotnetHost: true,
+                DotnetHostPath: siblingHost);
+        }
+
         // Source-tree path launches VB7.IDE.dll through the
         // same-bitness dotnet host. Without that host the x86 IDE
         // cannot run at all (it needs the 32-bit .NET 10 Desktop
@@ -249,6 +276,31 @@ public static class OcxIdeRelaunch
                 "VB7.IDE-" + runtimeId, "VB7.IDE.exe"));
             candidates.Add(Path.Combine(parent,
                 "VB7-" + runtimeId, "VB7.IDE.exe"));
+        }
+        return candidates.FirstOrDefault(fileExists);
+    }
+
+    /// <summary>Locate the other-bitness IDE dll in the dual-build
+    /// layout: &lt;rid&gt;\VB7.IDE.dll beside the running IDE folder
+    /// or its parent (ide\win-x86 + ide\win-x64).</summary>
+    public static string? FindSiblingIdeDll(
+        string ideExeDirectory, string runtimeId,
+        Func<string, bool>? fileExists = null)
+    {
+        fileExists ??= File.Exists;
+        var parent = ParentDirectoryOrNull(ideExeDirectory);
+        var candidates = new List<string>
+        {
+            Path.Combine(ideExeDirectory, runtimeId, "VB7.IDE.dll"),
+            Path.Combine(ideExeDirectory,
+                "VB7.IDE-" + runtimeId, "VB7.IDE.dll"),
+        };
+        if (parent is not null)
+        {
+            candidates.Add(Path.Combine(parent, runtimeId,
+                "VB7.IDE.dll"));
+            candidates.Add(Path.Combine(parent,
+                "VB7.IDE-" + runtimeId, "VB7.IDE.dll"));
         }
         return candidates.FirstOrDefault(fileExists);
     }

@@ -3126,40 +3126,62 @@ public class VbAxHost : AxHost, IVbControl
             return;
         }
         var ocx = EnsureOcx();
-        var stream = CreateStreamOnHGlobal(IntPtr.Zero, true,
-            out var streamObject);
-        if (stream < 0 || streamObject is null)
+        if (ocx is not IPersistStreamInit &&
+            ocx is not IPersistStream)
             throw new InvalidOperationException(
-                $"{DisplayName()}: cannot create a stream for the " +
-                ".frx OleObjectBlob.");
-        try
+                $"{DisplayName()} does not implement " +
+                "IPersistStreamInit/IPersistStream, so its .frx " +
+                "OleObjectBlob cannot be loaded; the text " +
+                "properties in the .frm still apply.");
+        // Genuine VB6 .frx entries are length-prefixed; the
+        // persist stream expects the payload only. Try the
+        // candidate payloads (OleObjectBlob.Candidates) on fresh
+        // streams — feeding F1Book the prefixed slice left its
+        // design-time sheet blank instead of showing the loaded
+        // Excel form exactly as VB6 saved it (2026-12-14).
+        var failures = new List<string>();
+        foreach (var candidate in OleObjectBlob.Candidates(blob))
         {
-            var hr = StreamWrite(streamObject, blob, out _);
-            if (hr < 0)
+            var stream = CreateStreamOnHGlobal(IntPtr.Zero, true,
+                out var streamObject);
+            if (stream < 0 || streamObject is null)
                 throw new InvalidOperationException(
-                    $"{DisplayName()}: writing the .frx OleObjectBlob " +
-                    $"to a stream failed (HRESULT 0x{hr:X8}).");
-            streamObject.Seek(0, 0, out _);
-            if (ocx is IPersistStreamInit persistInit)
-                hr = persistInit.Load(streamObject);
-            else if (ocx is IPersistStream persist)
-                hr = persist.Load(streamObject);
-            else
-                throw new InvalidOperationException(
-                    $"{DisplayName()} does not implement " +
-                    "IPersistStreamInit/IPersistStream, so its .frx " +
-                    "OleObjectBlob cannot be loaded; the text " +
-                    "properties in the .frm still apply.");
-            if (hr < 0)
-                throw new InvalidOperationException(
-                    $"{DisplayName()}: loading the .frx OleObjectBlob " +
-                    $"failed (HRESULT 0x{hr:X8}); the blob may be " +
-                    "from a different version of the control.");
+                    $"{DisplayName()}: cannot create a stream for " +
+                    "the .frx OleObjectBlob.");
+            try
+            {
+                var hr = StreamWrite(streamObject, candidate,
+                    out _);
+                if (hr >= 0)
+                {
+                    streamObject.Seek(0, 0, out _);
+                    hr = ocx is IPersistStreamInit persistInit
+                        ? persistInit.Load(streamObject)
+                        : ((IPersistStream)ocx).Load(streamObject);
+                }
+                if (hr >= 0)
+                {
+                    if (candidate.Length != blob.Length)
+                        ReportDiagnostic(
+                            $"ActiveX: {DisplayName()} .frx " +
+                            "OleObjectBlob loaded " +
+                            $"({candidate.Length} of {blob.Length} " +
+                            "bytes; VB6 length prefix stripped).");
+                    return;
+                }
+                failures.Add(
+                    $"{candidate.Length} bytes: HRESULT " +
+                    $"0x{hr:X8}");
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(streamObject);
+            }
         }
-        finally
-        {
-            Marshal.ReleaseComObject(streamObject);
-        }
+        throw new InvalidOperationException(
+            $"{DisplayName()}: loading the .frx OleObjectBlob " +
+            $"failed ({string.Join("; ", failures)}); the blob " +
+            "may be from a different version of the control.");
     }
 
     /// <summary>Persist the control's design-time state through

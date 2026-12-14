@@ -270,7 +270,12 @@ public sealed record AxCoClass(
     public bool Matches(string frmTypeName, string? libraryName)
     {
         if (ProgId is not null &&
-            ProgId.Equals(frmTypeName, StringComparison.OrdinalIgnoreCase))
+            (ProgId.Equals(frmTypeName,
+                 StringComparison.OrdinalIgnoreCase) ||
+             // Versioned ProgID ("F1BookCtl.F1Book.1") for the
+             // unversioned .frm type name.
+             ProgId.StartsWith(frmTypeName + ".",
+                 StringComparison.OrdinalIgnoreCase)))
             return true;
         var dot = frmTypeName.LastIndexOf('.');
         var shortName = dot >= 0 ? frmTypeName[(dot + 1)..] : frmTypeName;
@@ -388,7 +393,21 @@ public sealed record AxRecord(
 }
 
 /// <summary>Lookup of .frm OCX type names across the project's type
-/// libraries. First match wins; libraries are in reference order.</summary>
+/// libraries. Libraries are in reference order.
+///
+/// Two passes (2026-12-14 user test: existing VB6 controls stayed
+/// placeholders in the x86 IDE while a freshly placed toolbox
+/// control hosted for real): the library part of a VB6 .frm type
+/// name is the name VB6 knew the library by when the form was
+/// saved, which is NOT always the type library's internal name —
+/// fpSpread forms say "FPUSpreadADO.fpSpread" while the library
+/// calls itself "FPSpreadADO", F1Book forms say "F1BookCtl.F1Book"
+/// while the library is "TTF160". A freshly placed control is
+/// "VB7Ocx.&lt;Name&gt;" and matched anyway, so only pre-existing
+/// controls broke. Pass 1 is the exact library+coclass (or ProgID)
+/// match; pass 2 falls back to the coclass short name when exactly
+/// one referenced library provides it. Ambiguous short names do
+/// not guess.</summary>
 public static class AxModelLookup
 {
     public static (AxTypeLibrary Library, AxCoClass CoClass)? Find(
@@ -398,6 +417,20 @@ public static class AxModelLookup
         foreach (var library in libraries)
             if (library.FindCoClass(frmTypeName) is { } coclass)
                 return (library, coclass);
-        return null;
+
+        var dot = frmTypeName.LastIndexOf('.');
+        var shortName = dot >= 0 ? frmTypeName[(dot + 1)..] : frmTypeName;
+        if (shortName.Length == 0) return null;
+        (AxTypeLibrary, AxCoClass)? unique = null;
+        foreach (var library in libraries)
+        foreach (var coclass in library.Classes)
+        {
+            if (!coclass.Name.Equals(shortName,
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (unique is not null) return null; // ambiguous
+            unique = (library, coclass);
+        }
+        return unique;
     }
 }

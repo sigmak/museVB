@@ -90,6 +90,10 @@ internal static class Program
                 }
             }
         }
+        // Warm the installed COM/OCX cache in the background so
+        // the References dialog list is immediate (2026-12-14).
+        RegisteredComCache.Shared.WarmUp(
+            new WindowsRegisteredComSource());
         Application.Run(new MainForm(session));
     }
 }
