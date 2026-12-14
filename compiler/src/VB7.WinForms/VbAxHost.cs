@@ -3207,7 +3207,10 @@ public class VbAxHost : AxHost, IVbControl
                 // Some controls refuse Save(fClearDirty: false)
                 // (vaSpread 0x80004005): retry once clearing the
                 // dirty flag, the form VB6's container uses.
+                // Truncate first: a partial first write must not
+                // leave trailing bytes after a shorter retry.
                 streamObject.Seek(0, 0, out _);
+                streamObject.SetSize(0);
                 var retry = ocx is IPersistStreamInit init2
                     ? init2.Save(streamObject, true)
                     : ((IPersistStream)ocx).Save(streamObject,

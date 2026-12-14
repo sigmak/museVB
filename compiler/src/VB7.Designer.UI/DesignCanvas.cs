@@ -76,12 +76,6 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private bool _restoringGesture;      // Esc-restore in progress
     private bool _handlingChange;        // OnSessionChanged guard
     private bool _changePending;         // queued re-raise
-    // OleObjectBlob capture failures remembered per control:
-    // fpSpread's IPersistStream.Save fails 0x80004005 every
-    // time, and retrying it on every snapshot/sync/menu action
-    // only spammed the log. Attempted once, logged once.
-    private readonly Dictionary<string, string>
-        _ocxBlobFailures = new(StringComparer.OrdinalIgnoreCase);
     private ContextMenuStrip? _contextMenu; // shown popup (see
     // DesignerContextMenuLifetime: disposed only on the deferred
     // tick after Closed, never inside Closed itself)
@@ -176,38 +170,35 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
         VbAxHost host)
     {
-        // Remembered failure: no COM retry on every menu action.
-        if (_ocxBlobFailures.TryGetValue(control.Name,
-                out var cached))
-            throw new InvalidOperationException(cached);
+        // No remembered-failure cache: a capture that fails
+        // before UI activation (select mode; the pre-dialog /
+        // pre-edit snapshot) may succeed at exit once the
+        // control has been activated and edited — caching the
+        // first failure poisoned persistence for the whole
+        // canvas lifetime and internal-edit input vanished on
+        // exit (F1Book 2026-12-14). Attempts are bounded by
+        // snapshot+sync per dialog/edit session, and the sync
+        // diagnostic is deduped in SyncOcxFromLive, so a
+        // permanently failing Save (fpSpread 0x80004005) costs
+        // one fast COM call per attempt, not log spam.
         try
         {
-            try
-            {
-                if (host.SaveOcxBlob() is { Length: > 0 } blob)
-                    return blob;
-            }
-            catch (Exception ex)
-                when (ex is not OutOfMemoryException)
-            {
-                // Stream persistence refused (fpSpread
-                // 0x80004005): fall back to the property bag
-                // instead of giving up on persisted state.
-                if (host.TrySaveOcxPropertyBag() is not { } bagEntries)
-                    throw;
-                return BagBytes(control, bagEntries);
-            }
-            if (host.TrySaveOcxPropertyBag() is { } entries)
-                return BagBytes(control, entries);
-            return null;
+            if (host.SaveOcxBlob() is { Length: > 0 } blob)
+                return blob;
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
-            _ocxBlobFailures[control.Name] =
-                ex.Message.Split('\n')[0];
-            throw;
+            // Stream persistence refused (fpSpread
+            // 0x80004005): fall back to the property bag
+            // instead of giving up on persisted state.
+            if (host.TrySaveOcxPropertyBag() is not { } bagEntries)
+                throw;
+            return BagBytes(control, bagEntries);
         }
+        if (host.TrySaveOcxPropertyBag() is { } entries)
+            return BagBytes(control, entries);
+        return null;
     }
 
     private byte[] BagBytes(FrmControl control,
@@ -301,7 +292,6 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (host is null || _gesture.IsActive) return false;
         if (!_internalEdit.TryEnter(control, hostedOcx: true))
             return false;
-        _internalEditSnapshot = CaptureOcxSnapshot(control, host);
         if (!_session.IsSelected(control) ||
             _session.Selection.Count != 1)
             _session.Select(control);
@@ -310,6 +300,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // mouse pass-through alone leaves sheet cells dead
         // (F1Book 2026-12-14, scrollbar only).
         host.SetOcxInternalEditActive(true);
+        // Snapshot AFTER activation, under the same conditions
+        // the exit capture runs in: a sheet OCX may refuse
+        // IPersistStream.Save while not UI-activated, and a
+        // failed/empty entry blob must not mask the exit diff.
+        _internalEditSnapshot = CaptureOcxSnapshot(control, host);
         LogOcx($"ActiveX: {control.Name} internal edit mode " +
             "(Esc or click outside to exit and sync)");
         return true;
@@ -332,9 +327,21 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (_visuals.TryGetValue(control, out var visual) &&
             visual is VbAxHost host)
         {
-            host.SetOcxInternalEditActive(false);
-            using var frozen = host.FreezeOcxEventScope();
-            SyncOcxFromLive(control, host, snapshot);
+            // Sync BEFORE UIDeactivate, while the control is
+            // still UI-activated exactly as during editing:
+            // deactivating first can make IPersistStream.Save
+            // refuse (or commit/reset the in-progress cell
+            // edit), and the rebuild below then recreates the
+            // control from the old .frx blob — the typed input
+            // vanished (F1Book 2026-12-14). Sync raises Changed
+            // and rebuilds, replacing this host; only
+            // deactivate if it is still the live visual.
+            using (host.FreezeOcxEventScope())
+                SyncOcxFromLive(control, host, snapshot);
+            if (_visuals.TryGetValue(control, out var current) &&
+                ReferenceEquals(current, host) &&
+                !host.IsDisposed)
+                host.SetOcxInternalEditActive(false);
         }
         if (_pendingOcxNotify.Count > 0 && IsHandleCreated &&
             !_ocxNotifyScheduled)
