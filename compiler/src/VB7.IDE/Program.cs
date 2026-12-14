@@ -6,8 +6,9 @@ namespace VB7.Ide;
 //
 // Startup (fixed after the first Windows user test, 2026-12-13):
 // with a .vbp path argument that project opens directly. With no
-// argument the New Project dialog shows first — Create, Open
-// Existing…, or Cancel. Cancelling opens the IDE empty (no
+// argument the startup dialog shows first — recent projects
+// (click opens, missing files pruned), Create, Open Existing…,
+// or Cancel. Cancelling opens the IDE empty (no
 // project) instead of exiting; File > New/Open/Recent work from
 // there, and closing the empty IDE exits normally. A bad path
 // argument shows the error and falls back to the dialog.

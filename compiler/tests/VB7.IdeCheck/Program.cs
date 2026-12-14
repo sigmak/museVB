@@ -5765,6 +5765,162 @@ Check("ocx site contract: host surface present in metadata", () =>
         "AmbientDispId aliases carry corrected olectl.h values");
 });
 
+
+// ---- startup recent list + layout memory (2026-12-15) ------------------
+//
+// The startup dialog shows recent projects (click opens) with
+// missing files pruned; panel widths / toolbox split / collapsed
+// groups persist with the window placement.
+
+Check("startup recent: prune missing + display split", () =>
+{
+    var dir = NewTempDir();
+    try
+    {
+        var kept = Path.Combine(dir, "Kept.vbp");
+        File.WriteAllText(kept, "Name=\"Kept\"\n");
+        var gone = Path.Combine(dir, "Gone.vbp");
+        var alsoGone = Path.Combine(dir, "sub", "AlsoGone.vbp");
+        var recentPath = Path.Combine(dir, "recent.json");
+        var recent = new RecentProjects(recentPath);
+        recent.Add(kept);
+        recent.Add(gone);
+        recent.Add(alsoGone);
+        Assert(recent.Items.Count == 3, "three recents recorded");
+        var removed = recent.PruneMissing();
+        Assert(removed.Count == 2 &&
+               removed.Contains(gone) &&
+               removed.Contains(alsoGone),
+            "missing files pruned: " + string.Join(",", removed));
+        Assert(recent.Items.Count == 1 &&
+               recent.Items[0] == kept,
+            "existing project stays, most-recent order kept");
+        Assert(new RecentProjects(recentPath).Items.Count == 1,
+            "prune persisted");
+        Assert(recent.PruneMissing().Count == 0,
+            "second prune is a no-op");
+        // Display split: Windows paths split on either
+        // separator even when tested on Linux.
+        var (name, directory) = RecentProjects.Describe(
+            @"C:\work\erp\Sales.vbp");
+        Assert(name == "Sales" && directory == @"C:\work\erp",
+            "windows path split: " + name + " / " + directory);
+        var (rootName, rootDir) =
+            RecentProjects.Describe(@"C:\Sales.vbp");
+        Assert(rootName == "Sales" && rootDir == @"C:\",
+            "drive-root split: " + rootDir);
+        var (unixName, unixDir) = RecentProjects.Describe(
+            "/home/u/projects/App.vbp");
+        Assert(unixName == "App" &&
+               unixDir == "/home/u/projects", "unix path split");
+        var (bareName, bareDir) =
+            RecentProjects.Describe("Lonely.vbp");
+        Assert(bareName == "Lonely" && bareDir == "",
+            "bare file name split");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
+Check("layout memory: panels/toolbox round-trip, old file, clamp", () =>
+{
+    var dir = NewTempDir();
+    try
+    {
+        var windowPath = Path.Combine(dir, "window.json");
+        var state = new IdeWindowState(
+            40, 30, 1600, 1000, Maximized: false,
+            LeftPanelWidth: 340, RightPanelWidth: 380,
+            ToolboxHeight: 520, OutputPanelHeight: 260,
+            ToolboxVisible: false,
+            CollapsedToolboxGroups: new[]
+            {
+                VB7.Designer.ControlCatalog.DialogsGroup,
+                VB7.Designer.ControlCatalog.NetGroup,
+            });
+        IdeWindowStateStore.Save(state, windowPath);
+        var loaded = IdeWindowStateStore.Load(windowPath);
+        Assert(loaded.LeftPanelWidth == 340 &&
+               loaded.RightPanelWidth == 380 &&
+               loaded.ToolboxHeight == 520 &&
+               loaded.OutputPanelHeight == 260 &&
+               !loaded.ToolboxVisible,
+            "panel layout round-trips");
+        Assert(loaded.CollapsedToolboxGroups is not null &&
+               loaded.CollapsedToolboxGroups.SequenceEqual(new[]
+               {
+                   VB7.Designer.ControlCatalog.NetGroup,
+                   VB7.Designer.ControlCatalog.DialogsGroup,
+               }),
+            "collapsed groups round-trip in palette order: " +
+            string.Join(",", loaded.CollapsedToolboxGroups ??
+                             Array.Empty<string>()));
+        Assert(loaded == state.Sanitized(),
+            "whole state equality after round-trip");
+        // Pre-layout window.json (placement only): layout
+        // defaults, Toolbox visible, nothing collapsed.
+        File.WriteAllText(windowPath,
+            "{\"X\":10,\"Y\":20,\"Width\":1280,\"Height\":800," +
+            "\"Maximized\":false}");
+        var old = IdeWindowStateStore.Load(windowPath);
+        Assert(old.LeftPanelWidth ==
+                   IdeWindowState.DefaultLeftPanelWidth &&
+               old.RightPanelWidth ==
+                   IdeWindowState.DefaultRightPanelWidth &&
+               old.ToolboxHeight ==
+                   IdeWindowState.DefaultToolboxHeight &&
+               old.OutputPanelHeight ==
+                   IdeWindowState.DefaultOutputPanelHeight &&
+               old.ToolboxVisible &&
+               (old.CollapsedToolboxGroups?.Count ?? 0) == 0,
+            "old window.json loads with layout defaults");
+        // Corrupt/degenerate layout values clamp into range;
+        // unknown collapsed groups drop.
+        var wild = new IdeWindowState(0, 0, 1280, 800, false,
+            LeftPanelWidth: 5000, RightPanelWidth: 10,
+            ToolboxHeight: -5, OutputPanelHeight: 99999,
+            CollapsedToolboxGroups: new[]
+                { "Nope", ".NET", ".net" }).Sanitized();
+        Assert(wild.LeftPanelWidth ==
+                   IdeWindowState.MaxLeftPanelWidth &&
+               wild.RightPanelWidth ==
+                   IdeWindowState.MinRightPanelWidth &&
+               wild.ToolboxHeight ==
+                   IdeWindowState.DefaultToolboxHeight &&
+               wild.OutputPanelHeight ==
+                   IdeWindowState.MaxOutputPanelHeight,
+            "panel sizes clamped/defaulted");
+        Assert(wild.CollapsedToolboxGroups!.SequenceEqual(
+                   new[] { VB7.Designer.ControlCatalog.NetGroup }),
+            "unknown/duplicate collapsed groups sanitized");
+        // Fit to a small window: document area keeps 360px,
+        // right panel shrinks before the left.
+        var fitted = new IdeWindowState(0, 0, 1024, 640, false,
+            LeftPanelWidth: 400, RightPanelWidth: 500,
+            ToolboxHeight: 900, OutputPanelHeight: 700)
+            .ClampLayoutToWindow(1024, 640);
+        Assert(fitted.LeftPanelWidth + fitted.RightPanelWidth +
+                   360 <= 1024,
+            "panels fit small window: " + fitted.LeftPanelWidth +
+            "+" + fitted.RightPanelWidth);
+        Assert(fitted.RightPanelWidth <
+                   IdeWindowState.MinRightPanelWidth + 60 &&
+               fitted.LeftPanelWidth >=
+                   IdeWindowState.MinLeftPanelWidth,
+            "right panel shrinks first");
+        Assert(fitted.ToolboxHeight <= 640 - 260 + 120 &&
+               fitted.OutputPanelHeight <= 640 - 320 + 120,
+            "toolbox/output heights fit window height");
+        // Toolbox hidden: its remembered width is not shrunk
+        // by the fit (it is not taking space).
+        var hidden = new IdeWindowState(0, 0, 1024, 640, false,
+            LeftPanelWidth: 260, RightPanelWidth: 500,
+            ToolboxVisible: false).ClampLayoutToWindow(1024, 640);
+        Assert(hidden.RightPanelWidth == 500,
+            "hidden toolbox width preserved");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+});
+
 Console.WriteLine($"IdeCheck: {checks - failures}/{checks} passed");
 return failures;
 
