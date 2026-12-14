@@ -265,6 +265,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 if (line.Contains("OleObjectBlob"))
                     LogOcxOnce(control.Name + "\nblob",
                         "ActiveX: " + line);
+                else if (line.Contains("write-only at design time"))
+                    LogOcxOnce(control.Name + "\nwriteonly",
+                        "ActiveX: " + line);
                 else
                     LogOcx("ActiveX: " + line);
             if (result.AnyChange)

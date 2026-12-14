@@ -2589,9 +2589,22 @@ public class VbAxHost : AxHost, IVbControl
             else
                 return null;
             if (hr < 0)
-                throw new InvalidOperationException(
-                    $"{DisplayName()}: saving the OleObjectBlob " +
-                    $"failed (HRESULT 0x{hr:X8}).");
+            {
+                // Some controls refuse Save(fClearDirty: false)
+                // (vaSpread 0x80004005): retry once clearing the
+                // dirty flag, the form VB6's container uses.
+                streamObject.Seek(0, 0, out _);
+                var retry = ocx is IPersistStreamInit init2
+                    ? init2.Save(streamObject, true)
+                    : ((IPersistStream)ocx).Save(streamObject,
+                        true);
+                if (retry < 0)
+                    throw new InvalidOperationException(
+                        $"{DisplayName()}: saving the " +
+                        $"OleObjectBlob failed (HRESULT " +
+                        $"0x{hr:X8}; clear-dirty retry " +
+                        $"0x{retry:X8}).");
+            }
             streamObject.Seek(0, 2 /* STREAM_SEEK_END */,
                 out var end);
             var length = (int)end;
@@ -2749,7 +2762,11 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("2240B3B0-91F9-11CE-9E35-00AA004BB851")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPersistPropertyBag
+    // IPersistPropertyBag derives from IPersist: GetClassID is
+    // the first vtable slot after IUnknown. Omitting it (the old
+    // declaration) shifted every call by one slot — Save actually
+    // invoked Load, so the property-bag fallback never worked.
+    private interface IPersistPropertyBag : IPersist
     {
         [PreserveSig] int InitNew();
         [PreserveSig] int Load(
