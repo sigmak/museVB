@@ -509,6 +509,16 @@ public sealed class DesignerSession
                     new FrmValue.String(control.Name));
                 control.SetProperty("Visible", FrmValue.Number.OfBool(true));
             }
+            else if (shortType == "AdoConnection")
+            {
+                // Ready-to-edit sample ADO connection string
+                // (double-click in the inspector for the builder).
+                control.SetProperty("ConnectionString",
+                    new FrmValue.String(
+                        "Provider=SQLOLEDB;Data Source=.;" +
+                        "Initial Catalog=pubs;" +
+                        "Integrated Security=SSPI"));
+            }
         }
         else if (ControlCatalog.IsStripItem(control) ||
                  shortType is "TabPage" or "SplitterPanel")
@@ -542,7 +552,8 @@ public sealed class DesignerSession
             switch (shortType)
             {
                 case "Label" or "CommandButton" or "CheckBox" or
-                     "OptionButton" or "Frame" or "DataGrid":
+                     "OptionButton" or "Frame" or "DataGrid" or
+                     "DataGridView":
                     control.SetProperty("Caption",
                         new FrmValue.String(control.Name));
                     break;
@@ -1240,6 +1251,17 @@ public sealed class DesignerSession
         var oldName = control.Name;
         if (_lockedNames.Remove(oldName)) _lockedNames.Add(newName);
         control.Name = newName;
+        // Component references (Data toolbox): ActiveConnection /
+        // DataSource values name another component, so they follow
+        // a rename like code references do.
+        foreach (var other in Document.AllControls())
+            foreach (var reference in
+                     new[] { "ActiveConnection", "DataSource" })
+                if (other.GetString(reference) is { } target &&
+                    target.Equals(oldName,
+                        StringComparison.OrdinalIgnoreCase))
+                    other.SetProperty(reference,
+                        new FrmValue.String(newName));
         if (control.IsForm)
         {
             var updated = Regex.Replace(Document.Code,
@@ -1420,8 +1442,20 @@ public sealed class DesignerSession
     {
         var rows = new List<PropertyRow>();
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var descriptor in PropertyDescriptorsFor(control))
+        foreach (var catalogDescriptor in
+                 PropertyDescriptorsFor(control))
         {
+            // ComponentRef rows (ActiveConnection / DataSource):
+            // the combo choices are the candidate components
+            // actually on this form, excluding the control itself.
+            var descriptor =
+                catalogDescriptor.Kind == PropertyKind.ComponentRef
+                    ? catalogDescriptor with
+                      {
+                          Choices = ComponentRefCandidates(
+                              control, catalogDescriptor.Name),
+                      }
+                    : catalogDescriptor;
             known.Add(descriptor.Name);
             known.Add(StorageName(descriptor));
             // The legacy Dock line is the same property as the
@@ -1517,6 +1551,26 @@ public sealed class DesignerSession
                 Enabled: !property.IsBlock));
         }
         return rows;
+    }
+
+    /// <summary>Candidate component names for a ComponentRef
+    /// property: ActiveConnection points at an AdoConnection,
+    /// DataSource at an AdoRecordset. The control itself is
+    /// excluded.</summary>
+    private string[] ComponentRefCandidates(FrmControl control,
+        string propertyName)
+    {
+        var wanted = propertyName.Equals("ActiveConnection",
+                StringComparison.OrdinalIgnoreCase)
+            ? "AdoConnection"
+            : propertyName.Equals("DataSource",
+                StringComparison.OrdinalIgnoreCase)
+                ? "AdoRecordset" : null;
+        if (wanted is null) return Array.Empty<string>();
+        return Document.AllControls()
+            .Where(c => c != control && c.ShortType.Equals(wanted,
+                StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Name).ToArray();
     }
 
     /// <summary>Set a property from inspector text (VB6 value formats).
@@ -1664,6 +1718,43 @@ public sealed class DesignerSession
                     ? customValue is FrmValue.Number { Value: not 0 }
                         ? "True" : "False"
                     : null);
+            RaiseChanged();
+            return;
+        }
+        if (descriptor.Kind == PropertyKind.ComponentRef)
+        {
+            // Empty clears the reference; a name must match a
+            // candidate component on the form (case-insensitive,
+            // stored in its canonical spelling).
+            var wanted = text.Trim().Trim('"');
+            if (wanted.Length == 0)
+            {
+                BeforeEdit();
+                control.RemoveProperty(StorageName(descriptor));
+                RaiseChanged();
+                return;
+            }
+            var candidates =
+                ComponentRefCandidates(control, descriptor.Name);
+            var match = candidates.FirstOrDefault(c =>
+                c.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+            {
+                // Validate before BeforeEdit: a rejected name
+                // must not push an undo snapshot.
+                throw new FormatException(candidates.Length == 0
+                    ? $"{descriptor.Name}: add a " +
+                      (descriptor.Name.Equals("ActiveConnection",
+                           StringComparison.OrdinalIgnoreCase)
+                          ? "Connection" : "Recordset") +
+                      " component first"
+                    : $"{descriptor.Name}: '{wanted}' is not a " +
+                      "component on this form (choose: " +
+                      string.Join(", ", candidates) + ")");
+            }
+            BeforeEdit();
+            control.SetProperty(StorageName(descriptor),
+                new FrmValue.String(match));
             RaiseChanged();
             return;
         }

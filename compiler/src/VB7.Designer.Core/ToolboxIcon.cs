@@ -157,6 +157,10 @@ public static class ToolboxIcons
             ["VB7.FolderBrowserDialog"] = "folderbrowserdialog",
             ["VB7.ColorDialog"] = "colordialog",
             ["VB7.FontDialog"] = "fontdialog",
+            ["VB7.AdoConnection"] = "adoconnection",
+            ["VB7.AdoRecordset"] = "adorecordset",
+            ["VB7.AdoCommand"] = "adocommand",
+            ["VB7.DataGridView"] = "datagridview",
         };
 
     /// <summary>All built-in glyph ids (renderer coverage).</summary>
@@ -178,7 +182,12 @@ public static class ToolboxIcons
         if (BuiltInIds.TryGetValue(item.TypeName, out var builtIn))
             return new ToolboxIconDescriptor(
                 ToolboxIconKind.BuiltIn, builtIn, initials, accent,
-                item.Group == ControlCatalog.DialogsGroup
+                // Tray components (dialogs, ADO trio) are
+                // circles; the visual DataGridView keeps the
+                // rounded-square control shape.
+                item.Group == ControlCatalog.DialogsGroup ||
+                (item.Group == ControlCatalog.DataGroup &&
+                 item.ShortType != "DataGridView")
                     ? ToolboxIconShape.Circle
                     : ToolboxIconShape.RoundedSquare);
         if (item.IsOcx)

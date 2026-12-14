@@ -421,6 +421,11 @@ public sealed class ObjectInspector : Panel
                         "Click +/- to expand Top/Bottom/Left/Right, " +
                         "or type e.g. [Top, Right].";
                 }
+                if (property.Descriptor.Kind ==
+                    PropertyKind.ConnectionString)
+                    row.Cells[1].ToolTipText =
+                        "Double-click to open the connection " +
+                        "string builder.";
                 if (property.Descriptor.Kind == PropertyKind.Icon)
                 {
                     if (property.Text.Length == 0)
@@ -480,6 +485,7 @@ public sealed class ObjectInspector : Panel
         {
             case PropertyKind.Boolean:
             case PropertyKind.Enum:
+            case PropertyKind.ComponentRef:
             {
                 var cell = new DataGridViewComboBoxCell
                 {
@@ -490,6 +496,15 @@ public sealed class ObjectInspector : Panel
                 {
                     cell.Items.Add("True");
                     cell.Items.Add("False");
+                }
+                else if (descriptor.Kind ==
+                         PropertyKind.ComponentRef)
+                {
+                    // Candidate component names injected by the
+                    // session ("" above clears the reference).
+                    if (descriptor.Choices is not null)
+                        foreach (var choice in descriptor.Choices)
+                            cell.Items.Add(choice);
                 }
                 else if (descriptor.Choices is not null)
                 {
@@ -704,12 +719,163 @@ public sealed class ObjectInspector : Panel
                     chosen.Underline, chosen.Strikeout);
             }
         }
+        else if (descriptor?.Kind ==
+                 PropertyKind.ConnectionString)
+        {
+            EditConnectionString(control, descriptor);
+        }
         else if (descriptor is { ReadOnly: false } &&
                  descriptor.Kind is PropertyKind.Complex or
                      PropertyKind.Collection)
         {
             EditComplexProperty(control, descriptor);
         }
+    }
+
+    /// <summary>Connection-string builder dialog (Data toolbox):
+    /// Server / Database / Integrated security / User / Password /
+    /// Provider over the pure ConnectionStringBuilder model, with a
+    /// live preview. OK applies through SetPropertyFromText.</summary>
+    private void EditConnectionString(FrmControl control,
+        PropertyDescriptor descriptor)
+    {
+        if (_session is null) return;
+        var model = ConnectionStringBuilder.Parse(
+            control.GetString(descriptor.EffectiveStorageName) ?? "");
+        if (model.Provider.Length == 0) model.Provider = "SQLOLEDB";
+
+        using var form = new Form
+        {
+            Text = $"{control.Name}.{descriptor.Name}",
+            Width = 500,
+            Height = 400,
+            StartPosition = FormStartPosition.CenterParent,
+            Font = Theme.Ui,
+            BackColor = Theme.Surface,
+            MinimizeBox = false,
+            MaximizeBox = false,
+        };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            Padding = new Padding(12, 10, 12, 4),
+        };
+        layout.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 150f));
+        layout.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+
+        TextBox AddRow(string label, string value,
+            bool password = false)
+        {
+            var row = layout.RowCount++;
+            layout.RowStyles.Add(
+                new RowStyle(SizeType.Absolute, 32f));
+            layout.Controls.Add(new Label
+            {
+                Text = label,
+                ForeColor = Theme.Muted,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+            }, 0, row);
+            var box = new TextBox
+            {
+                Text = value,
+                Dock = DockStyle.Fill,
+                Font = Theme.Ui,
+                UseSystemPasswordChar = password,
+            };
+            layout.Controls.Add(box, 1, row);
+            return box;
+        }
+
+        var server = AddRow("Server", model.Server);
+        var database = AddRow("Database", model.Database);
+        var provider = AddRow("Provider", model.Provider);
+
+        var integratedRow = layout.RowCount++;
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
+        var integrated = new CheckBox
+        {
+            Text = "Integrated security",
+            Checked = model.IntegratedSecurity,
+            Dock = DockStyle.Fill,
+            ForeColor = Theme.Text,
+        };
+        layout.Controls.Add(integrated, 1, integratedRow);
+
+        var user = AddRow("User", model.UserId);
+        var passwordBox = AddRow("Password", model.Password,
+            password: true);
+
+        var previewRow = layout.RowCount++;
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58f));
+        layout.Controls.Add(new Label
+        {
+            Text = "Connection string",
+            ForeColor = Theme.Muted,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.TopLeft,
+            Padding = new Padding(0, 4, 0, 0),
+        }, 0, previewRow);
+        var preview = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            Font = Theme.Mono,
+            BackColor = Theme.Background,
+            ForeColor = Theme.Text,
+        };
+        layout.Controls.Add(preview, 1, previewRow);
+
+        ConnectionStringBuilder Current() => new()
+        {
+            Server = server.Text,
+            Database = database.Text,
+            Provider = provider.Text,
+            IntegratedSecurity = integrated.Checked,
+            UserId = user.Text,
+            Password = passwordBox.Text,
+        };
+        void Refresh()
+        {
+            // Integrated security disables SQL-login fields.
+            user.Enabled = passwordBox.Enabled = !integrated.Checked;
+            preview.Text = Current().Build();
+        }
+        foreach (var box in new[]
+                 { server, database, provider, user, passwordBox })
+            box.TextChanged += (_, _) => Refresh();
+        integrated.CheckedChanged += (_, _) => Refresh();
+        Refresh();
+
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 42,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(8),
+            BackColor = Theme.Surface,
+        };
+        var ok = new Button
+        {
+            Text = "OK", DialogResult = DialogResult.OK,
+        };
+        var cancel = new Button
+        {
+            Text = "Cancel", DialogResult = DialogResult.Cancel,
+        };
+        buttons.Controls.Add(ok);
+        buttons.Controls.Add(cancel);
+        form.Controls.Add(layout);
+        form.Controls.Add(buttons);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        if (form.ShowDialog(FindForm()) == DialogResult.OK)
+            ApplyEditedText(control, descriptor,
+                Current().Build());
     }
 
     /// <summary>Double-click editor for complex/collection custom

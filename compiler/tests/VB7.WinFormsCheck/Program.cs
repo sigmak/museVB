@@ -332,6 +332,226 @@ Check("winforms unknown VB type errors; external OCX is placeholder", () =>
 });
 
 
+// ---- 4b. Data toolbox components ---------------------------------------
+// VB7.AdoConnection/AdoRecordset/AdoCommand tray components compile
+// to the VB7.Ado.* runtime classes; design-time ActiveConnection /
+// DataSource name references wire after all properties; ADO events
+// pass through; VB7.DataGridView maps like VB.DataGrid.
+
+const string DataToolboxFrm = """
+    VERSION 5.00
+    Begin VB.Form Form1
+       Caption = "Data"
+       ClientHeight = 6000
+       ClientWidth = 9000
+       Begin VB.TextBox txtConnection
+          Height = 360
+          Left = 120
+          Text = "Provider=SQLOLEDB;Data Source=.;Initial Catalog=pubs;Integrated Security=SSPI"
+          Top = 120
+          Width = 8000
+       End
+       Begin VB.CommandButton cmdOpen
+          Caption = "Open"
+          Height = 420
+          Left = 120
+          Top = 600
+          Width = 1600
+       End
+       Begin VB.DataGrid DataGrid1
+          AllowAddNew = -1
+          AllowDelete = 0
+          AllowUpdate = -1
+          Caption = "authors"
+          DataSource = "Recordset1"
+          Height = 2000
+          Left = 120
+          Top = 1200
+          Width = 8000
+       End
+       Begin VB7.DataGridView DataGridView1
+          AllowAddNew = -1
+          AllowDelete = 0
+          AllowUpdate = -1
+          Caption = "authors2"
+          DataSource = "Recordset1"
+          Height = 2000
+          Left = 120
+          Top = 3400
+          Width = 8000
+       End
+       Begin VB7.AdoConnection Connection1
+          ConnectionString = "Provider=SQLOLEDB;Data Source=.;Initial Catalog=pubs;Integrated Security=SSPI"
+          ConnectionTimeout = 15
+          CursorLocation = 3
+          DefaultDatabase = "pubs"
+          Left = 120
+          Provider = "SQLOLEDB"
+          Tag = "conn"
+          Top = 5600
+       End
+       Begin VB7.AdoRecordset Recordset1
+          ActiveConnection = "Connection1"
+          CursorLocation = 3
+          CursorType = 3
+          Left = 1880
+          LockType = 3
+          Source = "SELECT au_id, au_lname FROM authors"
+          Tag = "rs"
+          Top = 5600
+       End
+       Begin VB7.AdoCommand Command1
+          ActiveConnection = "Connection1"
+          CommandText = "SELECT COUNT(*) FROM authors"
+          CommandTimeout = 30
+          CommandType = 1
+          Left = 3640
+          Tag = "cmd"
+          Top = 5600
+       End
+    End
+    Attribute VB_Name = "Form1"
+    Option Explicit
+    Private Sub cmdOpen_Click()
+        Connection1.ConnectionString = txtConnection.Text
+        Connection1.Open
+        Recordset1.Open
+        If Not Recordset1.EOF Then
+            Debug.Print Recordset1.Fields("au_lname").Value
+        End If
+        Debug.Print Recordset1.RecordCount
+        Command1.CommandText = "SELECT COUNT(*) FROM authors"
+        Debug.Print Command1.CommandTimeout
+    End Sub
+    Private Sub Connection1_ConnectComplete()
+        Debug.Print "connected"
+    End Sub
+    Private Sub Recordset1_MoveComplete()
+        Debug.Print Recordset1.AbsolutePosition
+    End Sub
+    Private Sub Recordset1_EndOfRecordset()
+        Debug.Print "eof"
+    End Sub
+    Private Sub Command1_ExecuteComplete()
+        Debug.Print "executed"
+    End Sub
+    """;
+
+Check("data toolbox: ADO components + grid DataSource compile", () =>
+{
+    var result = VbCompiler.CompileProject(
+        new[] { new ModuleInput(DataToolboxFrm, "Form1",
+            ModuleKind.Form) },
+        "DataToolboxApp",
+        new CompileOptions(WinForms: true, StartupForm: "Form1"));
+    var cs = result.GeneratedCSharp;
+    foreach (var text in new[]
+    {
+        // Field types are the ADO runtime classes themselves.
+        "public VB7.Ado.Connection Connection1 = null!;",
+        "public VB7.Ado.Recordset Recordset1 = null!;",
+        "public VB7.Ado.Command Command1 = null!;",
+        "public VB7.WinForms.VbDataGrid DataGrid1 = null!;",
+        "public VB7.WinForms.VbDataGrid DataGridView1 = null!;",
+        "Connection1 = new VB7.Ado.Connection { Name = \"Connection1\" };",
+        // Design-time properties assign directly.
+        "Connection1.ConnectionString = \"Provider=SQLOLEDB;",
+        "Connection1.Provider = \"SQLOLEDB\";",
+        "Connection1.ConnectionTimeout = 15;",
+        "Connection1.CursorLocation = 3;",
+        "Connection1.DefaultDatabase = \"pubs\";",
+        "Connection1.Tag = \"conn\";",
+        "Connection1.Left = 120; // twips",
+        "Recordset1.Source = \"SELECT au_id, au_lname FROM authors\";",
+        "Recordset1.CursorType = 3;",
+        "Recordset1.LockType = 3;",
+        "Recordset1.CursorLocation = 3;",
+        "Recordset1.Tag = \"rs\";",
+        "Command1.CommandText = \"SELECT COUNT(*) FROM authors\";",
+        "Command1.CommandType = 1;",
+        "Command1.CommandTimeout = 30;",
+        "Command1.Tag = \"cmd\";",
+        "DataGridView1.Caption = \"authors2\";",
+        "DataGridView1.AllowUserToAddRows = true;",
+        "DataGridView1.AllowUserToDeleteRows = false;",
+        "DataGridView1.ReadOnly = false;",
+        // Name references wire to the component objects.
+        "Recordset1.ActiveConnection = Connection1;",
+        "Command1.ActiveConnection = Connection1;",
+        "DataGrid1.DataSource = Recordset1;",
+        "DataGridView1.DataSource = Recordset1;",
+        // ADO events pass through under their ADO names.
+        "Connection1.ConnectComplete += (s, e) => Connection1_ConnectComplete();",
+        "Recordset1.MoveComplete += (s, e) => Recordset1_MoveComplete();",
+        "Recordset1.EndOfRecordset += (s, e) => Recordset1_EndOfRecordset();",
+        "Command1.ExecuteComplete += (s, e) => Command1_ExecuteComplete();",
+        // VB code uses the components like ADODB variables.
+        "Connection1.ConnectionString = txtConnection.Text;",
+        "Connection1.Open",
+        "Recordset1.Open",
+        "Recordset1.EOF",
+        "Recordset1.Fields.Item(\"au_lname\").Value",
+        "Recordset1.RecordCount",
+    })
+        Assert(cs.Contains(text),
+            $"generated C# should contain: {text}");
+    Assert(!cs.Contains("(not mapped)"),
+        "no Data property falls to the not-mapped comment");
+    Assert(!cs.Contains("Controls.Add(Connection1)") &&
+           !cs.Contains("Controls.Add(Recordset1)") &&
+           !cs.Contains("Controls.Add(Command1)"),
+        "ADO components stay in the tray, not the Controls tree");
+    // References wire after the referenced components are
+    // configured, ActiveConnection before grid DataSource.
+    Assert(cs.IndexOf("Recordset1.ActiveConnection = Connection1;",
+               StringComparison.Ordinal) >
+           cs.IndexOf("Recordset1.Source =",
+               StringComparison.Ordinal),
+        "ActiveConnection wires after Recordset properties");
+    Assert(cs.IndexOf("DataGrid1.DataSource = Recordset1;",
+               StringComparison.Ordinal) >
+           cs.IndexOf("Recordset1.ActiveConnection = Connection1;",
+               StringComparison.Ordinal),
+        "DataSource wires after ActiveConnection");
+    Assert(result.UsesAdo,
+        "UsesAdo set from VB7.Ado. field types (SqlClient publish)");
+    Console.WriteLine($"     DataToolboxApp.dll {result.Dll.Length:N0} bytes");
+});
+
+Check("data toolbox: bad ActiveConnection/DataSource references error", () =>
+{
+    void ExpectError(string frm, string fragment)
+    {
+        try
+        {
+            VbCompiler.CompileProject(
+                new[] { new ModuleInput(frm, "Form1",
+                    ModuleKind.Form) },
+                "DataBad", new CompileOptions(WinForms: true,
+                    StartupForm: "Form1"));
+            throw new InvalidOperationException(
+                "expected CompileException containing: " + fragment);
+        }
+        catch (CompileException ex)
+        {
+            Assert(ex.Message.Contains(fragment), ex.Message);
+        }
+    }
+    // Referenced component does not exist.
+    ExpectError(DataToolboxFrm.Replace(
+        "DataSource = \"Recordset1\"", "DataSource = \"Nope1\""),
+        "DataGrid1.DataSource = \"Nope1\"");
+    // Referenced component exists but is the wrong type.
+    ExpectError(DataToolboxFrm.Replace(
+        "DataSource = \"Recordset1\"", "DataSource = \"Connection1\""),
+        "not a AdoRecordset");
+    ExpectError(DataToolboxFrm.Replace(
+        "ActiveConnection = \"Connection1\"",
+        "ActiveConnection = \"Recordset1\""),
+        "not a AdoConnection");
+});
+
+
 // ---- 5. real ActiveX hosting -------------------------------------------
 //
 // Fixture model shaped like MSFlexGrid's type library. The Windows

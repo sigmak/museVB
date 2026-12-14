@@ -68,6 +68,9 @@ public static class ToolboxIconRenderer
             Color.FromArgb(0xD9, 0x77, 0x06),
         ControlCatalog.CustomGroup =>
             Color.FromArgb(0xE1, 0x1D, 0x48),
+        // Data: deep blue, distinct from Standard's accent blue.
+        ControlCatalog.DataGroup =>
+            Color.FromArgb(0x1E, 0x40, 0xAF),
         _ => Theme.Accent,
     };
 
@@ -678,6 +681,44 @@ public static class ToolboxIconRenderer
                         new SolidBrush(Color.FromArgb(0xE1, 0x1D,
                             0x48)), 3.5f, 13f, 9f, 1.8f);
                     break;
+                case "adoconnection":
+                    // Database cylinder + plug/arrow to the right.
+                    Cylinder(p, 1.5f, 3f, 8f, 10f);
+                    p.Line(9.5f, 8f, 12.2f, 8f, p.AccentPen);
+                    p.Triangle(new PointF(12f, 6.2f),
+                        new PointF(12f, 9.8f),
+                        new PointF(14.8f, 8f), p.AccentBrush);
+                    break;
+                case "adorecordset":
+                    // Cylinder + row lines with a cursor triangle.
+                    Cylinder(p, 1.5f, 3f, 7f, 10f);
+                    p.Line(10f, 5f, 14.5f, 5f, p.FaintPen);
+                    p.Line(10f, 8f, 14.5f, 8f, p.AccentPen);
+                    p.Line(10f, 11f, 13.5f, 11f, p.FaintPen);
+                    p.Triangle(new PointF(9.2f, 6.9f),
+                        new PointF(9.2f, 9.1f),
+                        new PointF(11f, 8f), p.AccentBrush);
+                    break;
+                case "adocommand":
+                    // Cylinder + play/bolt badge.
+                    Cylinder(p, 1.5f, 2.5f, 8.5f, 11f);
+                    p.Circle(9f, 8.5f, 6f);
+                    p.Triangle(new PointF(11.2f, 10f),
+                        new PointF(11.2f, 12.2f),
+                        new PointF(13.4f, 11.1f), p.AccentBrush);
+                    break;
+                case "datagridview":
+                    // Grid variant of datagrid: selected cell.
+                    p.Box(1.5f, 3f, 13f, 10f);
+                    p.G.FillRectangle(p.SoftBrush, 2.1f, 3.6f,
+                        11.8f, 2.6f);
+                    p.G.FillRectangle(p.AccentBrush, 5.9f, 6.5f,
+                        4.2f, 3.1f);
+                    p.Line(1.5f, 6.4f, 14.5f, 6.4f);
+                    p.Line(1.5f, 9.7f, 14.5f, 9.7f, p.FaintPen);
+                    p.Line(5.8f, 3f, 5.8f, 13f, p.FaintPen);
+                    p.Line(10.2f, 3f, 10.2f, 13f, p.FaintPen);
+                    break;
                 default:
                     // Unknown id: generated-style tile, never blank.
                     p.RoundBox(1f, 1f, 14f, 14f, 3.5f, soft: true);
@@ -686,6 +727,23 @@ public static class ToolboxIconRenderer
             }
         }
         return bitmap;
+    }
+
+    /// <summary>Database cylinder (Data toolbox glyphs): body
+    /// with elliptical top/bottom rims.</summary>
+    private static void Cylinder(Glyph p, float x, float y,
+        float w, float h)
+    {
+        var rim = Math.Min(3.2f, h * 0.32f);
+        p.G.FillRectangle(p.SoftBrush, x, y + rim / 2, w,
+            h - rim);
+        p.Line(x, y + rim / 2, x, y + h - rim / 2);
+        p.Line(x + w, y + rim / 2, x + w, y + h - rim / 2);
+        p.G.FillEllipse(p.PaperBrush, x, y, w, rim);
+        p.G.DrawEllipse(p.InkPen, x, y, w, rim);
+        p.G.DrawArc(p.InkPen, x, y + h - rim, w, rim, 0, 180);
+        p.G.DrawArc(p.FaintPen, x, y + h / 2 - rim / 2, w, rim,
+            0, 180);
     }
 
     private static void Folder(Glyph p, bool open)

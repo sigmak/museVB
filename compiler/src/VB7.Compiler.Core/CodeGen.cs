@@ -2988,6 +2988,18 @@ public sealed partial class CodeGen
             if (IsOcxIndexedProperty(
                     ControlTypeOf(targetSym?.RefType), m.Name))
                 return $"{targetCode}.get_{m.Name}({GenPlainArgs(c, ctx)})";
+            // Data-toolbox ADO components: collection shorthand
+            // Recordset1.Fields("au_id") / Command1.Parameters("x") /
+            // Connection1.Errors(0) -> .Fields.Item(...), exactly
+            // like ADODB variables (direct .NET call path).
+            var controlShortType = ControlTypeOf(targetSym?.RefType);
+            controlShortType = controlShortType[
+                (controlShortType.LastIndexOf('.') + 1)..];
+            var adoCollection = new[] { "Fields", "Parameters", "Errors" }
+                .FirstOrDefault(n => n.Equals(m.Name,
+                    StringComparison.OrdinalIgnoreCase));
+            if (IsAdoTrio(controlShortType) && adoCollection is not null)
+                return $"{targetCode}.{adoCollection}.Item({GenPlainArgs(c, ctx)})";
             return $"{targetCode}.{m.Name}({GenPlainArgs(c, ctx)})";
         }
         var targetType = m.Target is null

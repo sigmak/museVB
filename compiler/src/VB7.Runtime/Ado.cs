@@ -346,6 +346,30 @@ public sealed class Connection
     private IAdoSession? _session;
     private int _transactionLevel;
 
+    // Design-time (Data toolbox tray component) members: the IDE
+    // drops an AdoConnection whose field type is this class, so a
+    // component and a plain ADODB.Connection variable are the same
+    // object. Name/Index/Left/Top (twips, tray position)/Tag carry
+    // the designer state; they have no database effect.
+    public string Name { get; set; } = "";
+    public int Index { get; set; } = -1;
+    public int Left { get; set; }
+    public int Top { get; set; }
+    public object? Tag { get; set; }
+
+    // ADODB.Connection events (simplified: no status/error
+    // arguments, raised as (this, EventArgs.Empty) on success).
+    public event EventHandler? ConnectComplete;
+    public event EventHandler? Disconnect;
+    public event EventHandler? ExecuteComplete;
+    public event EventHandler? InfoMessage;
+    public event EventHandler? BeginTransComplete;
+    public event EventHandler? CommitTransComplete;
+    public event EventHandler? RollbackTransComplete;
+
+    private void Raise(EventHandler? handler) =>
+        handler?.Invoke(this, EventArgs.Empty);
+
     public string ConnectionString { get; set; } = "";
     public string Provider { get; set; } = "SQLOLEDB";
     public int ConnectionTimeout { get; set; } = 15;
@@ -381,13 +405,20 @@ public sealed class Connection
             Errors.SetFrom(ex);
             throw;
         }
+        Raise(ConnectComplete);
+        // ADO fires InfoMessage for provider warnings during Open;
+        // VB7 has no warning channel, so it fires once on a
+        // successful Open (Errors is empty at that point).
+        Raise(InfoMessage);
     }
 
     public void Close()
     {
+        var wasOpen = _session is not null;
         _session?.Dispose();
         _session = null;
         _transactionLevel = 0;
+        if (wasOpen) Raise(Disconnect);
     }
 
     /// <summary>Execute SQL and return a Recordset over the result
@@ -399,25 +430,30 @@ public sealed class Connection
         var session = RequireOpen();
         var rs = new Recordset { ActiveConnection = this };
         rs.LoadFrom(session, VB.CStr(commandText), Array.Empty<Parameter>());
+        Raise(ExecuteComplete);
         return rs;
     }
 
     public int BeginTrans()
     {
         RequireOpen().BeginTransaction();
-        return ++_transactionLevel;
+        var level = ++_transactionLevel;
+        Raise(BeginTransComplete);
+        return level;
     }
 
     public void CommitTrans()
     {
         RequireOpen().CommitTransaction();
         if (_transactionLevel > 0) _transactionLevel--;
+        Raise(CommitTransComplete);
     }
 
     public void RollbackTrans()
     {
         RequireOpen().RollbackTransaction();
         if (_transactionLevel > 0) _transactionLevel--;
+        Raise(RollbackTransComplete);
     }
 
     internal IAdoSession RequireOpen() => _session ?? throw Fail(
@@ -497,6 +533,29 @@ public sealed class Recordset
     private bool _adding;
     private string? _fromTable;
 
+    // Design-time (Data toolbox tray component) members, as on
+    // Connection: designer state only, no database effect.
+    public string Name { get; set; } = "";
+    public int Index { get; set; } = -1;
+    public int Left { get; set; }
+    public int Top { get; set; }
+    public object? Tag { get; set; }
+
+    // ADODB.Recordset events (simplified: raised as
+    // (this, EventArgs.Empty)). RecordsetChangeComplete and
+    // FetchComplete fire after Open/LoadFrom/Requery and after
+    // Close of an open recordset — VbDataGrid's pending DataSource
+    // binding listens to them to (re)bind its snapshot.
+    public event EventHandler? RecordsetChangeComplete;
+    public event EventHandler? FetchComplete;
+    public event EventHandler? MoveComplete;
+    public event EventHandler? EndOfRecordset;
+    public event EventHandler? RecordChangeComplete;
+    public event EventHandler? FieldChangeComplete;
+
+    private void Raise(EventHandler? handler) =>
+        handler?.Invoke(this, EventArgs.Empty);
+
     public object? ActiveConnection
     {
         get => _connection;
@@ -574,6 +633,8 @@ public sealed class Recordset
         _pos = 0;
         _editBuffer = null;
         _adding = false;
+        Raise(RecordsetChangeComplete);
+        Raise(FetchComplete);
     }
 
     private static bool IsQuery(string sql)
@@ -597,10 +658,16 @@ public sealed class Recordset
 
     public void Close()
     {
+        var wasOpen = _table is not null;
         _table = null;
         _pos = 0;
         _editBuffer = null;
         _adding = false;
+        if (wasOpen)
+        {
+            Raise(RecordsetChangeComplete);
+            Raise(FetchComplete);
+        }
     }
 
     public void Requery()
@@ -637,31 +704,46 @@ public sealed class Recordset
         }
     }
 
+    // After every move: MoveComplete, plus EndOfRecordset when the
+    // move lands at EOF. The _table guard keeps MoveFirst/
+    // MovePrevious on a closed recordset from throwing here (they
+    // never touched the table before events existed).
+    private void AfterMove()
+    {
+        Raise(MoveComplete);
+        if (_table is not null && EOF) Raise(EndOfRecordset);
+    }
+
     public void MoveFirst()
     {
         _pos = 0;
         _editBuffer = null; _adding = false;
+        AfterMove();
     }
     public void MoveLast()
     {
         _pos = Math.Max(0, Table.Rows.Count - 1);
         _editBuffer = null; _adding = false;
+        AfterMove();
     }
     public void MoveNext()
     {
         if (_pos < Table.Rows.Count) _pos++;
         _editBuffer = null; _adding = false;
+        AfterMove();
     }
     public void MovePrevious()
     {
         if (_pos > 0) _pos--;
         _editBuffer = null; _adding = false;
+        AfterMove();
     }
     public void Move(object numRecords)
     {
         var n = VB.CLng(numRecords);
         _pos = Math.Clamp(_pos + n, 0, Table.Rows.Count);
         _editBuffer = null; _adding = false;
+        AfterMove();
     }
 
     internal Field GetField(object index)
@@ -710,6 +792,7 @@ public sealed class Recordset
             _adding = false;
         }
         _editBuffer[index] = value is VB.VBEmpty ? null : value;
+        Raise(FieldChangeComplete);
     }
 
     public void AddNew(object? fieldList = null, object? values = null)
@@ -779,6 +862,7 @@ public sealed class Recordset
         }
         _editBuffer = null;
         _adding = false;
+        Raise(RecordChangeComplete);
     }
 
     public void CancelUpdate()
@@ -802,6 +886,7 @@ public sealed class Recordset
         _editBuffer = null;
         _adding = false;
         if (_pos > table.Rows.Count) _pos = table.Rows.Count;
+        Raise(RecordChangeComplete);
     }
 
     // Optimistic-concurrency WHERE over every original non-null
@@ -926,6 +1011,19 @@ public sealed class Parameters
 public sealed class Command
 {
     private Connection? _connection;
+
+    // Design-time (Data toolbox tray component) members, as on
+    // Connection: designer state only, no database effect.
+    public string Name { get; set; } = "";
+    public int Index { get; set; } = -1;
+    public int Left { get; set; }
+    public int Top { get; set; }
+    public object? Tag { get; set; }
+
+    // ADODB.Command event (simplified: raised as
+    // (this, EventArgs.Empty) after a successful Execute).
+    public event EventHandler? ExecuteComplete;
+
     public object? ActiveConnection
     {
         get => _connection;
@@ -975,6 +1073,7 @@ public sealed class Command
             : CommandText;
         var rs = new Recordset { ActiveConnection = _connection };
         rs.LoadFrom(_connection.RequireOpen(), sql, Parameters.All);
+        ExecuteComplete?.Invoke(this, EventArgs.Empty);
         return rs;
     }
 

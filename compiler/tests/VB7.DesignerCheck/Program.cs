@@ -608,10 +608,12 @@ Check("catalog: .NET + Dialogs palette groups", () =>
         Assert(dialogs.Contains(name), $"Dialogs palette has {name}");
     Assert(ControlCatalog.Palette.All(p =>
         p.Group == ControlCatalog.NetGroup ||
-        p.Group == ControlCatalog.DialogsGroup
+        p.Group == ControlCatalog.DialogsGroup ||
+        p.Group == ControlCatalog.DataGroup
             ? p.TypeName.StartsWith("VB7.")
             : !p.TypeName.StartsWith("VB7.")),
-        ".NET controls use VB7.* designer types, VB6 controls do not");
+        ".NET/Data/Dialogs controls use VB7.* designer types, " +
+        "VB6 controls do not");
 });
 
 Check(".NET controls: palette add, round-trip, WinForms compile", () =>
@@ -1665,10 +1667,11 @@ Check("palette: Custom group right after Standard, entries kept", () =>
     Assert(groups.SequenceEqual(new[]
         {
             ControlCatalog.StandardGroup, ControlCatalog.CustomGroup,
-            ControlCatalog.AdditionalGroup, ControlCatalog.NetGroup,
-            ControlCatalog.DialogsGroup,
+            ControlCatalog.AdditionalGroup, ControlCatalog.DataGroup,
+            ControlCatalog.NetGroup, ControlCatalog.DialogsGroup,
         }),
-        "group order Standard, Custom, Additional, .NET, Dialogs: " +
+        "group order Standard, Custom, Additional, Data, .NET, " +
+        "Dialogs: " +
         string.Join(",", groups));
     var customItems = ordered
         .Where(i => i.Group == ControlCatalog.CustomGroup).ToList();
@@ -4010,6 +4013,316 @@ Check("ocx sync: observed write-only remembered, summarized once",
            !OcxPropertySync.IsWriteOnlyReadFailure(
                "control refuses"),
         "write-only failure classifier");
+});
+
+
+// ---- Data toolbox (ADO Connection/Recordset/Command + grid) ------------
+// Designer-level only: no WinForms compile here (runtime/codegen for
+// the ADO types is verified with that work, not this check).
+
+Check("catalog: Data palette group contents + descriptors", () =>
+{
+    var data = ControlCatalog.Palette
+        .Where(p => p.Group == ControlCatalog.DataGroup).ToList();
+    Assert(data.Select(p => p.TypeName).SequenceEqual(new[]
+        {
+            "VB7.AdoConnection", "VB7.AdoRecordset",
+            "VB7.AdoCommand", "VB7.DataGridView",
+        }), "Data group contents/order: " +
+            string.Join(",", data.Select(p => p.TypeName)));
+    Assert(data.Select(p => p.DisplayName).SequenceEqual(new[]
+        { "Connection", "Recordset", "Command", "DataGridView" }),
+        "Data display names");
+    Assert(data.Select(p => p.NameBase).SequenceEqual(new[]
+        { "Connection", "Recordset", "Command", "DataGridView" }),
+        "Data name bases");
+    Assert(data.Take(3).All(p =>
+               p.DefaultWidth == 480 && p.DefaultHeight == 480) &&
+           data[3].DefaultWidth == 3615 &&
+           data[3].DefaultHeight == 1815, "Data default sizes");
+    Assert(ControlCatalog.PaletteGroupOrder.SequenceEqual(new[]
+        {
+            ControlCatalog.StandardGroup, ControlCatalog.CustomGroup,
+            ControlCatalog.AdditionalGroup, ControlCatalog.DataGroup,
+            ControlCatalog.NetGroup, ControlCatalog.DialogsGroup,
+        }), "palette group order with Data");
+
+    foreach (var type in new[]
+             { "AdoConnection", "AdoRecordset", "AdoCommand" })
+        Assert(!ControlCatalog.HasDockAnchors(type),
+            type + " has no Dock/Anchors");
+    Assert(ControlCatalog.HasDockAnchors("DataGridView"),
+        "DataGridView has Dock/Anchors");
+
+    PropertyDescriptor Prop(string type, string name) =>
+        ControlCatalog.PropertiesFor(type)
+            .Single(p => p.Name == name);
+    var connectionString = Prop("AdoConnection", "ConnectionString");
+    Assert(connectionString.Kind == PropertyKind.ConnectionString &&
+           connectionString.EffectiveCategory == "Data" &&
+           (connectionString.Description ?? "")
+               .Contains("Double-click"),
+        "ConnectionString kind/category/builder hint");
+    Assert(Prop("AdoConnection", "Provider").Kind ==
+               PropertyKind.Text &&
+           Prop("AdoConnection", "ConnectionTimeout").Kind ==
+               PropertyKind.Integer &&
+           Prop("AdoConnection", "DefaultDatabase").Kind ==
+               PropertyKind.Text, "connection property kinds");
+    var cursorLocation = Prop("AdoConnection", "CursorLocation");
+    Assert(cursorLocation.Choices!.SequenceEqual(new[]
+               { "adUseServer", "adUseClient" }) &&
+           cursorLocation.ChoiceValues!.SequenceEqual(
+               new long[] { 2, 3 }), "CursorLocation choices/values");
+    Assert(Prop("AdoRecordset", "ActiveConnection").Kind ==
+               PropertyKind.ComponentRef &&
+           Prop("AdoRecordset", "Source").EffectiveCategory ==
+               "Data", "recordset ref/source rows");
+    Assert(Prop("AdoRecordset", "CursorType").ChoiceValues!
+               .SequenceEqual(new long[] { 0, 1, 2, 3 }) &&
+           Prop("AdoRecordset", "LockType").ChoiceValues!
+               .SequenceEqual(new long[] { 1, 2, 3, 4 }),
+        "CursorType/LockType values");
+    Assert(Prop("AdoCommand", "CommandType").Choices!
+               .SequenceEqual(new[]
+               {
+                   "adCmdText", "adCmdTable", "adCmdStoredProc",
+                   "adCmdUnknown",
+               }) &&
+           Prop("AdoCommand", "CommandType").ChoiceValues!
+               .SequenceEqual(new long[] { 1, 2, 4, 8 }) &&
+           Prop("AdoCommand", "ActiveConnection").Kind ==
+               PropertyKind.ComponentRef, "command rows");
+    foreach (var gridType in new[] { "DataGrid", "DataGridView" })
+    {
+        Assert(Prop(gridType, "DataSource").Kind ==
+                   PropertyKind.ComponentRef &&
+               Prop(gridType, "DataSource").EffectiveCategory ==
+                   "Data", gridType + " DataSource row");
+        foreach (var allow in new[]
+                 { "AllowAddNew", "AllowDelete", "AllowUpdate" })
+            Assert(Prop(gridType, allow).Kind ==
+                       PropertyKind.Boolean,
+                gridType + " " + allow + " boolean");
+    }
+    foreach (var name in new[]
+             {
+                 "ConnectionString", "Provider", "DefaultDatabase",
+                 "Source", "CommandText", "ActiveConnection",
+                 "DataSource", "CursorType", "LockType",
+                 "CursorLocation", "CommandType",
+                 "ConnectionTimeout", "CommandTimeout",
+             })
+        Assert(ControlCatalog.CategoryFor(name) == "Data",
+            name + " category Data");
+
+    string DefaultEvent(string type) =>
+        ControlCatalog.EventsFor(type).Single(e => e.IsDefault).Name;
+    Assert(DefaultEvent("AdoConnection") == "ConnectComplete" &&
+           DefaultEvent("AdoRecordset") ==
+               "RecordsetChangeComplete" &&
+           DefaultEvent("AdoCommand") == "ExecuteComplete" &&
+           DefaultEvent("DataGridView") == "Click",
+        "Data default events");
+    Assert(ControlCatalog.EventsFor("AdoConnection")
+               .Select(e => e.Name).SequenceEqual(new[]
+               {
+                   "ConnectComplete", "Disconnect",
+                   "ExecuteComplete", "InfoMessage",
+                   "BeginTransComplete", "CommitTransComplete",
+                   "RollbackTransComplete",
+               }), "connection events");
+    Assert(ControlCatalog.EventsFor("AdoRecordset")
+               .Select(e => e.Name).SequenceEqual(new[]
+               {
+                   "RecordsetChangeComplete", "FetchComplete",
+                   "MoveComplete", "EndOfRecordset",
+                   "RecordChangeComplete", "FieldChangeComplete",
+               }), "recordset events");
+    Assert(ControlCatalog.EventsFor("DataGridView")
+               .Select(e => e.Name).SequenceEqual(
+                   ControlCatalog.EventsFor("DataGrid")
+                       .Select(e => e.Name)),
+        "DataGridView events mirror DataGrid");
+    // Toolbox icon ids/shapes for the Data group.
+    foreach (var item in data)
+        Assert(ToolboxIcons.For(item).Kind ==
+                   ToolboxIconKind.BuiltIn,
+            item.TypeName + " built-in icon");
+    Assert(ToolboxIcons.For(data[0]).Shape ==
+               ToolboxIconShape.Circle &&
+           ToolboxIcons.For(data[3]).Shape ==
+               ToolboxIconShape.RoundedSquare,
+        "tray trio circle, DataGridView rounded square");
+});
+
+Check("data toolbox: add, tray, refs, rename, round-trip", () =>
+{
+    var session = DesignerSession.NewForm();
+    FrmControl Add(string type) =>
+        session.AddControl(ControlCatalog.FindPaletteItem(type)!);
+    var connection = Add("VB7.AdoConnection");
+    var recordset = Add("VB7.AdoRecordset");
+    var command = Add("VB7.AdoCommand");
+    var grid = Add("VB7.DataGridView");
+    Assert(connection.Name == "Connection1" &&
+           recordset.Name == "Recordset1" &&
+           command.Name == "Command1" &&
+           grid.Name == "DataGridView1",
+        "Data naming: " + string.Join(",", new[]
+            { connection.Name, recordset.Name, command.Name,
+              grid.Name }));
+    foreach (var tray in new[] { connection, recordset, command })
+        Assert(ControlCatalog.IsNonVisual(tray) &&
+               tray.Parent == session.Document.Root &&
+               tray.GetInt("Left") is not null &&
+               tray.GetInt("Top") is not null,
+            tray.Name + " in component tray");
+    Assert(!ControlCatalog.IsNonVisual(grid) &&
+           grid.GetInt("Width") == 3615 &&
+           grid.GetInt("Height") == 1815 &&
+           grid.GetString("Caption") == "DataGridView1",
+        "DataGridView visual with caption/size");
+    Assert(connection.GetString("ConnectionString") ==
+           "Provider=SQLOLEDB;Data Source=.;" +
+           "Initial Catalog=pubs;Integrated Security=SSPI",
+        "ConnectionString seeded");
+
+    // ComponentRef choices come from the form's components.
+    var refRow = session.GetPropertyRows(recordset)
+        .Single(r => r.Descriptor.Name == "ActiveConnection");
+    Assert(refRow.Descriptor.Kind == PropertyKind.ComponentRef &&
+           refRow.Descriptor.Choices!.SequenceEqual(
+               new[] { "Connection1" }),
+        "ActiveConnection choices = connections on form");
+    var sourceRow = session.GetPropertyRows(grid)
+        .Single(r => r.Descriptor.Name == "DataSource");
+    Assert(sourceRow.Descriptor.Choices!.SequenceEqual(
+               new[] { "Recordset1" }),
+        "DataSource choices = recordsets on form");
+
+    session.SetPropertyFromText(connection, "ConnectionString",
+        "Provider=SQLOLEDB;Data Source=srv;" +
+        "Initial Catalog=db;User ID=sa;Password=pw");
+    session.SetPropertyFromText(connection, "Provider", "SQLOLEDB");
+    session.SetPropertyFromText(connection, "CursorLocation",
+        "adUseClient");
+    Assert(connection.GetInt("CursorLocation") == 3,
+        "CursorLocation stores ADO value 3");
+    session.SetPropertyFromText(recordset, "Source",
+        "SELECT * FROM Titles");
+    // Case-insensitive input stores the canonical component name.
+    session.SetPropertyFromText(recordset, "ActiveConnection",
+        "connection1");
+    Assert(recordset.GetString("ActiveConnection") == "Connection1",
+        "ActiveConnection canonical name");
+    session.SetPropertyFromText(recordset, "CursorType",
+        "adOpenStatic");
+    session.SetPropertyFromText(recordset, "LockType",
+        "3 - adLockOptimistic");
+    Assert(recordset.GetInt("CursorType") == 3 &&
+           recordset.GetInt("LockType") == 3,
+        "CursorType/LockType stored values");
+    session.SetPropertyFromText(command, "CommandText", "usp_Run");
+    session.SetPropertyFromText(command, "CommandType",
+        "adCmdStoredProc");
+    session.SetPropertyFromText(command, "ActiveConnection",
+        "Connection1");
+    Assert(command.GetInt("CommandType") == 4,
+        "CommandType stores ADO value 4");
+    session.SetPropertyFromText(grid, "DataSource", "Recordset1");
+    session.SetPropertyFromText(grid, "AllowAddNew", "True");
+    session.SetPropertyFromText(grid, "AllowUpdate", "True");
+
+    AssertThrows<FormatException>(() =>
+        session.SetPropertyFromText(recordset, "ActiveConnection",
+            "NoSuchConnection"),
+        "invalid ActiveConnection throws");
+    Assert(recordset.GetString("ActiveConnection") == "Connection1",
+        "rejected reference leaves value unchanged");
+    // No candidate at all: message tells the user what to add.
+    var lone = DesignerSession.NewForm();
+    var loneRecordset = lone.AddControl(
+        ControlCatalog.FindPaletteItem("VB7.AdoRecordset")!);
+    try
+    {
+        lone.SetPropertyFromText(loneRecordset, "ActiveConnection",
+            "Connection1");
+        Assert(false, "reference with no candidate throws");
+    }
+    catch (FormatException ex)
+    {
+        Assert(ex.Message.Contains("add a Connection"),
+            "no-candidate message: " + ex.Message);
+    }
+
+    // Rename updates referencing properties across the form.
+    session.Rename(connection, "Db");
+    Assert(recordset.GetString("ActiveConnection") == "Db" &&
+           command.GetString("ActiveConnection") == "Db",
+        "rename connection updates ActiveConnection refs");
+    session.Rename(recordset, "Rs");
+    Assert(grid.GetString("DataSource") == "Rs",
+        "rename recordset updates DataSource ref");
+
+    var saved = session.SaveToString();
+    Assert(saved.Contains("Begin VB7.AdoConnection Db") &&
+           saved.Contains("Begin VB7.AdoRecordset Rs") &&
+           saved.Contains("Begin VB7.AdoCommand Command1") &&
+           saved.Contains("Begin VB7.DataGridView DataGridView1"),
+        "Data blocks in .frm");
+    var compact = saved.Replace(" ", "");
+    Assert(compact.Contains("ActiveConnection=\"Db\"") &&
+           compact.Contains("DataSource=\"Rs\""),
+        "reference lines in .frm");
+    var reparsed = FrmParser.Parse(saved);
+    Assert(FrmSerializer.Serialize(reparsed) == saved,
+        ".frm with Data components round-trips byte-stable");
+
+    // Empty ComponentRef text clears the reference line.
+    session.SetPropertyFromText(grid, "DataSource", "");
+    Assert(grid.GetString("DataSource") is null,
+        "empty DataSource removes the line");
+});
+
+Check("connection string builder: parse/build round-trip", () =>
+{
+    const string sample =
+        "Provider=SQLOLEDB;Data Source=.;Initial Catalog=pubs;" +
+        "Integrated Security=SSPI";
+    var model = ConnectionStringBuilder.Parse(sample);
+    Assert(model.Provider == "SQLOLEDB" && model.Server == "." &&
+           model.Database == "pubs" && model.IntegratedSecurity,
+        "sample parsed");
+    Assert(model.Build() == sample,
+        "sample round-trips stable: " + model.Build());
+
+    var sqlAuth = ConnectionStringBuilder.Parse(
+        "Server=srv;Database=db;UID=sa;PWD=pw");
+    Assert(sqlAuth.Server == "srv" && sqlAuth.Database == "db" &&
+           sqlAuth.UserId == "sa" && sqlAuth.Password == "pw" &&
+           !sqlAuth.IntegratedSecurity, "aliases parsed");
+    Assert(sqlAuth.Build() ==
+           "Data Source=srv;Initial Catalog=db;" +
+           "User ID=sa;Password=pw",
+        "SQL auth canonical build: " + sqlAuth.Build());
+
+    var built = new ConnectionStringBuilder
+    {
+        Provider = "SQLOLEDB", Server = "srv", Database = "db",
+        UserId = "sa", Password = "p;w",
+    }.Build();
+    Assert(built.Contains("Password=\"p;w\""),
+        "semicolon value quoted: " + built);
+    Assert(ConnectionStringBuilder.Parse(built).Password == "p;w" &&
+           ConnectionStringBuilder.Parse(built).Build() == built,
+        "quoted value round-trips");
+    Assert(ConnectionStringBuilder.Parse("").Build() == "" &&
+           ConnectionStringBuilder.Parse(null).Build() == "",
+        "empty model builds empty");
+    Assert(ConnectionStringBuilder.Parse(
+               "Integrated Security=True").IntegratedSecurity,
+        "Integrated Security=True accepted");
 });
 
 Console.WriteLine(failures == 0
