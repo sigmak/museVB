@@ -720,3 +720,8 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 ## Close Project + 가방 영속 (2026-12-15)
 - [ ] File > Close Project: 저장 안 한 변경 확인 후 빈 IDE로 돌아가고(IDE 종료 아님), 최근 프로젝트로 다시 열린다.
 - [ ] F1Book 내부 편집 셀 입력 → Esc(예외 없음) → Save All → Close Project → 다시 열기: 입력이 그대로 보인다 (Output persist capture는 property bag 전용, OcxState/Save 호출 없음).
+
+## fpSpr60 식별자 + Save 캡처 (2026-12-15)
+- [ ] fpSpr60 프로젝트 Make Setup Package: 생성 C# CS1001/CS1055 연쇄 오류 없이 컴파일된다.
+- [ ] OCX 내부 편집 셀 입력 → (Esc 없이) Save All → Close Project → 다시 열기: 입력 유지. Esc 후 Save All 경로도 동일.
+- [ ] Output에 persist capture (save) 줄, vendor discovery 판정, restore 줄(저장 블롭 지문+벤더 레시피)이 남는다. 유지 안 되면 그 줄들을 그대로 알려줄 것.

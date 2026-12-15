@@ -50,20 +50,67 @@ public static class VendorStateDiscovery
     /// best pair first; empty when the type library offers no
     /// round-trippable pair.</summary>
     public static IReadOnlyList<VendorCaptureCandidate> Discover(
-        AxCoClass coclass)
+        AxCoClass coclass) => Discover(coclass, out _);
+
+    /// <summary>Discover plus a human-readable verdict per
+    /// known pair that is present-but-rejected or half-present,
+    /// for the Output log: internal-edit persistence was lost
+    /// again on 2026-12-15 with no way to tell from the log
+    /// whether the pair was missing, rejected for its
+    /// signature, or captured but not restored.</summary>
+    public static IReadOnlyList<VendorCaptureCandidate> Discover(
+        AxCoClass coclass, out IReadOnlyList<string> diagnostics)
     {
         var result = new List<VendorCaptureCandidate>();
+        var notes = new List<string>();
         foreach (var (saveName, loadName) in Pairs)
         {
             var save = coclass.FindMethod(saveName);
             var load = coclass.FindMethod(loadName);
-            if (save is null || load is null) continue;
-            if (Attempts(save) is not { } saveAttempts) continue;
-            if (Attempts(load) is not { } loadAttempts) continue;
+            if (save is null && load is null) continue;
+            if (save is null || load is null)
+            {
+                notes.Add(
+                    $"{saveName}/{loadName}: only " +
+                    $"{(save is null ? loadName : saveName)} " +
+                    "exists; a lone method cannot round-trip");
+                continue;
+            }
+            var saveAttempts = Attempts(save, out var saveWhy);
+            var loadAttempts = Attempts(load, out var loadWhy);
+            if (saveAttempts is null || loadAttempts is null)
+            {
+                notes.Add(
+                    $"{saveName}/{loadName}: rejected (" +
+                    string.Join("; ", new[]
+                    {
+                        saveAttempts is null
+                            ? $"{saveName}: {saveWhy}" : null,
+                        loadAttempts is null
+                            ? $"{loadName}: {loadWhy}" : null,
+                    }.Where(x => x is not null)) + ")");
+                continue;
+            }
             result.Add(new VendorCaptureCandidate(
                 save.Name, save.DispId, saveAttempts,
                 load.Name, load.DispId, loadAttempts));
         }
+        if (result.Count == 0 && notes.Count == 0)
+            notes.Add(
+                "no known save/load pair (Write/Read, " +
+                "SaveToFile/LoadFromFile, ...) among " +
+                coclass.Meths.Count + " method(s): " +
+                string.Join(", ", coclass.Meths
+                    .Where(m => m.Name.Contains("Save",
+                        StringComparison.OrdinalIgnoreCase) ||
+                        m.Name.Contains("Write",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        m.Name.Contains("Load",
+                            StringComparison.OrdinalIgnoreCase) ||
+                        m.Name.Contains("Read",
+                            StringComparison.OrdinalIgnoreCase))
+                    .Select(m => m.Name).Take(12)));
+        diagnostics = notes;
         return result;
     }
 
@@ -75,12 +122,20 @@ public static class VendorStateDiscovery
     /// format first); capped so a pathological signature
     /// cannot fan out.</summary>
     internal static IReadOnlyList<IReadOnlyList<VendorArg>>?
-        Attempts(AxMethod method)
+        Attempts(AxMethod method) => Attempts(method, out _);
+
+    internal static IReadOnlyList<IReadOnlyList<VendorArg>>?
+        Attempts(AxMethod method, out string? rejection)
     {
+        rejection = null;
         if (method.ReturnType.IsArray ||
             method.ReturnType.Kind is AxVarType.Dispatch
                 or AxVarType.Unknown or AxVarType.String)
+        {
+            rejection = "return type " +
+                method.ReturnType.Kind + " is not void/bool/numeric";
             return null;
+        }
         var parameters = method.Params;
         var fileIndex = -1;
         for (var i = 0; i < parameters.Count; i++)
@@ -90,13 +145,27 @@ public static class VendorStateDiscovery
                 p.Type.ByRef ||
                 p.Type.Kind is AxVarType.Dispatch
                     or AxVarType.Unknown or AxVarType.Empty)
+            {
+                rejection = $"parameter '{p.Name}' (" +
+                    (p.IsParamArray ? "ParamArray" :
+                     p.Type.IsArray ? "array" :
+                     p.Type.ByRef ? "ByRef" :
+                     p.Type.Kind.ToString()) +
+                    ") cannot be filled in safely";
                 return null;
+            }
             if (p.Type.Kind == AxVarType.String &&
                 fileIndex < 0 &&
                 (IsFileNameParameter(p.Name) || i == 0))
                 fileIndex = i;
         }
-        if (fileIndex < 0) return null;
+        if (fileIndex < 0)
+        {
+            rejection = "no filename string parameter (" +
+                string.Join(", ", parameters.Select(p =>
+                    $"{p.Name} As {p.Type.Kind}")) + ")";
+            return null;
+        }
 
         // Per-parameter candidate values; cartesian product,
         // first attempt = first value of every parameter.
