@@ -764,7 +764,13 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   호출하던 것이었다. IPersistStream/StreamInit/Storage/
   File/PropertyBag와 IPicture 6개를 평탄화했고, ComImport에
   관리 베이스가 있으면 IdeCheck가 실패한다. 실제 Save
-  경로는 Windows 재확인 대기다.)
+  경로는 Windows 재확인 대기다. 같은 날 F1Book 내부 편집
+  진입에서 빈 MouseIcon(PICTYPE_NONE, 핸들 0)에 대한
+  IPicture.SaveAsFile이 ExecutionEngineException으로
+  fault해, SaveAsFile 전에 타입/핸들을 확인해 빈 그림은
+  캡처를 건너뛰고, AccessViolation이 나면 그 호스트의
+  그림 캡처를 영구 비활성화하게 했다. 이 역시 Windows
+  재확인 대기다.)
   (VB7 속성 가방 형식의 .frx 블롭은 타입 있는 대입으로 풀린다.
   Picture 등 불투명 블롭은 문서화된 제한으로 주석이 남는다).
   디자이너 캔버스도 모델이 있고 등록돼 있고 비트수가 맞으면

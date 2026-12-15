@@ -445,7 +445,14 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       저장·재열람 후에도 남는지, Output persist: 줄에
       실제 Save 성공(인터페이스/바이트)이 찍히는지 재확인.
       그래도 fault하면 브레드크럼 마지막 줄과 persist:
-      줄을 알려줄 것)
+      줄을 알려줄 것. 2026-12-15 후속: 평탄화 후에도
+      F1Book 내부 편집 진입에서 ExecutionEngineException
+      재발, 브레드크럼 마지막 줄
+      `IPicture.SaveAsFile('MouseIcon')` — 빈 그림
+      (PICTYPE_NONE/핸들 0) 캡처를 건너뛰는 가드와 호스트
+      단위 차단 추가. F1Book 내부 편집 진입이 예외 없이
+      되는지 재확인, 그래도 fault하면 브레드크럼 마지막
+      줄(GetType/GetHandle/SaveAsFile)을 알려줄 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX
