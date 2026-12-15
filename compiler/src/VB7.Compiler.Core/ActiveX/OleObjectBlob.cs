@@ -84,6 +84,113 @@ static class OleObjectBlob
         return null;
     }
 
+    // ---- vendor save-to-file state (2026-12-15) -------------------
+    // F1Book's in-process IPersistStream Save faults with
+    // ExecutionEngineException in every form (stream, raw
+    // OleSaveToStream, AxHost OcxState getter) and its property
+    // bag does not carry cell data, so internal-edit changes
+    // were lost on save/close/reopen. Sheet controls expose
+    // their own document persistence as dispatch methods
+    // (F1Book Write/Read, fpSpread SaveToFile/LoadFromFile);
+    // VendorStateDiscovery finds such a pair in the type
+    // library, the designer captures through it to a temp
+    // file, and the bytes ride in the .frx OleObjectBlob
+    // tagged 'V' with the method names + load argument
+    // attempts, so restore (designer reopen AND generated
+    // runtime code, both via VbAxHost.LoadOcxBlob) needs no
+    // type-library model.
+
+    /// <summary>Wrap vendor save-to-file bytes + restore
+    /// recipe for .frx storage.</summary>
+    public static byte[] WrapVendorState(VendorStateBlob state)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(TagMagic);
+            writer.Write((byte)'V');
+            writer.Write(state.SaveMethod);
+            writer.Write(state.LoadMethod);
+            writer.Write(state.FileName);
+            writer.Write(state.LoadAttempts.Count);
+            foreach (var attempt in state.LoadAttempts)
+            {
+                writer.Write(attempt.Count);
+                foreach (var arg in attempt)
+                {
+                    writer.Write(arg.Kind);
+                    writer.Write(arg.IntValue);
+                    writer.Write(arg.BoolValue);
+                    writer.Write(arg.TextValue ?? "");
+                    writer.Write(arg.RealValue);
+                    writer.Write(arg.VtHint);
+                }
+            }
+            writer.Write(state.Payload.Length);
+            writer.Write(state.Payload);
+        }
+        return stream.ToArray();
+    }
+
+    /// <summary>Unwrap vendor save-to-file state; null when
+    /// the blob is not VB7-tagged vendor state (or is
+    /// truncated/corrupt — never throws).</summary>
+    public static VendorStateBlob? UnwrapVendorState(byte[] slice)
+    {
+        foreach (var candidate in Candidates(slice))
+        {
+            if (candidate.Length <= TagMagic.Length + 1 ||
+                !candidate.AsSpan(0, TagMagic.Length)
+                    .SequenceEqual(TagMagic) ||
+                candidate[TagMagic.Length] != (byte)'V')
+                continue;
+            try
+            {
+                using var stream = new MemoryStream(candidate,
+                    TagMagic.Length + 1,
+                    candidate.Length - TagMagic.Length - 1);
+                using var reader = new BinaryReader(stream);
+                var save = reader.ReadString();
+                var load = reader.ReadString();
+                var fileName = reader.ReadString();
+                var attemptCount = reader.ReadInt32();
+                if (attemptCount is < 0 or > 64) return null;
+                var attempts =
+                    new List<IReadOnlyList<VendorArg>>();
+                for (var i = 0; i < attemptCount; i++)
+                {
+                    var argCount = reader.ReadInt32();
+                    if (argCount is < 0 or > 32) return null;
+                    var args = new List<VendorArg>();
+                    for (var j = 0; j < argCount; j++)
+                        args.Add(new VendorArg(
+                            reader.ReadInt32(),
+                            reader.ReadInt64(),
+                            reader.ReadBoolean(),
+                            reader.ReadString(),
+                            reader.ReadDouble(),
+                            reader.ReadInt32()));
+                    attempts.Add(args);
+                }
+                var payloadLength = reader.ReadInt32();
+                if (payloadLength < 0 ||
+                    payloadLength > stream.Length - stream.Position)
+                    return null;
+                var payload = reader.ReadBytes(payloadLength);
+                if (payload.Length != payloadLength) return null;
+                return new VendorStateBlob(save, load, fileName,
+                    attempts, payload);
+            }
+            catch (Exception ex)
+                when (ex is IOException or FormatException
+                          or ArgumentException)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
     /// <summary>Short content fingerprint for Output-log
     /// comparison of entry/exit/stored blobs (FNV-1a; identity
     /// check only, not security).</summary>
