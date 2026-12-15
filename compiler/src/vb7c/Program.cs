@@ -426,8 +426,10 @@ static void GenerateSetupPackage(ProjectInputs project,
         $"{result.PayloadBytes:N0} bytes in " +
         $"{result.PayloadFileCount} payload file(s), " +
         $"{components.Count} OCX/COM component(s) to register");
-    Console.WriteLine("setup:     run install.bat in that folder " +
-        "on the target PC (admin rights requested automatically)");
+    Console.WriteLine(result.SetupExePath is not null
+        ? $"setup:     {result.SetupExePath} (single-file installer)"
+        : "setup:     run install.bat in that folder " +
+          "on the target PC (admin rights requested automatically)");
 }
 
 /// <summary>Locate an OCX/COM reference file: stored path first,
