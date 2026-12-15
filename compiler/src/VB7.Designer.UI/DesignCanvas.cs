@@ -124,6 +124,16 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         _ocxReloadPersisted = new();
     private OcxPropertySnapshot? _internalEditSnapshot;
     private bool _rebuildDeferredWhileEditing;
+    // OCX controls whose live state was edited (internal edit
+    // / property page) but whose exit capture did not prove a
+    // stored blob change. Save All re-captures these (and any
+    // live-dirty control) before writing files, so persistence
+    // does not depend on the Esc-exit capture alone
+    // (2026-12-15: edit -> Save All -> close -> reopen lost
+    // the edit; capture only ran on exit, and a bag-only or
+    // failed exit capture was never retried).
+    private readonly HashSet<FrmControl> _ocxCapturePending =
+        new();
 
     /// <summary>Display DPI scale (1.0 = 96 DPI). Handle/band sizes
     /// are constant physical size: they scale with DPI, not zoom.</summary>
@@ -248,8 +258,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // vendor file does not carry are not lost.
         if (_session.ActiveXInfoFor(control) is { } model)
         {
-            var candidates =
-                VendorStateDiscovery.Discover(model.CoClass);
+            var candidates = VendorStateDiscovery.Discover(
+                model.CoClass, out var discoveryNotes);
+            foreach (var note in discoveryNotes)
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): vendor discovery: " +
+                    note);
             if (candidates.Count > 0)
             {
                 LogOcx(
@@ -276,7 +291,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 LogOcx(
                     $"ActiveX: {control.Name} persist " +
                     $"capture ({phase}): no vendor " +
-                    "save/load method pair in type library");
+                    "save/load method pair in type library " +
+                    "(see vendor discovery lines above)");
         }
         // AxHost.OcxState capture was tried 2026-12-15 (the
         // VS designer path, after the load-before-create
@@ -427,14 +443,18 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// never a placeholder swap (fpSpread font-dialog
     /// regression, 2026-12-14).</summary>
     private void SyncOcxFromLive(FrmControl control, VbAxHost host,
-        OcxPropertySnapshot? snapshot)
+        OcxPropertySnapshot? snapshot, string phase = "exit")
     {
         try
         {
             var result = _session.SyncOcxProperties(control,
                 property => ReadLiveOcxValue(host, property),
-                () => CaptureLiveOcxBlob(control, host, "exit"),
+                () => CaptureLiveOcxBlob(control, host, phase),
                 snapshot);
+            if (result.BlobChanged)
+                _ocxCapturePending.Remove(control);
+            else
+                _ocxCapturePending.Add(control);
             // The model blob now matches the live host (or the
             // capture failed and the live host is the only copy):
             // record its fingerprint so the rebuild this sync
@@ -471,6 +491,74 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             LogOcx(
                 $"ActiveX: {control.Name} read-back sync " +
                 $"failed: {ex.Message.Split('\n')[0]}");
+        }
+    }
+
+    /// <summary>Capture live OCX state before Save All /
+    /// build / close writes files. If internal edit is still
+    /// active, exit it first (its exit sync captures); then
+    /// blob-only re-capture every control whose exit capture
+    /// did not prove a stored change or that reported live
+    /// changes. Every step logs to Output so a lost edit can
+    /// be traced: discovery verdict, capture attempts, stored
+    /// fingerprint, document dirty.</summary>
+    public void CaptureLiveOcxStateForSave()
+    {
+        if (_internalEdit.IsEditing)
+        {
+            LogOcx("ActiveX: save requested during internal " +
+                "edit; exiting internal edit to capture state");
+            ExitOcxInternalEdit(OcxInternalEditExit.SaveRequested);
+        }
+        var targets = _visuals
+            .Where(kv => kv.Value is VbAxHost &&
+                (_ocxCapturePending.Contains(kv.Key) ||
+                 _session.IsOcxLiveDirty(kv.Key)))
+            .Select(kv => (Control: kv.Key,
+                           Host: (VbAxHost)kv.Value))
+            .ToList();
+        if (targets.Count == 0)
+        {
+            LogOcx("ActiveX: save capture: no OCX control " +
+                "with uncaptured live state");
+            return;
+        }
+        foreach (var (control, host) in targets)
+        {
+            try
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} save capture " +
+                    $"starting (stored blob " +
+                    $"{StoredBlobFingerprint(control)}, " +
+                    $"liveDirty=" +
+                    $"{_session.IsOcxLiveDirty(control)})");
+                var result = _session.CaptureOcxBlobOnly(
+                    control,
+                    () => CaptureLiveOcxBlob(control, host,
+                        "save"));
+                if (result.BlobChanged)
+                    _ocxCapturePending.Remove(control);
+                _ocxHostBlobFingerprint[host] =
+                    StoredBlobFingerprint(control);
+                LogOcx(
+                    $"ActiveX: {control.Name} save capture " +
+                    $"done: blobChanged={result.BlobChanged}, " +
+                    $"stored blob " +
+                    $"{StoredBlobFingerprint(control)}, " +
+                    $"document dirty={_session.IsDirty}");
+                foreach (var line in result.Diagnostics)
+                    LogOcx("ActiveX: " + line);
+            }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} save capture " +
+                    $"failed: {ex.GetType().Name}: " +
+                    ex.Message.Split('\n')[0] +
+                    " (save continues; live host preserved)");
+            }
         }
     }
 
@@ -2885,7 +2973,24 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 else if (property.Name.Equals("OleObjectBlob",
                              StringComparison.OrdinalIgnoreCase))
                 {
+                    var vendor =
+                        OleObjectBlob.UnwrapVendorState(blob);
+                    LogOcx(
+                        $"ActiveX: {control.Name} restore " +
+                        $"stored OleObjectBlob " +
+                        OleObjectBlob.Fingerprint(blob) +
+                        (vendor is not null
+                            ? $"; vendor state via " +
+                              $"{vendor.SaveMethod}/" +
+                              $"{vendor.LoadMethod} " +
+                              $"({vendor.FileName}, " +
+                              $"{vendor.Payload.Length} bytes)"
+                            : "; not vendor-tagged state"));
                     host.LoadOcxBlob(blob);
+                    LogOcx(
+                        $"ActiveX: {control.Name} restore " +
+                        "queued/applied (see persist: lines " +
+                        "for the load attempts)");
                 }
                 else
                 {
