@@ -777,22 +777,44 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
                    new byte[] { 0xEF, 0xBB, 0xBF }),
             "install.ps1 has UTF-8 BOM");
 
-        // Single-file setup.exe inputs always generated; the exe
-        // itself needs Windows IExpress (absent on this host).
-        foreach (var name in new[] { "setup-payload.zip",
-                     "bootstrap.ps1", "setup.sed" })
-            Assert(File.Exists(Path.Combine(setupDir, name)),
-                $"setup contains {name}");
-        Assert(File.ReadAllText(Path.Combine(setupDir, "setup.sed"))
-                .Contains("FILE0=setup-payload.zip") &&
-               File.ReadAllText(Path.Combine(setupDir, "bootstrap.ps1"))
-                .Contains("Expand-Archive"),
-            "IExpress sed + bootstrap unpack and install");
-        if (!OperatingSystem.IsWindows())
-            Assert(result.SetupExePath is null &&
-                   result.Warnings.Any(w =>
-                       w.Contains("IExpress is Windows-only")),
-                "non-Windows: folder package + honest warning");
+        // Single-file setup.exe: C# bootstrap with the package
+        // zip embedded, published self-contained single-file
+        // (no IExpress). Cross-publish works on this host too,
+        // so the exe itself is asserted, not just its inputs.
+        Assert(SetupPackage.BootstrapSource.Contains(
+                   "VB7.SetupPayload.zip") &&
+               SetupPackage.BootstrapSource.Contains("runas") &&
+               SetupPackage.BootstrapSource.Contains("install.ps1"),
+            "bootstrap elevates, extracts, runs install.ps1");
+        Assert(SetupPackage.BootstrapProjectXml(app).Contains(
+                   "<PublishSingleFile>true</PublishSingleFile>") &&
+               SetupPackage.BootstrapProjectXml(app).Contains(
+                   "<SelfContained>true</SelfContained>") &&
+               SetupPackage.BootstrapProjectXml(app).Contains(
+                   "VB7.SetupPayload.zip"),
+            "bootstrap project: self-contained single file, " +
+            "payload embedded");
+        Assert(!File.Exists(Path.Combine(setupDir, "setup.sed")) &&
+               !File.Exists(Path.Combine(setupDir,
+                   "bootstrap.ps1")) &&
+               !File.Exists(Path.Combine(setupDir,
+                   "setup-payload.zip")),
+            "no IExpress artifacts in the package");
+        Assert(result.SetupExePath is not null &&
+               File.Exists(result.SetupExePath) &&
+               new FileInfo(result.SetupExePath).Length > 1_000_000,
+            "setup.exe built (self-contained bootstrap + payload)" +
+            (result.SetupExePath is null
+                ? ": " + string.Join("; ", result.Warnings) : ""));
+        if (result.SetupExePath is not null)
+        {
+            var exeBytes = File.ReadAllBytes(result.SetupExePath);
+            Assert(exeBytes[0] == (byte)'M' &&
+                   exeBytes[1] == (byte)'Z' &&
+                   PeBitness.ReadFile(result.SetupExePath) ==
+                       AxBitness.X86,
+                "setup.exe is a win-x86 PE matching the app");
+        }
 
         var uninstall = File.ReadAllText(
             Path.Combine(setupDir, "uninstall.ps1"));
