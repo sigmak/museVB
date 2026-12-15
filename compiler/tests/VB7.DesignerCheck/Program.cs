@@ -3291,16 +3291,19 @@ Check("ocx internal edit mode state machine", () =>
     Assert(ran.SequenceEqual(new[] { "edit" }),
         "dispatch routes internal edit");
     // Activation sequence (F1Book 2026-12-14: pass-through
-    // alone = scrollbar only, cells dead): enter takes a
+    // alone = scrollbar only, cells dead; 2026-12-15: still
+    // scrollbar-only with UserMode=False): enter takes a
     // scalar-only snapshot first (no blob Save — Save faults
-    // while UI-activated, 2026-12-15), then in-place + UI
-    // activate, UIDead=false, release capture, focus OCX
-    // window; exit UI-deactivates, UIDead=true, and only
-    // then captures persisted state deactivated.
+    // while UI-activated), flips ambient UserMode=True,
+    // then in-place + UI activate, UIDead=false, release
+    // capture, focus OCX window; exit UI-deactivates,
+    // UIDead=true, captures persisted state deactivated
+    // (UserMode still True), then restores UserMode=False.
     Assert(OcxInternalEditActivation.Plan(entering: true)
             .SequenceEqual(new[]
             {
                 OcxInternalEditStep.ScalarSnapshot,
+                OcxInternalEditStep.NotifyUserModeOn,
                 OcxInternalEditStep.InPlaceActivate,
                 OcxInternalEditStep.UiActivate,
                 OcxInternalEditStep.NotifyUiDead,
@@ -3313,14 +3316,19 @@ Check("ocx internal edit mode state machine", () =>
                 OcxInternalEditStep.UiDeactivate,
                 OcxInternalEditStep.NotifyUiDead,
                 OcxInternalEditStep.CaptureAfterDeactivate,
+                OcxInternalEditStep.RestoreUserMode,
             }), "exit deactivation-then-capture sequence");
     Assert(OcxInternalEditActivation.OleVerbInPlaceActivate == -5 &&
            OcxInternalEditActivation.OleVerbUiActivate == -4 &&
-           OcxInternalEditActivation.AmbientUiDeadDispId == -710,
-        "OLE verb / UIDead constants");
+           OcxInternalEditActivation.AmbientUiDeadDispId == -710 &&
+           OcxInternalEditActivation.AmbientUserModeDispId == -709,
+        "OLE verb / ambient constants");
     Assert(!OcxInternalEditActivation.UiDeadWhile(editing: true) &&
            OcxInternalEditActivation.UiDeadWhile(editing: false),
         "UIDead live while editing");
+    Assert(OcxInternalEditActivation.UserModeWhile(editing: true) &&
+           !OcxInternalEditActivation.UserModeWhile(editing: false),
+        "UserMode true only while internal-editing");
 });
 
 Check("OCX verb mapping: menu verbs kept, actions dropped", () =>

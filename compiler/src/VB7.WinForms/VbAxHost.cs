@@ -427,6 +427,13 @@ public class VbAxHost : AxHost, IVbControl
     private int _suppressNotifyDepth;
     private bool _inNotifyDispatch;
     private bool _designSitePending;
+    // True once the designer sited this host
+    // (AmbientUserMode=false). Internal edit flips ambient
+    // UserMode to True temporarily; the host is still a
+    // designer host, so activation failure must keep the
+    // strict design-time contract, not degrade to the
+    // runtime placeholder.
+    private bool _isDesignerHost;
     private Control? _ambientParent;
     // Runtime activation-failure degrade state (see header).
     private bool _activationFailed;
@@ -656,8 +663,8 @@ public class VbAxHost : AxHost, IVbControl
         public override string ToString() => "<missing OCX>";
     }
 
-    private bool IsDesignTime => !_ambientUserMode ||
-        Site is { DesignMode: true };
+    private bool IsDesignTime => _isDesignerHost ||
+        !_ambientUserMode || Site is { DesignMode: true };
 
     /// <summary>The underlying OCX object, created on demand.
     /// Design time: throws InvalidOperationException with the
@@ -2037,10 +2044,12 @@ public class VbAxHost : AxHost, IVbControl
 
     /// <summary>UI-deactivate the OCX unconditionally and
     /// return it to plain design state: IOleInPlaceObject.
-    /// UIDeactivate + ambient UIDead=True, ambient UserMode
-    /// left False (VB6 design mode — it is never flipped to
-    /// True for internal edit or for capture; Save is
-    /// design-time persistence). The designer calls this
+    /// UIDeactivate + ambient UIDead=True. Ambient UserMode
+    /// is deliberately LEFT as internal edit set it (True):
+    /// the exit capture runs next, still in user mode, and
+    /// RestoreDesignAmbientUserMode flips it back to False
+    /// only after the capture (see SetOcxInternalEditActive).
+    /// The designer calls this
     /// BEFORE any exit/close persisted-state capture:
     /// F1Book's IPersistStream Save faults with
     /// ExecutionEngineException while UI-activated
@@ -2074,11 +2083,17 @@ public class VbAxHost : AxHost, IVbControl
                         "still attempted deactivated.");
                 }
             }
-            // Design state for capture: UserMode=False. Only
-            // touch it when something flipped it (the setter
-            // notifies); the designer sets it false at siting
-            // and internal edit never changes it.
-            if (_ambientUserMode) AmbientUserMode = false;
+            // UserMode stays True through the exit capture:
+            // F1Book's Save faulted even after UIDeactivate
+            // when the whole edit ran in design mode
+            // (2026-12-15 Esc exit, OleSaveToStream
+            // ExecutionEngineException) — the control was
+            // UI-activated in a mode where its cells are
+            // dead, so its internal state was never a
+            // coherent user-mode workbook. Capture in the
+            // mode the edit ran in; the designer restores
+            // UserMode=False after sync
+            // (RestoreDesignAmbientUserMode).
             Crumb("IOleControl.OnAmbientPropertyChange" +
                 $"({AmbientDispId.UiDead}) [deactivate]");
             NotifyAmbientPropertyChange(AmbientDispId.UiDead);
@@ -2094,6 +2109,21 @@ public class VbAxHost : AxHost, IVbControl
         return ok;
     }
 
+    /// <summary>Restore ambient UserMode=False after an
+    /// internal-edit exit capture (or entry rollback):
+    /// internal edit flips it True so the sheet accepts
+    /// cell input, the exit capture runs deactivated but
+    /// still in user mode, and only then does the host
+    /// return to plain design state. No-op at run time
+    /// (never a designer host) and when already False.
+    /// Notifies -709 via the setter.</summary>
+    public void RestoreDesignAmbientUserMode()
+    {
+        if (!_isDesignerHost || !_ambientUserMode) return;
+        Crumb("AmbientUserMode=false [restore design]");
+        AmbientUserMode = false;
+    }
+
     /// <summary>Design-time internal edit activation (F1Book
     /// 2026-12-14: mouse pass-through alone left cells/header/
     /// sheet tabs dead, only the scrollbar worked). A sheet OCX
@@ -2106,20 +2136,46 @@ public class VbAxHost : AxHost, IVbControl
     /// DeactivateOcxUi (UIDeactivate + UIDead=true), which
     /// the designer runs BEFORE the exit persisted-state
     /// capture — Save faults while UI-activated (F1Book
-    /// 2026-12-15). Ambient UserMode stays False throughout
-    /// (design mode). Step order is
+    /// 2026-12-15). Ambient UserMode is flipped to True
+    /// BEFORE activation and restored to False only AFTER
+    /// the exit capture: with UserMode=False the sheet's
+    /// cells/header/sheet tabs stay dead even UI-activated
+    /// (only the scrollbar child window worked, F1Book
+    /// 2026-12-15) — design mode is exactly the ambient
+    /// answer that tells a sheet OCX not to accept cell
+    /// input. VB6's container answers UserMode=False on
+    /// the form but the control's own designer verb is how
+    /// cells were edited there; our in-place internal edit
+    /// needs the user-mode answer while it lasts. Step
+    /// order is
     /// OcxInternalEditActivation (Designer.Core, tested);
     /// failures are diagnostics, never designer crashes.
     /// Returns true when the full sequence succeeded.</summary>
     public bool SetOcxInternalEditActive(bool active)
     {
-        if (!active) return DeactivateOcxUi();
+        if (!active)
+        {
+            var deactivated = DeactivateOcxUi();
+            RestoreDesignAmbientUserMode();
+            return deactivated;
+        }
         if (_internalEditActive) return true;
         var ok = true;
         try
         {
             Crumb($"SetOcxInternalEditActive({active}) -> EnsureOcx");
             var ocx = EnsureOcx();
+            // User mode BEFORE in-place/UI activation: the
+            // control decides at activation whether its
+            // client area accepts cell input, and ambient
+            // UserMode=False answers "design time, no
+            // editing" (F1Book cells dead, scrollbar only).
+            // The setter toggles the design site's
+            // DesignMode (AxHost's ambient answer) and
+            // notifies -709; exit restores False after the
+            // persisted-state capture.
+            Crumb("AmbientUserMode=true [internal edit]");
+            AmbientUserMode = true;
             {
                 if (ocx is IOleObject oleObject)
                 {
@@ -2376,12 +2432,17 @@ public class VbAxHost : AxHost, IVbControl
         VbAxSiteContract.DefaultMessageReflect;
 
     /// <summary>Ambient UserMode: false in the designer, true at
-    /// run time. AxHost's site answers this from
-    /// Site.DesignMode, so false also installs our design site
-    /// (deferred until parented — setting Site makes AxHost
-    /// create the OCX, and unsited creation is what fpSpread
-    /// refuses) and true removes it again. Changing it notifies
-    /// the control (-709).</summary>
+    /// run time — and true TEMPORARILY during design-time
+    /// internal edit, so a sheet OCX accepts cell input
+    /// in place (F1Book 2026-12-15). AxHost's site answers
+    /// this from Site.DesignMode, so false installs our
+    /// design site (deferred until parented — setting Site
+    /// makes AxHost create the OCX, and unsited creation is
+    /// what fpSpread refuses) and a later flip toggles that
+    /// site's DesignMode in place instead of removing the
+    /// site (removing it mid-life risks AxHost teardown;
+    /// the site object and its Name stay put). Changing it
+    /// notifies the control (-709).</summary>
     public bool AmbientUserMode
     {
         get => _ambientUserMode;
@@ -2389,11 +2450,14 @@ public class VbAxHost : AxHost, IVbControl
         {
             if (_ambientUserMode == value) return;
             _ambientUserMode = value;
-            if (value)
+            if (!value) _isDesignerHost = true;
+            if (Site is VbAxDesignSite designSite)
             {
                 _designSitePending = false;
-                if (Site is VbAxDesignSite) Site = null;
+                designSite.DesignMode = !value;
             }
+            else if (value)
+                _designSitePending = false;
             else if (Parent is not null)
                 ApplyDesignSite();
             else
@@ -2566,6 +2630,11 @@ public class VbAxHost : AxHost, IVbControl
     private void ApplyDesignSite()
     {
         _designSitePending = false;
+        if (Site is VbAxDesignSite own)
+        {
+            own.DesignMode = true;
+            return;
+        }
         // Never overwrite a foreign site (a real WinForms
         // designer sited us already; its DesignMode answer is
         // authoritative).
@@ -2608,7 +2677,10 @@ public class VbAxHost : AxHost, IVbControl
 
         public System.ComponentModel.IComponent Component { get; }
         public System.ComponentModel.IContainer? Container => null;
-        public bool DesignMode => true;
+        // Mutable: internal edit flips ambient UserMode by
+        // toggling this (AxHost answers UserMode from
+        // Site.DesignMode) without unsiting the control.
+        public bool DesignMode { get; internal set; } = true;
         public string? Name { get; set; }
         public object? GetService(Type serviceType) => null;
     }
