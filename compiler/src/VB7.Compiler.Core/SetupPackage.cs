@@ -205,118 +205,303 @@ public static class SetupPackage
             ReadmeText(app, components), bom: true);
 
         // Single-file setup.exe (user request 2026-12-16: a
-        // folder of scripts is not what "setup" means). Windows
-        // ships IExpress (iexpress.exe) on every install, so no
-        // external tool is needed on the build PC either: zip
-        // the whole package, let IExpress wrap zip + bootstrap
-        // into a self-extracting <Name>-Setup.exe that unpacks
-        // to temp and runs the same install.ps1. On a non-Windows
-        // build host (or if IExpress fails) the folder package
-        // remains and a warning says why there is no exe.
+        // folder of scripts is not what "setup" means; IExpress
+        // was tried first and rejected — SED errors on the
+        // user's PC and a 1990s tool). Modern form: a small C#
+        // bootstrap with the whole package zip embedded as a
+        // manifest resource, published self-contained +
+        // single-file + trimmed + compressed (~11MB measured
+        // win-x64, ~10MB win-x86, plus payload), so the target
+        // PC needs no .NET at all to run the installer. It
+        // elevates, unpacks to temp, and runs the same
+        // install.ps1 (OCX registration identical to the folder
+        // form). Building it needs the .NET SDK on the build PC
+        // (already required for non-default deployments; first
+        // publish may download the runtime pack from NuGet).
+        // If publish is unavailable/fails, the folder package
+        // remains complete and a warning says why.
         var setupExe = TryBuildSetupExe(setupDir, app, warnings);
 
         return new SetupPackageResult(setupDir, payloadFiles.Count,
             payloadBytes, warnings, setupExe);
     }
 
-    /// <summary>Bootstrap run by the self-extracting setup.exe:
-    /// unpack setup-payload.zip beside itself into a temp folder
-    /// and run the real install.ps1 from there (it self-elevates
-    /// and registers OCX files exactly as the folder form).</summary>
-    internal const string BootstrapScript = """
-        $ErrorActionPreference = 'Stop'
-        $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-        $target = Join-Path $env:TEMP ('vb7-setup-' + [Guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Force -Path $target | Out-Null
-        Expand-Archive -LiteralPath (Join-Path $here 'setup-payload.zip') -DestinationPath $target -Force
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'install.ps1') @args
-        exit $LASTEXITCODE
+    /// <summary>Bootstrap program compiled into setup.exe.
+    /// Pure text (headless-testable): elevate, extract the
+    /// embedded package zip to temp, run install.ps1 with the
+    /// caller's arguments, forward its exit code.</summary>
+    public const string BootstrapSource = """
+        using System;
+        using System.Diagnostics;
+        using System.IO;
+        using System.IO.Compression;
+        using System.Reflection;
+        using System.Security.Principal;
+
+        internal static class Program
+        {
+            private static int Main(string[] args)
+            {
+                try
+                {
+                    // Elevate first: Program Files, regsvr32 and
+                    // the HKLM uninstall entry need admin.
+                    // install.ps1 also self-elevates as a backstop.
+                    using (var identity = WindowsIdentity.GetCurrent())
+                    {
+                        var principal = new WindowsPrincipal(identity);
+                        if (!principal.IsInRole(
+                                WindowsBuiltInRole.Administrator))
+                        {
+                            var self = Environment.ProcessPath;
+                            if (self == null) return 1;
+                            var psi = new ProcessStartInfo(self)
+                            {
+                                UseShellExecute = true,
+                                Verb = "runas",
+                            };
+                            foreach (var arg in args)
+                                psi.ArgumentList.Add(arg);
+                            try
+                            {
+                                using var elevated =
+                                    Process.Start(psi);
+                                if (elevated == null) return 1;
+                                elevated.WaitForExit();
+                                return elevated.ExitCode;
+                            }
+                            catch (System.ComponentModel
+                                       .Win32Exception)
+                            {
+                                Console.Error.WriteLine(
+                                    "관리자 권한이 필요합니다.");
+                                return 1;
+                            }
+                        }
+                    }
+
+                    var target = Path.Combine(Path.GetTempPath(),
+                        "vb7-setup-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(target);
+                    using (var zipStream = Assembly
+                               .GetExecutingAssembly()
+                               .GetManifestResourceStream(
+                                   "VB7.SetupPayload.zip"))
+                    {
+                        if (zipStream == null)
+                        {
+                            Console.Error.WriteLine(
+                                "설치 데이터가 손상되었습니다.");
+                            return 1;
+                        }
+                        using var archive =
+                            new ZipArchive(zipStream);
+                        archive.ExtractToDirectory(target);
+                    }
+
+                    var install = new ProcessStartInfo(
+                        "powershell.exe")
+                    {
+                        UseShellExecute = false,
+                    };
+                    install.ArgumentList.Add("-NoProfile");
+                    install.ArgumentList.Add("-ExecutionPolicy");
+                    install.ArgumentList.Add("Bypass");
+                    install.ArgumentList.Add("-File");
+                    install.ArgumentList.Add(
+                        Path.Combine(target, "install.ps1"));
+                    foreach (var arg in args)
+                        install.ArgumentList.Add(arg);
+                    using var process = Process.Start(install);
+                    if (process == null) return 1;
+                    process.WaitForExit();
+                    return process.ExitCode;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    return 1;
+                }
+            }
+        }
         """;
 
-    /// <summary>IExpress .sed for the self-extracting exe.
-    /// Pure text (headless-testable); file list is the zip +
-    /// bootstrap only, so payload subfolders ride inside the zip
-    /// (IExpress itself extracts flat).</summary>
-    public static string IExpressSed(string setupDir, string exePath)
+    /// <summary>Temporary SDK project for the bootstrap:
+    /// self-contained single file, trimmed + compressed, payload
+    /// zip embedded. Pure text (headless-testable).</summary>
+    public static string BootstrapProjectXml(SetupAppInfo app)
     {
-        var dir = setupDir.TrimEnd('\\', '/');
-        return "[Version]\r\nClass=IEXPRESS\r\nSEDVersion=3\r\n" +
-            "[Options]\r\nPackagePurpose=InstallApp\r\n" +
-            "ShowInstallProgramWindow=1\r\nHideExtractAnimation=1\r\n" +
-            "UseLongFileName=1\r\nInsideCompressed=0\r\nCAB_FixedSize=0\r\n" +
-            "CAB_ResvCodeSigning=0\r\nRebootMode=N\r\nInstallPrompt=\r\n" +
-            "DisplayLicense=\r\nFinishMessage=\r\n" +
-            $"TargetName={exePath}\r\n" +
-            "FriendlyName=VB7 Setup\r\n" +
-            "AppLaunched=powershell.exe -NoProfile -ExecutionPolicy Bypass -File bootstrap.ps1\r\n" +
-            "PostInstallCmd=<None>\r\nAdminQuietInstCmd=\r\n" +
-            "UserQuietInstCmd=\r\nSourceFiles=SourceFiles\r\n" +
-            "[SourceFiles]\r\nSourceFiles0=" + dir + "\\\r\n" +
-            "[SourceFiles0]\r\n%FILE0%=\r\n%FILE1%=\r\n" +
-            "[Strings]\r\nFILE0=setup-payload.zip\r\n" +
-            "FILE1=bootstrap.ps1\r\n";
+        string Escape(string value) => value
+            .Replace("&", "&amp;").Replace("<", "&lt;")
+            .Replace(">", "&gt;");
+        var version = Version.TryParse(app.Version, out var parsed)
+            ? parsed.ToString() : "1.0.0.0";
+        return $"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net10.0</TargetFramework>
+            <AssemblyName>VB7Setup</AssemblyName>
+            <RootNamespace>VB7.Setup</RootNamespace>
+            <ImplicitUsings>disable</ImplicitUsings>
+            <Nullable>enable</Nullable>
+            <PublishSingleFile>true</PublishSingleFile>
+            <SelfContained>true</SelfContained>
+            <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+            <PublishTrimmed>true</PublishTrimmed>
+            <InvariantGlobalization>true</InvariantGlobalization>
+            <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+            <DebugType>none</DebugType>
+            <ApplicationIcon>app.ico</ApplicationIcon>
+            <Company>{Escape(app.Company ?? "")}</Company>
+            <Product>{Escape(app.Name)} Setup</Product>
+            <AssemblyTitle>{Escape(app.Name)} Setup</AssemblyTitle>
+            <FileVersion>{version}</FileVersion>
+            <AssemblyVersion>{version}</AssemblyVersion>
+            <WarningLevel>0</WarningLevel>
+            <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+            <WarningsAsErrors></WarningsAsErrors>
+          </PropertyGroup>
+          <ItemGroup>
+            <EmbeddedResource Include="payload.zip"
+              LogicalName="VB7.SetupPayload.zip" />
+          </ItemGroup>
+        </Project>
+        """;
+    }
+
+    private static string? FindDotnet()
+    {
+        var exeName = OperatingSystem.IsWindows()
+            ? "dotnet.exe" : "dotnet";
+        var roots = new[]
+        {
+            Environment.GetEnvironmentVariable("DOTNET_ROOT"),
+            Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.UserProfile), ".dotnet"),
+            Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.ProgramFiles), "dotnet"),
+        };
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrEmpty(root)) continue;
+            var candidate = Path.Combine(root, exeName);
+            if (File.Exists(candidate)) return candidate;
+        }
+        foreach (var dir in (Environment.GetEnvironmentVariable(
+                     "PATH") ?? "").Split(Path.PathSeparator))
+        {
+            if (dir.Length == 0) continue;
+            var candidate = Path.Combine(dir, exeName);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 
     private static string? TryBuildSetupExe(string setupDir,
         SetupAppInfo app, List<string> warnings)
     {
+        string? tempDir = null;
         try
         {
-            var zipPath = Path.Combine(setupDir, "setup-payload.zip");
-            if (File.Exists(zipPath)) File.Delete(zipPath);
+            // Remove artifacts of the retired IExpress form so a
+            // regenerated package never mixes the two.
+            foreach (var stale in new[] { "setup-payload.zip",
+                         "bootstrap.ps1", "setup.sed" })
+            {
+                var stalePath = Path.Combine(setupDir, stale);
+                if (File.Exists(stalePath)) File.Delete(stalePath);
+            }
+            var exeName = string.Join("_", app.Name.Split(
+                Path.GetInvalidFileNameChars())) + "-Setup.exe";
+            var exePath = Path.Combine(setupDir, exeName);
+
+            var dotnet = FindDotnet();
+            if (dotnet is null)
+            {
+                warnings.Add(
+                    "setup.exe not built: .NET SDK (dotnet) not " +
+                    "found on this PC; the folder package " +
+                    "(install.bat) is complete.");
+                return null;
+            }
+
+            tempDir = Path.Combine(Path.GetTempPath(),
+                "vb7-setup-build-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            var zipPath = Path.Combine(tempDir, "payload.zip");
             using (var zip = ZipFile.Open(zipPath,
                        ZipArchiveMode.Create))
             {
                 foreach (var file in Directory.GetFiles(setupDir,
-                             "*", SearchOption.AllDirectories))
+                             "*", SearchOption.AllDirectories)
+                         .OrderBy(f => f,
+                             StringComparer.OrdinalIgnoreCase))
                 {
-                    var relative = Path.GetRelativePath(setupDir, file)
+                    var relative = Path.GetRelativePath(setupDir,
+                            file)
                         .Replace(Path.DirectorySeparatorChar, '/');
-                    if (relative is "setup-payload.zip" or
-                        "bootstrap.ps1" or "setup.sed" ||
-                        relative.EndsWith("-Setup.exe",
+                    if (relative.EndsWith("-Setup.exe",
                             StringComparison.OrdinalIgnoreCase))
                         continue;
                     zip.CreateEntryFromFile(file, relative,
                         CompressionLevel.Optimal);
                 }
             }
-            WriteText(Path.Combine(setupDir, "bootstrap.ps1"),
-                BootstrapScript, bom: true);
-            var exeName = string.Join("_", app.Name.Split(
-                Path.GetInvalidFileNameChars())) + "-Setup.exe";
-            var exePath = Path.Combine(setupDir, exeName);
-            var sedPath = Path.Combine(setupDir, "setup.sed");
-            WriteText(sedPath, IExpressSed(setupDir, exePath),
-                bom: false);
-            var iexpress = Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.System),
-                "iexpress.exe");
-            if (!OperatingSystem.IsWindows() ||
-                !File.Exists(iexpress))
-            {
-                warnings.Add(
-                    "setup.exe not built: IExpress is Windows-only; " +
-                    "the folder package (install.bat) is complete, " +
-                    "and setup.sed/setup-payload.zip are ready to " +
-                    "wrap on Windows.");
-                return null;
-            }
-            using var process = Process.Start(new ProcessStartInfo(
-                iexpress, $"/N \"{sedPath}\"")
+            File.WriteAllText(Path.Combine(tempDir, "Program.cs"),
+                BootstrapSource, new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(tempDir, "VB7Setup.csproj"),
+                BootstrapProjectXml(app), new UTF8Encoding(false));
+            File.WriteAllBytes(Path.Combine(tempDir, "app.ico"),
+                DefaultIcon.Bytes);
+            var publishDir = Path.Combine(tempDir, "publish");
+            var start = new ProcessStartInfo(dotnet)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
-            })!;
-            if (!process.WaitForExit(120_000) ||
-                !File.Exists(exePath))
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var arg in new[]
+                     {
+                         "publish",
+                         Path.Combine(tempDir, "VB7Setup.csproj"),
+                         "-c", "Release", "-r", app.RuntimeId,
+                         "-o", publishDir, "--nologo",
+                     })
+                start.ArgumentList.Add(arg);
+            start.Environment["DOTNET_NOLOGO"] = "1";
+            start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            using var process = Process.Start(start)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(600_000))
             {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
                 warnings.Add(
-                    "setup.exe not built: IExpress did not produce " +
-                    exeName + "; use install.bat in the setup folder.");
+                    "setup.exe not built: dotnet publish timed " +
+                    "out; use install.bat in the setup folder.");
                 return null;
             }
+            var produced = Path.Combine(publishDir, "VB7Setup.exe");
+            if (process.ExitCode != 0 || !File.Exists(produced))
+            {
+                var tail = (stdout.Result + "\n" + stderr.Result)
+                    .Split('\n')
+                    .Select(line => line.Trim())
+                    .Where(line => line.Length > 0)
+                    .TakeLast(3);
+                warnings.Add(
+                    "setup.exe not built: dotnet publish failed (" +
+                    string.Join(" / ", tail) +
+                    "); use install.bat in the setup folder. " +
+                    "First publish may need NuGet access for the " +
+                    app.RuntimeId + " runtime pack.");
+                return null;
+            }
+            File.Copy(produced, exePath, overwrite: true);
             return exePath;
         }
         catch (Exception ex) when (ex is IOException or
@@ -327,6 +512,15 @@ public static class SetupPackage
                 ex.Message.Split('\n')[0] +
                 "; use install.bat in the setup folder.");
             return null;
+        }
+        finally
+        {
+            if (tempDir is not null)
+            {
+                try { Directory.Delete(tempDir, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 
