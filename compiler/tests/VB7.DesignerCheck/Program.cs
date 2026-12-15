@@ -4022,6 +4022,96 @@ Check("ocx sync: internal-edit blob survives exit + reopen",
     }
 });
 
+Check("ocx sync: exit capture is property-bag only, never stream Save",
+    () =>
+{
+    // F1Book 2026-12-15: cell edit worked (UserMode flip),
+    // Esc exit still died in OleSaveToStream with
+    // ExecutionEngineException because the property bag was
+    // incomplete and capture fell back to the in-process
+    // stream chain. Designer exit capture is bag-only now:
+    // incomplete bag accepted (dropped names logged by the
+    // shell), no bag / all-dropped skips and keeps the
+    // stored blob. No outcome falls back to stream Save.
+    Assert(OcxPropertySync.DecideExitCapture(
+               hasBag: true, bagEntries: 5, droppedEntries: 0)
+           == OcxExitCapture.UsePropertyBag,
+        "complete bag used");
+    Assert(OcxPropertySync.DecideExitCapture(
+               hasBag: true, bagEntries: 5, droppedEntries: 2)
+           == OcxExitCapture.UsePropertyBag,
+        "incomplete bag accepted, no stream fallback");
+    Assert(OcxPropertySync.DecideExitCapture(
+               hasBag: false, bagEntries: 0, droppedEntries: 0)
+           == OcxExitCapture.SkipNoBag,
+        "no bag skips capture");
+    Assert(OcxPropertySync.DecideExitCapture(
+               hasBag: true, bagEntries: 0, droppedEntries: 0)
+           == OcxExitCapture.SkipNoBag,
+        "empty bag skips capture");
+    Assert(OcxPropertySync.DecideExitCapture(
+               hasBag: true, bagEntries: 3, droppedEntries: 3)
+           == OcxExitCapture.SkipAllDropped,
+        "all-dropped bag skips (empty bag must not erase " +
+        "stored state)");
+
+    // Incomplete bag bytes: representable entries survive,
+    // the object value is named in diagnostics (the shell
+    // logs those names on exit), and syncing that bag
+    // writes it as the OleObjectBlob.
+    var diagnostics = new List<string>();
+    var bag = OcxPropertySync.BagBytesFromEntries(
+        new (string, object?)[]
+        {
+            ("MaxRows", 42),
+            ("Workbook", new object()),
+        }, diagnostics);
+    Assert(diagnostics.Count == 1 &&
+           diagnostics[0].StartsWith("Workbook:"),
+        "dropped object named: " +
+        string.Join(" | ", diagnostics));
+    var library = SyncFixtureLibrary();
+    var session = DesignerSession.NewForm();
+    session.ActiveXTypeLibraries = new[] { library };
+    var sheet = session.AddControl(
+        PaletteItem.ForOcx(library.Classes[0]),
+        left: 240, top: 240);
+    var snapshot = session.CaptureOcxSnapshot(sheet,
+        _ => null, captureBlob: false)!;
+    var result = session.SyncOcxProperties(sheet,
+        _ => null, () => bag, snapshot);
+    Assert(result.BlobChanged &&
+           session.ReadFrxBlob(
+               sheet.GetProperty("OleObjectBlob")!)!
+               .SequenceEqual(bag),
+        "incomplete bag synced as OleObjectBlob");
+
+    // No bag: blob getter returns null (shell skip) — the
+    // stored blob is left alone, no dirty from the blob,
+    // and the diagnostic says stream Save was not called.
+    var clean = DesignerSession.NewForm();
+    clean.ActiveXTypeLibraries = new[] { library };
+    var cleanSheet = clean.AddControl(
+        PaletteItem.ForOcx(library.Classes[0]),
+        left: 240, top: 240);
+    clean.SyncOcxProperties(cleanSheet, _ => null,
+        () => bag);
+    var cleanSnapshot = clean.CaptureOcxSnapshot(cleanSheet,
+        _ => null, captureBlob: false)!;
+    var noop = clean.SyncOcxProperties(cleanSheet,
+        _ => null, () => null, cleanSnapshot);
+    Assert(!noop.BlobChanged &&
+           clean.ReadFrxBlob(
+               cleanSheet.GetProperty("OleObjectBlob")!)!
+               .SequenceEqual(bag),
+        "no-bag exit keeps stored blob");
+    Assert(noop.Diagnostics.Any(d =>
+               d.Contains("stream/storage/file Save is " +
+                          "not called")),
+        "skip diagnostic names the policy: " +
+        string.Join(" | ", noop.Diagnostics));
+});
+
 // ---- OCX site contract: property-notify dispatch (2026-12-14) -----
 // IPropertyNotifySink.OnChanged outside a dialog: known eligible
 // dispid reads back into the model (dirty + inspector refresh),

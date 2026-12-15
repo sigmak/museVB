@@ -3492,14 +3492,19 @@ public class VbAxHost : AxHost, IVbControl
         finally { TryDeleteTemp(path); }
     }
 
-    /// <summary>Capture persisted design-time state through
-    /// the first interface that carries it: IPersistStreamInit/
+    /// <summary>Capture persisted state through the first
+    /// interface that carries it: IPersistStreamInit/
     /// IPersistStream, IPersistStorage, IPersistFile. Null
-    /// when the control implements none of them (the designer
-    /// then tries IPersistPropertyBag); throws an aggregate
-    /// naming every HRESULT when interfaces exist but all
-    /// refuse — the fpSpread E_FAIL case must not look like
-    /// "no state".</summary>
+    /// when the control implements none of them; throws an
+    /// aggregate naming every HRESULT when interfaces exist
+    /// but all refuse — the fpSpread E_FAIL case must not
+    /// look like "no state". NOT called on the designer
+    /// exit/close path any more (2026-12-15): F1Book's
+    /// stream Save faults with uncatchable
+    /// ExecutionEngineException on Esc exit, so designer
+    /// capture is property-bag only
+    /// (OcxPropertySync.DecideExitCapture). Kept for
+    /// runtime/host callers that accept that risk.</summary>
     /// <summary>Persistence interfaces that faulted with an
     /// AccessViolationException on this host: never called
     /// again (entry snapshot faulting must not repeat at exit
