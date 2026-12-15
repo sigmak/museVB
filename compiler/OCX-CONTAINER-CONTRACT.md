@@ -174,3 +174,15 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   종료·재진입(세션 내)과 저장·재열람(가방 범위) 후
   유지되는지, Output persist capture 줄에 버려진
   항목 이름이 찍히는지.
+
+- 후속 6(2026-12-15): 다른 개발툴(VS/VB6) 분석 결과,
+  핵심 차이는 사이트 인터페이스(AxHost OleInterfaces를
+  그대로 씀)가 아니라 생성 순서였다. VS는
+  BeginInit -> OcxState 설정 -> EndInit으로 AxHost가
+  InitNew 대신 IPersistStreamInit.Load로 depersist하게
+  한다. 우리는 생성(InitNew) 후 Load를 겹쳤다.
+  LoadOcxBlob은 생성 전이면 AxHost.OcxState로 넘기고,
+  종료 캡처는 AxHost.OcxState getter(VS 경로)를 먼저
+  시도하며 property bag은 폴백이다. File > Close
+  Project 메뉴도 추가했다. Windows 재확인 대기:
+  셀 입력 -> Esc -> Save All -> Close -> 재열람 유지.
