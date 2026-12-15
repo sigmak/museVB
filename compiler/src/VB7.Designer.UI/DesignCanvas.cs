@@ -233,23 +233,20 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
-            $"({phase}) starting (AxHost.OcxState first — " +
-            "the VS designer path; property bag fallback)");
-        // AxHost.OcxState capture (2026-12-15): with the
-        // load-before-create fix (OcxState set pre-creation,
-        // no InitNew+Load sequence), capture through
-        // AxHost's own GetOcxState is the standard container
-        // path VS uses and carries full sheet state the
-        // property bag drops. Bag remains the fallback when
-        // AxHost returns no state.
-        if (host.CaptureOcxStateBlob() is { Length: > 0 } stateBlob)
-        {
-            LogOcx(
-                $"ActiveX: {control.Name} persist capture " +
-                $"({phase}) -> AxHost.OcxState, " +
-                OleObjectBlob.Fingerprint(stateBlob));
-            return stateBlob;
-        }
+            $"({phase}) starting (property bag only; " +
+            "no in-process Save/OcxState getter)");
+        // AxHost.OcxState capture was tried 2026-12-15 (the
+        // VS designer path, after the load-before-create
+        // fix) and F1Book still faulted inside
+        // `state = OcxState;` on internal-edit exit with
+        // ExecutionEngineException. Every in-process form
+        // of the control's Save — stream, raw
+        // OleSaveToStream, AxHost GetOcxState — faults, and
+        // the fault is uncatchable, so the designer exit
+        // path must not call any of them. Property bag
+        // only (object values converted recursively by
+        // TrySaveOcxPropertyBag: pictures to bytes, nested
+        // IPersistPropertyBag objects to nested bags).
         var bagEntries = host.TrySaveOcxPropertyBag();
         if (bagEntries is null || bagEntries.Count == 0)
         {
@@ -690,14 +687,49 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         Rebuild();
     }
 
+    /// <summary>OCX hosts detached instead of disposed when
+    /// a canvas/project closes. AxHost.Dispose drives OLE
+    /// teardown (IOleObject.Close/SetClientSite) into the
+    /// control, and F1Book faults uncatchably in its Save —
+    /// Close Project terminated the whole IDE
+    /// (2026-12-15). Detaching and keeping the host alive
+    /// (hidden, unparented) leaks one host per closed
+    /// project view but the IDE stays up; the process exit
+    /// reclaims it. Breadcrumb names each orphan.</summary>
+    private static readonly List<VbAxHost> OrphanedOcxHosts =
+        new();
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             _internalEdit.Exit(OcxInternalEditExit.Disposed);
-            foreach (var host in _preservedOcxHosts.Values)
-                host.Dispose();
+            var hosts = _preservedOcxHosts.Values
+                .Concat(_visuals.Values.OfType<VbAxHost>())
+                .Distinct().ToList();
+            foreach (var host in hosts)
+            {
+                try
+                {
+                    OcxBreadcrumb.Mark(
+                        $"DesignCanvas.Dispose: orphan OCX " +
+                        $"host {host.Name} (no Dispose)");
+                    host.Parent?.Controls.Remove(host);
+                    host.Visible = false;
+                    lock (OrphanedOcxHosts)
+                        OrphanedOcxHosts.Add(host);
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    LogOcx(
+                        $"ActiveX: {host.Name} detach on " +
+                        $"close failed: " +
+                        ex.Message.Split('\n')[0]);
+                }
+            }
             _preservedOcxHosts.Clear();
+            _visuals.Clear();
             Application.RemoveMessageFilter(this);
             _contextMenu?.Dispose();
             _contextMenu = null;
@@ -2774,11 +2806,38 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     // re-applied.
                     foreach (var (entryName, entryValue) in
                              bag.Entries)
-                        if (!OcxPropertySync.IsVolatile(entryName) &&
-                            entryValue.Value is string or bool or
-                            IConvertible)
+                    {
+                        if (OcxPropertySync.IsVolatile(entryName))
+                            continue;
+                        if (entryValue.Value is string or bool
+                            or IConvertible)
                             host.TrySetMember(entryName,
                                 entryValue.Value);
+                        else if (entryValue.Value is byte[]
+                                     image &&
+                                 model.CoClass
+                                     .FindProperty(entryName)
+                                     ?.Type.IsPicture == true)
+                            // Picture object converted to
+                            // bytes at bag capture.
+                            host.SetOcxPicture(entryName, image);
+                        else if (entryValue.Kind ==
+                                     AxVarType.Dispatch &&
+                                 entryValue.Value is byte[]
+                                     blockBytes &&
+                                 FrxPropertyBag.TryParse(
+                                     blockBytes) is { } nested)
+                            // Nested property-bag object.
+                            foreach (var (nestedName,
+                                         nestedValue) in
+                                     nested.Entries)
+                                if (nestedValue.Value is
+                                    string or bool or
+                                    IConvertible)
+                                    host.ApplyOcxNestedBagValue(
+                                        entryName, nestedName,
+                                        nestedValue.Value);
+                    }
                 }
                 else if (property.Name.Equals("OleObjectBlob",
                              StringComparison.OrdinalIgnoreCase))

@@ -1919,6 +1919,35 @@ public sealed partial class CodeGen
                     if (OcxPropertySync.IsVolatile(entryName))
                         continue; // volatile runtime state: never re-apply
                     var descriptor = coclass.FindProperty(entryName);
+                    // Picture object captured as bytes / nested
+                    // property-bag object (bag conversion,
+                    // 2026-12-15): re-apply through the host.
+                    if (entryValue.Value is byte[] image &&
+                        descriptor?.Type.IsPicture == true)
+                    {
+                        sb.AppendLine(pad +
+                            $"{target}.SetOcxPicture(" +
+                            $"{StrLit(entryName)}, " +
+                            "System.Convert.FromBase64String(" +
+                            $"{StrLit(Convert.ToBase64String(image))})); // .frx property bag picture");
+                        continue;
+                    }
+                    if (entryValue.Kind == AxVarType.Dispatch &&
+                        entryValue.Value is byte[] blockBytes &&
+                        FrxPropertyBag.TryParse(blockBytes)
+                            is { } nested)
+                    {
+                        foreach (var (nestedName, nestedValue)
+                                 in nested.Entries)
+                            if (BagRawLiteral(nestedValue)
+                                is { } nestedLiteral)
+                                sb.AppendLine(pad +
+                                    $"{target}.ApplyOcxNestedBagValue(" +
+                                    $"{StrLit(entryName)}, " +
+                                    $"{StrLit(nestedName)}, " +
+                                    $"{nestedLiteral}); // .frx nested property bag");
+                        continue;
+                    }
                     if (AxExtender.Route(entryName,
                             descriptor is not null) !=
                         AxPropertyRoute.Ocx)
