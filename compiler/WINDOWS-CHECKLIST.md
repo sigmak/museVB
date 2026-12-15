@@ -728,4 +728,4 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 
 ## 큐 순서 + setup.exe (2026-12-16)
 - [ ] F1Book 셀 입력 → Esc → Save All → Close → 재열람: 입력 유지 (복원이 InitNew 뒤에 적용되는지).
-- [ ] Make Setup Package → setup 폴더에 <Name>-Setup.exe 생성, 다른 PC에서 실행하면 설치+OCX 등록까지 된다.
+- [ ] Make Setup Package → setup 폴더에 <Name>-Setup.exe 생성 (IExpress 아님, self-contained 부트스트랩), 다른 PC(.NET 없어도)에서 실행하면 권한 상승 후 설치+OCX 등록까지 된다.

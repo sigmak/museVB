@@ -116,7 +116,7 @@ publish\ide\VB7.IDE.exe ..\examples\01-Calculator\Calculator.vbp
 # 배포 형태 바꾸기 (기본 framework; 나머지는 빌드 시 SDK 필요):
 dotnet src/vb7c/bin/Release/net10.0/vb7c.dll ../examples/01-Calculator/Calculator.vbp /tmp/vb7out --deploy single-file
 dotnet src/vb7c/bin/Release/net10.0/vb7c.dll ../examples/01-Calculator/Calculator.vbp /tmp/vb7out --deploy self-contained-compressed
-# 설치 패키지 (OCX 등록 포함, 대상 PC에서 install.bat 실행):
+# 설치 패키지 (OCX 등록 포함; 단일 <Name>-Setup.exe도 생성):
 dotnet src/vb7c/bin/Release/net10.0/vb7c.dll Project1.vbp bin --setup
 # IDE: Build > Make Setup Package… (상세: DEPLOYMENT.md)
 # IDE 프로젝트 속성에서 고르면 .vbp에 VB7Deploy=<모드>로 저장된다.
