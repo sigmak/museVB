@@ -3304,6 +3304,121 @@ public class VbAxHost : AxHost, IVbControl
 
     private static string Hr(int hr) => $"HRESULT 0x{hr:X8}";
 
+    // AxHost.State storage types (private constants in
+    // AxHost.cs: STG_STREAM=0, STG_STREAMINIT=1,
+    // STG_STORAGE=2). The public State(Stream, storageType,
+    // manualUpdate, licKey) constructor is what AxImp/VS
+    // generated code ultimately feeds via OcxState.
+    private const int AxStateStreamInit = 1;
+    private const int AxStateStorage = 2;
+
+    private bool TrySetOcxStateBeforeCreate(byte[] blob)
+    {
+        try
+        {
+            ApplyLicenseKey();
+            var compound = OleObjectBlob.CompoundPayload(blob);
+            var payload = compound ??
+                OleObjectBlob.Candidates(blob)[0];
+            // Stream state in .frx is Save data alone (VB6
+            // OleObjectBlob / our capture strips the CLSID
+            // OleSaveToStream wrote); IPersistStreamInit.Load
+            // wants exactly that. Strip a CLSID prefix if a
+            // foreign blob carries one.
+            if (compound is null && payload.Length > 16 &&
+                Guid.TryParse(_clsid, out var clsid) &&
+                new Guid(payload.AsSpan(0, 16)) == clsid)
+                payload = payload[16..];
+            Crumb("OcxState set before create (" +
+                  (compound is null ? "streaminit" : "storage") +
+                  $", {payload.Length} bytes)");
+            OcxState = new AxHost.State(
+                new MemoryStream(payload),
+                compound is null
+                    ? AxStateStreamInit : AxStateStorage,
+                manualUpdate: false,
+                licKey: OcxLicenseKey ??
+                        RegisteredLicenseKey(_clsid));
+            PersistLog(
+                "load via AxHost.OcxState before create " +
+                OleObjectBlob.Fingerprint(payload));
+            return true;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                "OcxState-before-create failed: " +
+                ex.Message.Split('\n')[0] +
+                "; falling back to queued Load");
+            return false;
+        }
+    }
+
+    /// <summary>Capture persisted state through AxHost's own
+    /// OcxState getter — the exact VS designer path
+    /// (GetOcxState: OleSaveToStream / OleSave / property
+    /// bag by storage type, inside AxHost, with its site).
+    /// Returns Save-data bytes (CLSID prefix stripped) for
+    /// .frx storage, or null when AxHost has no state.
+    /// Managed failures log and return null; a native fault
+    /// inside the control's Save is uncatchable, hence the
+    /// breadcrumb immediately before the getter.</summary>
+    public byte[]? CaptureOcxStateBlob()
+    {
+        Crumb("AxHost.OcxState get (capture)");
+        AxHost.State? state;
+        try { state = OcxState; }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog("AxHost.OcxState get failed: " +
+                       ex.Message.Split('\n')[0]);
+            return null;
+        }
+        if (state is null)
+        {
+            PersistLog("AxHost.OcxState is null");
+            return null;
+        }
+        // State's stream/storageType are private; read them
+        // by reflection (same documented-approach family as
+        // the licenseKey field). Field names are stable in
+        // .NET WinForms (ms / storageType); probe variants.
+        object? streamValue = null;
+        var storageType = -1;
+        foreach (var field in typeof(AxHost.State).GetFields(
+                     System.Reflection.BindingFlags.NonPublic |
+                     System.Reflection.BindingFlags.Instance))
+        {
+            var value = field.GetValue(state);
+            if (value is MemoryStream) streamValue = value;
+            else if (value is int number &&
+                     field.Name.Contains("storage",
+                         StringComparison.OrdinalIgnoreCase))
+                storageType = number;
+        }
+        if (streamValue is not MemoryStream stream ||
+            stream.Length == 0)
+        {
+            PersistLog(
+                "AxHost.OcxState has no readable stream " +
+                $"(storageType={storageType})");
+            return null;
+        }
+        var bytes = stream.ToArray();
+        if (storageType != AxStateStorage &&
+            bytes.Length > 16 &&
+            Guid.TryParse(_clsid, out var clsid) &&
+            new Guid(bytes.AsSpan(0, 16)) == clsid)
+            bytes = bytes[16..];
+        PersistLog(
+            $"AxHost.OcxState captured storageType=" +
+            $"{storageType} " +
+            OleObjectBlob.Fingerprint(bytes));
+        return bytes.Length > 0 ? bytes : null;
+    }
+
     /// <summary>Load persisted design-time state (.frx
     /// OleObjectBlob) through whichever persistence interface
     /// the blob came from. Failure is a clear error naming
@@ -3312,6 +3427,20 @@ public class VbAxHost : AxHost, IVbControl
     {
         if (!_ocxCreated)
         {
+            // VS/VB6 container order (2026-12-15 audit): the
+            // persisted state is handed to AxHost BEFORE
+            // creation (BeginInit -> OcxState -> EndInit), so
+            // AxHost depersists with IPersistStreamInit.Load
+            // INSTEAD of InitNew. Our old path created the
+            // control (AxHost InitNew), then called Load on
+            // the already-initialized workbook — a sequence
+            // no real container performs, and the prime
+            // suspect for F1Book's Save faulting later.
+            // File-tagged state has no AxHost storage type;
+            // it keeps the queued manual load.
+            if (OleObjectBlob.UnwrapFileState(blob) is null &&
+                TrySetOcxStateBeforeCreate(blob))
+                return;
             _queue.Add(new QueuedOcxAction("blob", "", 0, null, 0,
                 null, Strict: true, Blob: blob));
             return;
