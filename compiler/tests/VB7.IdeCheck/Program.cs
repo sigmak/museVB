@@ -777,6 +777,23 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
                    new byte[] { 0xEF, 0xBB, 0xBF }),
             "install.ps1 has UTF-8 BOM");
 
+        // Single-file setup.exe inputs always generated; the exe
+        // itself needs Windows IExpress (absent on this host).
+        foreach (var name in new[] { "setup-payload.zip",
+                     "bootstrap.ps1", "setup.sed" })
+            Assert(File.Exists(Path.Combine(setupDir, name)),
+                $"setup contains {name}");
+        Assert(File.ReadAllText(Path.Combine(setupDir, "setup.sed"))
+                .Contains("FILE0=setup-payload.zip") &&
+               File.ReadAllText(Path.Combine(setupDir, "bootstrap.ps1"))
+                .Contains("Expand-Archive"),
+            "IExpress sed + bootstrap unpack and install");
+        if (!OperatingSystem.IsWindows())
+            Assert(result.SetupExePath is null &&
+                   result.Warnings.Any(w =>
+                       w.Contains("IExpress is Windows-only")),
+                "non-Windows: folder package + honest warning");
+
         var uninstall = File.ReadAllText(
             Path.Combine(setupDir, "uninstall.ps1"));
         Assert(uninstall.Contains("'/u'") &&

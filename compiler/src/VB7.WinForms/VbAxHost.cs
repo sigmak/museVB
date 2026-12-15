@@ -414,6 +414,16 @@ public class VbAxHost : AxHost, IVbControl
     // forcing in-place activation without a parent. Method calls
     // and property reads force creation (VB6 Load semantics).
     private bool _ocxCreated;
+    // True only after AxHost depersisted (InitNew/Load inside
+    // ActivateAxControl, driven by EndInit/CreateHandle).
+    // AttachInterfaces runs BEFORE depersist (GetOcxCreate ->
+    // AttachInterfaces -> QuickActivate/SlowActivate ->
+    // DepersistControl in AxHost.cs), so flushing the queued
+    // design-time state there applied vendor Read/scalars and
+    // then InitNew reset the workbook — restored internal-edit
+    // state vanished on reopen, and the incoherent pre-InitNew
+    // state is the prime suspect for Save faulting later.
+    private bool _queueReady;
     private bool _flushingQueue;
     private readonly List<QueuedOcxAction> _queue = new();
     // Site contract state (see audit at top): our property-notify
@@ -687,6 +697,16 @@ public class VbAxHost : AxHost, IVbControl
         {
             ApplyLicenseKey();
             ocx = GetOcx();
+            if (ocx is not null && !_queueReady &&
+                Parent is not null)
+            {
+                // Drive AxHost to OC_RUNNING (depersist) before
+                // applying queued state; GetOcx alone does not
+                // create/activate anything.
+                ((System.ComponentModel.ISupportInitialize)this)
+                    .EndInit();
+                _queueReady = true;
+            }
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -701,11 +721,8 @@ public class VbAxHost : AxHost, IVbControl
             if (IsDesignTime) throw CreationFailure(null);
             return MissingOcx.Instance;
         }
-        if (!_ocxCreated)
-        {
-            _ocxCreated = true;
-            FlushQueue();
-        }
+        _ocxCreated = true;
+        if (_queueReady) FlushQueue();
         return ocx;
     }
 
@@ -1068,7 +1085,10 @@ public class VbAxHost : AxHost, IVbControl
         // EnsureOcx) tracked depth only; apply it to the real
         // control now so event firing is actually frozen.
         if (_freeze.IsFrozen) CallFreezeEvents(true);
-        FlushQueue();
+        // NO FlushQueue here: AttachInterfaces precedes
+        // DepersistControl (InitNew/Load) in AxHost creation.
+        // Queued state flushes from OnHandleCreated/EnsureOcx
+        // after depersist (see _queueReady).
     }
 
     protected override void OnParentChanged(EventArgs e)
@@ -1162,9 +1182,10 @@ public class VbAxHost : AxHost, IVbControl
         }
         try
         {
-            if (!_ocxCreated && GetOcx() is not null)
+            if (GetOcx() is not null)
             {
                 _ocxCreated = true;
+                _queueReady = true;
                 FlushQueue();
             }
         }
@@ -1179,7 +1200,7 @@ public class VbAxHost : AxHost, IVbControl
     private void FlushQueue()
     {
         if (_activationFailed || _flushingQueue ||
-            _queue.Count == 0) return;
+            !_queueReady || _queue.Count == 0) return;
         _flushingQueue = true;
         // Applying stored design-time state is not a user edit:
         // OnChanged fired by these sets must not dirty the
