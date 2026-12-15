@@ -2031,6 +2031,69 @@ public class VbAxHost : AxHost, IVbControl
 
     private bool _internalEditActive;
 
+    /// <summary>True between internal-edit entry activation
+    /// and UIDeactivate.</summary>
+    public bool OcxInternalEditActive => _internalEditActive;
+
+    /// <summary>UI-deactivate the OCX unconditionally and
+    /// return it to plain design state: IOleInPlaceObject.
+    /// UIDeactivate + ambient UIDead=True, ambient UserMode
+    /// left False (VB6 design mode — it is never flipped to
+    /// True for internal edit or for capture; Save is
+    /// design-time persistence). The designer calls this
+    /// BEFORE any exit/close persisted-state capture:
+    /// F1Book's IPersistStream Save faults with
+    /// ExecutionEngineException while UI-activated
+    /// (OleSaveToStream, 2026-12-15), so capture must run
+    /// deactivated, exactly as property-page sync always
+    /// did. Unconditional (not gated on the internal-edit
+    /// flag) because a verb/designer window can UI-activate
+    /// the control itself; UIDeactivate on a control that
+    /// was never UI-activated is a harmless no-op for a
+    /// well-behaved OCX. No-op before creation (never forces
+    /// creation). Failures are diagnostics, never crashes.</summary>
+    public bool DeactivateOcxUi()
+    {
+        _internalEditActive = false;
+        if (!_ocxCreated) return true;
+        var ok = true;
+        try
+        {
+            Crumb("DeactivateOcxUi -> GetOcx");
+            if (GetOcx() is IOleInPlaceObject inPlace)
+            {
+                Crumb("IOleInPlaceObject.UIDeactivate");
+                var hr = inPlace.UIDeactivate();
+                if (hr < 0)
+                {
+                    ok = false;
+                    ReportDiagnostic(
+                        $"ActiveX: {DisplayName()} " +
+                        "UIDeactivate failed (HRESULT " +
+                        $"0x{hr:X8}); persisted-state capture " +
+                        "still attempted deactivated.");
+                }
+            }
+            // Design state for capture: UserMode=False. Only
+            // touch it when something flipped it (the setter
+            // notifies); the designer sets it false at siting
+            // and internal edit never changes it.
+            if (_ambientUserMode) AmbientUserMode = false;
+            Crumb("IOleControl.OnAmbientPropertyChange" +
+                $"({AmbientDispId.UiDead}) [deactivate]");
+            NotifyAmbientPropertyChange(AmbientDispId.UiDead);
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            ok = false;
+            ReportDiagnostic(
+                $"ActiveX: {DisplayName()} UIDeactivate " +
+                $"failed: {ex.Message.Split('\n')[0]}");
+        }
+        return ok;
+    }
+
     /// <summary>Design-time internal edit activation (F1Book
     /// 2026-12-14: mouse pass-through alone left cells/header/
     /// sheet tabs dead, only the scrollbar worked). A sheet OCX
@@ -2039,20 +2102,24 @@ public class VbAxHost : AxHost, IVbControl
     /// swallows mouse-down, so AxHost never UI-activates it.
     /// Enter: DoVerb INPLACEACTIVATE(-5) + UIACTIVATE(-4) with
     /// the real client site, ambient UIDead=false notify,
-    /// capture release, SetFocus to the OCX window. Exit:
-    /// UIDeactivate + UIDead=true. Step order is
+    /// capture release, SetFocus to the OCX window. Exit is
+    /// DeactivateOcxUi (UIDeactivate + UIDead=true), which
+    /// the designer runs BEFORE the exit persisted-state
+    /// capture — Save faults while UI-activated (F1Book
+    /// 2026-12-15). Ambient UserMode stays False throughout
+    /// (design mode). Step order is
     /// OcxInternalEditActivation (Designer.Core, tested);
     /// failures are diagnostics, never designer crashes.
     /// Returns true when the full sequence succeeded.</summary>
     public bool SetOcxInternalEditActive(bool active)
     {
-        if (_internalEditActive == active) return true;
+        if (!active) return DeactivateOcxUi();
+        if (_internalEditActive) return true;
         var ok = true;
         try
         {
             Crumb($"SetOcxInternalEditActive({active}) -> EnsureOcx");
             var ocx = EnsureOcx();
-            if (active)
             {
                 if (ocx is IOleObject oleObject)
                 {
@@ -2112,24 +2179,6 @@ public class VbAxHost : AxHost, IVbControl
                     SetFocus(hwnd);
                 else
                     Focus();
-            }
-            else
-            {
-                if (ocx is IOleInPlaceObject inPlace)
-                {
-                    Crumb("IOleInPlaceObject.UIDeactivate");
-                    var hr = inPlace.UIDeactivate();
-                    if (hr < 0)
-                    {
-                        ok = false;
-                        ReportDiagnostic(
-                            $"ActiveX: {DisplayName()} " +
-                            "internal-edit UIDeactivate failed " +
-                            $"(HRESULT 0x{hr:X8}).");
-                    }
-                }
-                NotifyAmbientPropertyChange(
-                    AmbientDispId.UiDead);
             }
         }
         catch (Exception ex)
