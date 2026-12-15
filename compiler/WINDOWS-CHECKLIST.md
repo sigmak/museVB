@@ -422,7 +422,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       입력이 남아 있는지, 디자이너 창 입력도 같은지,
       저장 후 다시 열어도 유지되는지 재확인. 2026-12-14
       재후속: fpSpread 로그에서 IPersistStream Save가
-      E_FAIL(0x80004005)로 확정돼 IPersistStorage →
+      E_FAIL(0x80004005)로 보여 IPersistStorage →
       스트림 → IPersistPropertyBag → IPersistFile 폴백
       체인과 시도별 로그(인터페이스/HRESULT/바이트/지문),
       재구성 시 라이브 호스트 보존을 추가. fpSpread/F1Book
@@ -435,7 +435,17 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       채움 포인터 읽기를 수정하고, 위험한 COM 호출 직전마다
       `%LOCALAPPDATA%\VB7\ocx-breadcrumb.log`에 fsync로
       한 줄씩 남기게 함. 그래도 종료되면 그 파일의 마지막
-      줄이 정확한 호출을 가리키므로 그 줄을 알려줄 것)
+      줄이 정확한 호출을 가리키므로 그 줄을 알려줄 것.
+      2026-12-15: MSACAL.Calendar에서 같은
+      AccessViolation이 재발해 원인이 ComImport 상속
+      미반영(Save가 빈 스트림 Load 슬롯 호출)으로 확정,
+      영속성 인터페이스 5개와 IPicture를 평탄화함.
+      MSACAL 내부 편집 진입 시 AV/종료가 없는지,
+      fpSpread/F1Book 내부 편집 입력이 종료·재진입과
+      저장·재열람 후에도 남는지, Output persist: 줄에
+      실제 Save 성공(인터페이스/바이트)이 찍히는지 재확인.
+      그래도 fault하면 브레드크럼 마지막 줄과 persist:
+      줄을 알려줄 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX

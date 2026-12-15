@@ -752,12 +752,19 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   .frx OleObjectBlob은 영속성 인터페이스 폴백 체인
   (IPersistStorage → IPersistStreamInit/Stream →
   IPersistPropertyBag → IPersistFile)으로 캡처/로드된다.
-  fpSpread처럼 스트림 Save가 E_FAIL(0x80004005)로 거부되는
-  컨트롤도 다음 인터페이스가 상태를 맡고, 시도마다
+  어느 인터페이스가 거부해도 다음 인터페이스가 상태를 맡고,
+  시도마다
   인터페이스/HRESULT/바이트 수/지문이 Output 로그에 남는다.
   라이브 OCX 호스트는 캔버스 재구성에도 보존돼, 캡처가
   실패해도 세션 안에서는 입력 상태가 옛 블롭으로 덮이지
-  않는다
+  않는다. (2026-12-15: fpSpread 스트림 Save E_FAIL과
+  MSACAL.Calendar 내부 편집 AccessViolation의 공통 원인은
+  .NET `[ComImport]`가 관리 인터페이스 상속을 vtable에
+  반영하지 않아 Save가 실제로는 빈 스트림 Load 슬롯을
+  호출하던 것이었다. IPersistStream/StreamInit/Storage/
+  File/PropertyBag와 IPicture 6개를 평탄화했고, ComImport에
+  관리 베이스가 있으면 IdeCheck가 실패한다. 실제 Save
+  경로는 Windows 재확인 대기다.)
   (VB7 속성 가방 형식의 .frx 블롭은 타입 있는 대입으로 풀린다.
   Picture 등 불투명 블롭은 문서화된 제한으로 주석이 남는다).
   디자이너 캔버스도 모델이 있고 등록돼 있고 비트수가 맞으면
@@ -876,7 +883,7 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   다시 읽지 않으며, 로그는 속성별이 아니라 요약 한 줄만
   남는다(2026-12-14). 그런 속성의 상태는 OleObjectBlob/
   속성 가방으로만 유지되므로, 컨트롤이 스트림·가방 저장
-  둘 다 거부하면(vaSpread 0x80004005) 그 속성을 디자이너
+  둘 다 거부하면 그 속성을 디자이너
   내부에서 바꾼 값은 저장되지 않는다 — 코드에서 설정하는
   것은 런타임에 정상 동작한다. 디자인 타임 내부 작업은
   우클릭 동사(-7 자체 디자이너)/속성 페이지 또는 내부 편집
