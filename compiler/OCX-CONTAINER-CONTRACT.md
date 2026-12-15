@@ -103,3 +103,37 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   캡처를 영구 비활성화한다. Windows 재확인 대기 —
   그래도 fault하면 브레드크럼 마지막 줄
   (GetType/GetHandle/SaveAsFile 중 어디인지)이 단서다.
+
+- 후속 2(2026-12-15): 빈 그림 가드 후에도 같은
+  ExecutionEngineException이 `IPersistStreamInit.Save`
+  호출 줄에서 재발했다. 같은 인터페이스의 IsDirty는
+  정상 반환해 vtable 슬롯은 맞았으므로, 스트림 Save를
+  AxHost `GetOcxState`와 같은 원시 포인터 경로로
+  바꿨다: `Marshal.GetIUnknownForObject` +
+  QueryInterface로 persist 포인터를 얻고, 원시
+  `CreateStreamOnHGlobal` 스트림에 ole32
+  `OleSaveToStream`을 호출한다(RCW 캐스트, Interface
+  마샬링, BOOL 마샬링이 경로에서 제거됨).
+  OleSaveToStream이 앞에 쓴 CLSID 16바이트는 컨트롤
+  CLSID와 일치할 때 제거해 기존 블롭 형식(Save
+  데이터만)을 유지하고, clearDirty는 항상 TRUE다.
+  브레드크럼 `OleSaveToStream(persist, stream)`와
+  persist 로그의 두 포인터·HRESULT가 진단 단서다.
+  양쪽 브랜치 푸시 완료, Windows 재확인 대기.
+
+- 후속 3(2026-12-15): `OleSaveToStream` 줄에서도 같은
+  ExecutionEngineException이 재발했다. 컨트롤 Save
+  자체가 UI 활성화 상태에서 fault하는 것으로 보고
+  캡처 시점을 옮겼다. 진입/속성 페이지·verb 스냅샷은
+  스칼라만(`BlobSkipped`, 활성화 전에 촬영, Save 호출
+  없음), 종료/닫힘 동기화는 `DeactivateOcxUi`
+  (UIDeactivate + UIDead=True, ambient UserMode=False
+  유지 — 편집/캡처를 위해 True로 뒤집지 않는다) 후에만
+  블롭을 캡처해 저장된 .frx 블롭과 diff한다(다르면
+  기록, 같으면 무변경·무dirty). verb/디자이너 창이
+  스스로 UI 활성화한 경우도 닫힘 캡처 전에 무조건
+  UIDeactivate한다. 라이브 호스트 보존(지문 검사)이
+  캡처 실패 시에도 세션 내 입력을 옛 블롭으로 덮지
+  않는다. Windows 재확인 대기: F1Book 내부 편집 진입
+  예외 없음, 셀 입력 → 종료 → 재진입/저장·재열람 유지,
+  무편집 진입·종료 시 dirty 없음.

@@ -452,7 +452,19 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       (PICTYPE_NONE/핸들 0) 캡처를 건너뛰는 가드와 호스트
       단위 차단 추가. F1Book 내부 편집 진입이 예외 없이
       되는지 재확인, 그래도 fault하면 브레드크럼 마지막
-      줄(GetType/GetHandle/SaveAsFile)을 알려줄 것)
+      줄(GetType/GetHandle/SaveAsFile)을 알려줄 것.
+      2026-12-15 후속 2: 같은 예외가
+      IPersistStreamInit.Save 줄에서 재발해 스트림 Save를
+      원시 포인터 OleSaveToStream(AxHost 경로)으로 교체,
+      양쪽 브랜치 푸시 완료. 2026-12-15 후속 3:
+      OleSaveToStream 줄에서도 재발해, 진입 스냅샷은
+      스칼라만(블롭 Save 없음), 종료/속성 페이지·verb
+      닫힘 캡처는 UIDeactivate 후로 옮김(UserMode=False
+      유지). F1Book/MSACAL 내부 편집 진입이 예외 없이
+      되는지, 셀 입력이 종료·재진입과 저장·재열람 후
+      남는지, 무편집 진입·종료 시 dirty가 없는지 재확인.
+      그래도 fault하면 브레드크럼 마지막 줄과 Output
+      persist: 줄을 알려줄 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX

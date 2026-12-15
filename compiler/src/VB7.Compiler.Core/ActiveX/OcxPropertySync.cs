@@ -87,7 +87,17 @@ public sealed record OcxPropertySnapshot(
     IReadOnlyDictionary<string, string> Failures,
     byte[]? Blob = null,
     string? BlobFailure = null,
-    IReadOnlySet<string>? WriteOnly = null);
+    IReadOnlySet<string>? WriteOnly = null,
+    // True when the snapshot deliberately did NOT capture the
+    // persisted-state blob (scalar-only snapshot). Internal-edit
+    // entry and property-page/verb snapshots are scalar-only:
+    // F1Book's IPersistStream Save faults with
+    // ExecutionEngineException while the control is
+    // UI-activated (OleSaveToStream, 2026-12-15), so no Save
+    // call may run at entry/pre-dialog at all. The exit/close
+    // capture runs after UIDeactivate and diffs against the
+    // stored .frx blob instead.
+    bool BlobSkipped = false);
 
 public static class OcxPropertySync
 {
@@ -184,10 +194,15 @@ public static class OcxPropertySync
     }
 
     /// <summary>Capture the pre-dialog snapshot: every
-    /// sync-eligible property plus the persisted-state blob.
-    /// Per-property isolation — a failing read is recorded in
-    /// Failures and simply never syncs; capture itself never
-    /// throws for a misbehaving member.</summary>
+    /// sync-eligible property, plus the persisted-state blob
+    /// only when <paramref name="blobGetter"/> is supplied.
+    /// The designer passes no blob getter (scalar-only
+    /// snapshot — see OcxPropertySnapshot.BlobSkipped): the
+    /// blob is captured once, at exit/close after
+    /// UIDeactivate. Per-property isolation — a failing read
+    /// is recorded in Failures and simply never syncs;
+    /// capture itself never throws for a misbehaving
+    /// member.</summary>
     public static OcxPropertySnapshot CaptureSnapshot(
         AxCoClass coclass,
         Func<AxProperty, object?> getter,
@@ -234,7 +249,8 @@ public static class OcxPropertySync
             }
         }
         return new OcxPropertySnapshot(values, failures, blob,
-            blobFailure, writeOnly);
+            blobFailure, writeOnly,
+            BlobSkipped: blobGetter is null);
     }
 
     /// <summary>Semantic equality of two live read-back values
@@ -407,26 +423,27 @@ public static class OcxPropertySync
         // 0x80004005): property edits still apply and the
         // control stays hosted.
         //
-        // The capture is ALWAYS attempted at sync time, even
-        // when the pre-dialog snapshot capture failed or came
-        // back empty (F1Book 2026-12-14: internal-edit /
-        // designer-window input vanished on exit). The snapshot
-        // is taken before the control is UI-activated (select
-        // mode never activates it), so a sheet OCX may refuse
-        // IPersistStream.Save then and only persist once
-        // activated/edited; skipping the exit capture because
-        // the entry capture failed discarded exactly the state
-        // the user just typed, and the canvas rebuild then
-        // recreated the control from the old .frx blob. Sheet-
-        // internal edits also change no sync-eligible scalar,
-        // so "a property changed" must not gate the blob when
-        // there is no snapshot blob to diff against: a captured
-        // blob that differs from the stored one is itself the
-        // proven change. An open/close with no edits still does
-        // not dirty: the captured blob then equals the snapshot
-        // blob, or equals the stored blob (length-prefix aware,
-        // so a genuine VB6 .frx entry is not rewritten merely
-        // for lacking VB7's raw form).
+        // The capture is ALWAYS attempted at sync time. The
+        // entry/pre-dialog snapshot is scalar-only by design
+        // (BlobSkipped): F1Book's IPersistStream Save faults
+        // with ExecutionEngineException while UI-activated
+        // (OleSaveToStream on internal-edit entry,
+        // 2026-12-15), so no Save runs at entry; the designer
+        // captures here, at exit/close AFTER UIDeactivate,
+        // back in plain design state (ambient UserMode=False,
+        // UIDead=True — the state property-page sync always
+        // captured in). Sheet-internal edits change no
+        // sync-eligible scalar, so "a property changed" must
+        // not gate the blob when there is no snapshot blob to
+        // diff against: a captured blob that differs from the
+        // stored one is itself the proven change (F1Book
+        // 2026-12-14: gating it discarded the typed input and
+        // the rebuild recreated the control from the old .frx
+        // blob). An open/close with no edits still does not
+        // dirty when the captured blob equals the stored blob
+        // (length-prefix aware, so a genuine VB6 .frx entry is
+        // not rewritten merely for lacking VB7's raw form) or
+        // equals a snapshot blob when one was captured.
         var blobChanged = false;
         if (blobGetter is not null)
         {
@@ -453,10 +470,14 @@ public static class OcxPropertySync
                         $"capture {OleObjectBlob.Fingerprint(blob)}; " +
                         "snapshot " +
                         OleObjectBlob.Fingerprint(snapshot?.Blob) +
-                        (snapshot?.BlobFailure is { } blobFailure
-                            ? $" (snapshot capture failed: " +
-                              $"{blobFailure})"
-                            : "") +
+                        (snapshot is { BlobSkipped: true }
+                            ? " (scalar-only snapshot; blob " +
+                              "capture deferred to exit after " +
+                              "UIDeactivate)"
+                            : snapshot?.BlobFailure is { } blobFailure
+                                ? $" (snapshot capture failed: " +
+                                  $"{blobFailure})"
+                                : "") +
                         "; stored " +
                         OleObjectBlob.Fingerprint(existingBytes) +
                         $"; differsFromModel={differsFromModel} " +
