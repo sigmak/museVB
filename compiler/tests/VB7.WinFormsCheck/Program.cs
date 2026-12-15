@@ -1146,6 +1146,34 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
     Assert(VendorStateDiscovery.Discover(lone).Count == 0,
         "lone save method is not a candidate");
 
+    // Discovery verdicts for the Output log: half-present and
+    // signature-rejected pairs say why, instead of silence.
+    var loneFound = VendorStateDiscovery.Discover(lone,
+        out var loneNotes);
+    Assert(loneFound.Count == 0 && loneNotes.Any(n =>
+               n.Contains("only SaveToFile exists")),
+        "lone pair diagnostic: " + string.Join(" | ", loneNotes));
+    var rejected = new AxCoClass("Rejected", Guid.NewGuid(),
+        Methods: new[]
+        {
+            new AxMethod("Write", 1, AxType.Long, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+                new AxParameter("Stream",
+                    new AxType(AxVarType.Dispatch)),
+            }),
+            new AxMethod("Read", 2, AxType.Long, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+            }),
+        });
+    Assert(VendorStateDiscovery.Discover(rejected,
+               out var rejectedNotes).Count == 0 &&
+           rejectedNotes.Any(n => n.Contains("rejected") &&
+               n.Contains("Stream")),
+        "rejected pair diagnostic: " +
+        string.Join(" | ", rejectedNotes));
+
     // Blob wrap/unwrap round-trips payload + restore recipe.
     var state = new VendorStateBlob("Write", "Read", "state.vts",
         found[0].LoadAttempts, new byte[] { 1, 2, 3, 4 });
@@ -2002,6 +2030,157 @@ Check("interop: project compile emits interop in generated C#", () =>
     })
         Assert(cs.Contains(text),
             $"generated C# should contain: {text}");
+});
+
+
+Check("activex: weird typelib names generate compilable C#", () =>
+{
+    // fpSpr60 setup compile (2026-12-15): generated C# died
+    // CS1001/CS1055 with 1428 cascading errors. Every name
+    // shape that broke identifier sanitization in one fixture:
+    // C# keywords as property/method/event/parameter names
+    // (incl. lowering creating a keyword: Event -> event),
+    // keyword + get_/set_/EventHandler concatenation,
+    // sanitized collisions (Foo-Bar/Foo_Bar), duplicate and
+    // value-named parameters, void-typed slots, keyword
+    // library/coclass/enum/record/module names.
+    var library = new AxTypeLibrary("event",
+        Bitness: AxBitness.X86,
+        CoClasses: new[]
+        {
+            new AxCoClass("class", Guid.NewGuid(),
+                DefaultInterface: "_Dclass",
+                EventInterface: "_DclassEvents",
+                DefaultInterfaceId:
+                    Guid.Parse("bbbbbbbb-0000-0000-0000-00000000000b"),
+                EventInterfaceId:
+                    Guid.Parse("bbbbbbbb-0000-0000-0000-00000000000c"),
+                Properties: new[]
+                {
+                    new AxProperty("event", 1, AxType.Boolean),
+                    new AxProperty("EventEnabled", 2,
+                        AxType.Boolean),
+                    new AxProperty("Foo-Bar", 3, AxType.Long),
+                    new AxProperty("Foo_Bar", 4, AxType.Long),
+                    new AxProperty("volatile", 5, AxType.Long,
+                        CanPut: false),
+                    new AxProperty("ref", 6, AxType.String,
+                        CanPutRef: true),
+                    new AxProperty("Empty", 7, AxType.Void),
+                    new AxProperty("Cells", 8, AxType.String,
+                        IndexParameters: new[]
+                        {
+                            new AxParameter("Value", AxType.Long),
+                            new AxParameter("value", AxType.Long),
+                        }),
+                    new AxProperty("keyword", 9,
+                        new AxType(AxVarType.Long,
+                            EnumName: "namespace")),
+                },
+                Methods: new[]
+                {
+                    new AxMethod("event", 20, AxType.Void, new[]
+                    {
+                        new AxParameter("Event", AxType.Long),
+                        new AxParameter("Ref", AxType.Long),
+                        new AxParameter("Value", AxType.Long),
+                        new AxParameter("value", AxType.Long),
+                        new AxParameter("__args", AxType.Long),
+                    }),
+                    new AxMethod("get_event", 21, AxType.Long),
+                    new AxMethod("Foo-Bar", 22, AxType.Void),
+                    new AxMethod("Nothing", 23, AxType.Void, new[]
+                    {
+                        new AxParameter("Empty", AxType.Void),
+                    }),
+                },
+                Events: new[]
+                {
+                    new AxEvent("event", 30, new[]
+                    {
+                        new AxParameter("Event", AxType.Long),
+                        new AxParameter("Cancel",
+                            new AxType(AxVarType.Boolean,
+                                ByRef: true)),
+                    }),
+                    new AxEvent("Foo-Bar", 31),
+                    new AxEvent("Foo_Bar", 32),
+                    new AxEvent("Click", -600),
+                },
+                Constants: new[]
+                {
+                    new AxConstant("event", 1),
+                    new AxConstant("Axclass", 2),
+                }),
+        },
+        Enums: new[]
+        {
+            new AxEnum("namespace", new[]
+            {
+                new AxEnumMember("event", 0),
+                new AxEnumMember("Foo-Bar", 1),
+                new AxEnumMember("Foo_Bar", 1),
+            }),
+        },
+        Modules: new[]
+        {
+            new AxModule("Constants", new[]
+            {
+                new AxConstant("Constants", 3),
+                new AxConstant("event", "x"),
+            }),
+        },
+        Records: new[]
+        {
+            new AxRecord("struct", new[]
+            {
+                new AxRecordField("struct", AxType.Long),
+                new AxRecordField("event", AxType.String),
+            }),
+        });
+    var code = AxWrapperGenerator.GenerateTypes(library) +
+        AxWrapperGenerator.Generate(library, library.Classes[0]);
+    foreach (var bad in new[]
+    {
+        "get_@event", "set_@event", "@eventEventHandler",
+        "Ax@class", "int event", "int ref", "void Empty",
+    })
+        Assert(!code.Contains(bad),
+            $"generated C# must not contain: {bad}");
+    var refDir = VbCompiler.FindWindowsDesktopRefDir();
+    Assert(refDir is not null, "WindowsDesktop ref pack found");
+    var references = new List<Microsoft.CodeAnalysis.MetadataReference>();
+    foreach (var path in ((string)AppContext.GetData(
+                 "TRUSTED_PLATFORM_ASSEMBLIES")!)
+             .Split(Path.PathSeparator))
+        references.Add(Microsoft.CodeAnalysis.MetadataReference
+            .CreateFromFile(path));
+    foreach (var dll in Directory.GetFiles(refDir!, "*.dll"))
+        references.Add(Microsoft.CodeAnalysis.MetadataReference
+            .CreateFromFile(dll));
+    foreach (var name in new[] { "VB7.WinForms.dll",
+                                 "VB7.Runtime.dll" })
+        references.Add(Microsoft.CodeAnalysis.MetadataReference
+            .CreateFromFile(Path.Combine(
+                AppContext.BaseDirectory, name)));
+    var compilation = Microsoft.CodeAnalysis.CSharp
+        .CSharpCompilation.Create("WeirdNamesWrapper",
+            new[] { Microsoft.CodeAnalysis.CSharp
+                .CSharpSyntaxTree.ParseText(code) },
+            references,
+            new Microsoft.CodeAnalysis.CSharp
+                .CSharpCompilationOptions(
+                    Microsoft.CodeAnalysis.OutputKind
+                        .DynamicallyLinkedLibrary));
+    using var stream = new MemoryStream();
+    var result = compilation.Emit(stream);
+    var errors = result.Diagnostics
+        .Where(d => d.Severity ==
+            Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+        .Select(d => d.ToString()).ToList();
+    Assert(result.Success && errors.Count == 0,
+        "weird-names wrapper compiles: " +
+        string.Join(" | ", errors.Take(5)));
 });
 
 // fpSpread 8 (2026-12-14, Make Setup Package): the facade's event

@@ -4139,6 +4139,66 @@ Check("ocx sync: exit capture is property-bag only, never stream Save",
         "nested bag round-trips");
 });
 
+Check("ocx sync: Save-time blob-only capture persists edit",
+    () =>
+{
+    // 2026-12-15: internal edit -> Save All -> close ->
+    // reopen lost the edit. Capture only ran on Esc exit;
+    // Save All now re-captures live state blob-only
+    // (CaptureOcxBlobOnly via DesignCanvas.
+    // CaptureLiveOcxStateForSave + FlushForSave). Blob-only
+    // must not mass-sync scalar defaults into the .frm.
+    var library = SyncFixtureLibrary();
+    var dir = Directory.CreateDirectory(Path.Combine(
+        Path.GetTempPath(), "vb7-save-capture-" +
+        Guid.NewGuid().ToString("N")));
+    try
+    {
+        var frmPath = Path.Combine(dir.FullName, "Form1.frm");
+        var session = DesignerSession.NewForm();
+        session.ActiveXTypeLibraries = new[] { library };
+        var sheet = session.AddControl(
+            PaletteItem.ForOcx(library.Classes[0]),
+            left: 240, top: 240);
+        session.Save(frmPath);
+        var before = File.ReadAllText(frmPath);
+
+        var edited = new byte[] { 5, 4, 3, 2, 1 };
+        var result = session.CaptureOcxBlobOnly(sheet,
+            () => edited);
+        Assert(result.BlobChanged &&
+               result.Changed.SequenceEqual(
+                   new[] { "OleObjectBlob" }),
+            "save capture writes only the blob: " +
+            string.Join(",", result.Changed));
+        session.Save(frmPath);
+        var after = File.ReadAllText(frmPath);
+        Assert(after.Contains("OleObjectBlob") &&
+               after.Split('\n').Length <=
+                   before.Split('\n').Length + 1,
+            "no scalar defaults mass-synced at save");
+
+        var reopened = DesignerSession.Open(frmPath);
+        reopened.ActiveXTypeLibraries = new[] { library };
+        var again = reopened.Document.FindControl(sheet.Name)!;
+        Assert(reopened.ReadFrxBlob(
+                   again.GetProperty("OleObjectBlob")!)!
+                   .SequenceEqual(edited),
+            "save-captured blob survives close/reopen");
+
+        // Identical re-capture at the next Save All: no
+        // rewrite, no dirty.
+        var noop = reopened.CaptureOcxBlobOnly(again,
+            () => edited);
+        Assert(!noop.AnyChange && !reopened.IsDirty,
+            "identical save capture is a no-op");
+    }
+    finally
+    {
+        dir.Delete(recursive: true);
+    }
+});
+
 // ---- OCX site contract: property-notify dispatch (2026-12-14) -----
 // IPropertyNotifySink.OnChanged outside a dialog: known eligible
 // dispid reads back into the model (dirty + inspector refresh),
