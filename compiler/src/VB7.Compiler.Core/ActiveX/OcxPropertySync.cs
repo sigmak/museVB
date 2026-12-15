@@ -855,6 +855,19 @@ public static class OcxPropertySync
                 case byte[] bytes:
                     bag.Set(name, FrxValue.OfOpaque(bytes, name));
                     break;
+                case IEnumerable<(string Name, object? Value)>
+                    nested:
+                    // Nested IPersistPropertyBag object
+                    // (VbAxHost.ConvertBagEntries): stored as
+                    // a BeginProperty-style block; designer
+                    // and codegen re-apply each scalar via
+                    // ApplyOcxNestedBagValue.
+                    var nestedBag = FrxPropertyBag.TryParse(
+                        BagBytesFromEntries(nested, diagnostics));
+                    if (nestedBag is not null)
+                        bag.Set(name, FrxValue.OfBlock(
+                            name, nestedBag));
+                    break;
                 case Array array:
                     bag.Set(name, ArrayToFrx(
                         new AxProperty(name, 0, AxType.Variant),

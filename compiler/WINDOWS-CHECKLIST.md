@@ -710,6 +710,6 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] VB6가 쓴 CP949 Binary/Random 파일을 읽어야 하는 프로젝트인지
       (현재 문자열 UTF-8).
 
-## Close Project + OcxState 영속 (2026-12-15)
-- [ ] File > Close Project: 저장 안 한 변경 확인 후 빈 IDE로 돌아가고, 최근 프로젝트로 다시 열린다.
-- [ ] F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력이 그대로 보인다 (Output persist capture에 AxHost.OcxState).
+## Close Project + 가방 영속 (2026-12-15)
+- [ ] File > Close Project: 저장 안 한 변경 확인 후 빈 IDE로 돌아가고(IDE 종료 아님), 최근 프로젝트로 다시 열린다.
+- [ ] F1Book 내부 편집 셀 입력 → Esc(예외 없음) → Save All → Close Project → 다시 열기: 입력이 그대로 보인다 (Output persist capture는 property bag 전용, OcxState/Save 호출 없음).

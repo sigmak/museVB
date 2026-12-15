@@ -181,8 +181,16 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   BeginInit -> OcxState 설정 -> EndInit으로 AxHost가
   InitNew 대신 IPersistStreamInit.Load로 depersist하게
   한다. 우리는 생성(InitNew) 후 Load를 겹쳤다.
-  LoadOcxBlob은 생성 전이면 AxHost.OcxState로 넘기고,
-  종료 캡처는 AxHost.OcxState getter(VS 경로)를 먼저
-  시도하며 property bag은 폴백이다. File > Close
-  Project 메뉴도 추가했다. Windows 재확인 대기:
-  셀 입력 -> Esc -> Save All -> Close -> 재열람 유지.
+  LoadOcxBlob은 생성 전이면 AxHost.OcxState로 넘긴다.
+  File > Close Project 메뉴도 추가했다.
+- 후속 7(2026-12-15): 종료 캡처의 AxHost.OcxState
+  getter도 F1Book에서 ExecutionEngineException으로
+  fault했다(모든 인프로세스 Save 형태가 fault). 종료
+  캡처는 다시 property bag 전용이며, 가방 개체 값은
+  그림->바이트, 중첩 IPersistPropertyBag->중첩 가방으로
+  변환해 저장·재열람/코드생성에서 재적용한다. Close
+  Project가 IDE를 종료시키던 것은 OCX 호스트 Dispose
+  (OLE teardown) 경로로 보고, 캔버스 종료 시 호스트를
+  Dispose하지 않고 분리해 살려둔다. Windows 재확인
+  대기: 셀 입력 -> Esc 예외 없음 -> Save All ->
+  Close Project(빈 IDE) -> 재열람 유지.
