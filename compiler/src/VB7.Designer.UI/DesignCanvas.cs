@@ -213,15 +213,40 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
         VbAxHost host, string phase)
     {
-        // No remembered-failure cache: a capture that fails
-        // before UI activation may succeed at exit. Every
-        // attempt logs (phase, interface, HRESULT, bytes,
-        // fingerprint) — fpSpread's stream Save genuinely
-        // fails E_FAIL, so the log must show which fallback
-        // (storage / property bag / file) carried the state.
+        // Property bag FIRST, stream chain only when the bag
+        // carries nothing usable: F1Book's IPersistStream
+        // Save faults with ExecutionEngineException (an
+        // uncatchable native fault, not an HRESULT) even
+        // after UIDeactivate (2026-12-15 Esc exit,
+        // OleSaveToStream) — calling it to find out kills
+        // the IDE, so a control that offers a complete
+        // property bag never reaches the stream path. A bag
+        // with dropped object values is incomplete, so that
+        // case (and no-bag controls: fpSpread's E_FAIL
+        // stream, storage/file state) still uses the
+        // storage/stream/file chain, then the bag as last
+        // resort. Every attempt logs (phase, interface,
+        // HRESULT, bytes, fingerprint).
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}) starting");
+        if (host.TrySaveOcxPropertyBag() is { Count: > 0 } bagEntries)
+        {
+            var bag = BagBytesLogged(control, bagEntries, phase,
+                out var dropped);
+            if (dropped == 0)
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} persist capture " +
+                    $"({phase}): complete property bag; " +
+                    "stream Save not called");
+                return bag;
+            }
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): property bag dropped {dropped} " +
+                "object value(s); trying storage/stream/file");
+        }
         try
         {
             if (host.SaveOcxBlob() is { Length: > 0 } blob)
@@ -234,8 +259,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             }
             LogOcx(
                 $"ActiveX: {control.Name} persist capture " +
-                $"({phase}): no storage/stream/file state; " +
-                "trying IPersistPropertyBag");
+                $"({phase}): no storage/stream/file state");
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
@@ -243,20 +267,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             LogOcx(
                 $"ActiveX: {control.Name} persist capture " +
                 $"({phase}): storage/stream/file failed: " +
-                ex.Message.Split('\n')[0] +
-                "; trying IPersistPropertyBag");
-            if (host.TrySaveOcxPropertyBag() is not { } bagEntries)
-            {
-                LogOcx(
-                    $"ActiveX: {control.Name} persist capture " +
-                    $"({phase}): IPersistPropertyBag unavailable; " +
-                    "no persisted state captured");
-                throw;
-            }
-            return BagBytesLogged(control, bagEntries, phase);
+                ex.Message.Split('\n')[0]);
+            throw;
         }
-        if (host.TrySaveOcxPropertyBag() is { } entries)
-            return BagBytesLogged(control, entries, phase);
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}): no persistence interface produced " +
@@ -266,9 +279,9 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private byte[] BagBytesLogged(FrmControl control,
         IReadOnlyList<(string Name, object? Value)> entries,
-        string phase)
+        string phase, out int dropped)
     {
-        var bag = BagBytes(control, entries);
+        var bag = BagBytes(control, entries, out dropped);
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}) -> property bag, {entries.Count} " +
@@ -281,11 +294,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     }
 
     private byte[] BagBytes(FrmControl control,
-        IReadOnlyList<(string Name, object? Value)> entries)
+        IReadOnlyList<(string Name, object? Value)> entries,
+        out int dropped)
     {
         var diagnostics = new List<string>();
         var bag = OcxPropertySync
             .BagBytesFromEntries(entries, diagnostics);
+        dropped = diagnostics.Count;
         foreach (var line in diagnostics)
             LogOcxOnce(control.Name + "\nbag" + line,
                 $"ActiveX: {control.Name}." + line);
@@ -431,8 +446,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 CaptureOcxSnapshot(control, host);
             // Full OLE UI activation + focus on the OCX window:
             // mouse pass-through alone leaves sheet cells dead
-            // (F1Book 2026-12-14, scrollbar only). Ambient
-            // UserMode stays False (design mode) throughout.
+            // (F1Book 2026-12-14, scrollbar only), and so does
+            // ambient UserMode=False (2026-12-15: entered, but
+            // only scrollbars moved) — SetOcxInternalEditActive
+            // flips UserMode=True before activation and exit
+            // restores False after the capture.
             OcxBreadcrumb.Mark(
                 $"EnterOcxInternalEdit({control.Name}) -> " +
                 "SetOcxInternalEditActive(true)");
@@ -486,13 +504,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             if (_visuals.TryGetValue(control, out var visual) &&
                 visual is VbAxHost host)
             {
-                // UIDeactivate FIRST, then sync/capture.
-                // F1Book's IPersistStream Save faults with
+                // UIDeactivate FIRST, then sync/capture, then
+                // restore UserMode=False. F1Book's
+                // IPersistStream Save faults with
                 // ExecutionEngineException while UI-activated
-                // (OleSaveToStream, 2026-12-15) — capture must
-                // run back in plain design state (ambient
-                // UserMode=False, UIDead=True), the state
-                // property-page sync always captured in.
+                // (OleSaveToStream, 2026-12-15) and still
+                // faulted on Esc exit after UIDeactivate when
+                // the edit had run in design mode — capture
+                // now runs deactivated but in the user mode
+                // the edit ran in, property-bag first.
                 // UIDeactivate also commits any in-progress
                 // cell edit in a well-behaved sheet control
                 // before its state is read back. Persistence
@@ -525,7 +545,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 {
                     OcxBreadcrumb.Mark(
                         $"ExitOcxInternalEdit({control.Name})" +
-                        " -> SyncOcxFromLive (deactivated)");
+                        " -> SyncOcxFromLive (deactivated, " +
+                        "UserMode still True for capture)");
                     using (host.FreezeOcxEventScope())
                         SyncOcxFromLive(control, host, snapshot);
                 }
@@ -536,6 +557,26 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                         $"ActiveX: {control.Name} internal " +
                         $"edit exit sync failed: " +
                         ex.Message.Split('\n')[0]);
+                }
+                finally
+                {
+                    // Back to plain design state only after
+                    // the capture: internal edit ran with
+                    // ambient UserMode=True (cells accept
+                    // input only then, F1Book 2026-12-15).
+                    try
+                    {
+                        if (!host.IsDisposed)
+                            host.RestoreDesignAmbientUserMode();
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        LogOcx(
+                            $"ActiveX: {control.Name} " +
+                            "UserMode restore failed: " +
+                            ex.Message.Split('\n')[0]);
+                    }
                 }
             }
             if (_pendingOcxNotify.Count > 0 &&
@@ -1339,13 +1380,22 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 // exit (Save faults while UI-activated,
                 // F1Book 2026-12-15). Harmless when the
                 // control was never activated (property
-                // pages). Ambient UserMode stays False.
+                // pages). A verb that flipped UserMode (none
+                // do today) is restored after the sync.
                 OcxBreadcrumb.Mark(
                     $"RunOcxDialog({control.Name}) close -> " +
                     "DeactivateOcxUi");
                 if (!host.IsDisposed)
                     host.DeactivateOcxUi();
-                SyncOcxFromLive(control, host, snapshot);
+                try
+                {
+                    SyncOcxFromLive(control, host, snapshot);
+                }
+                finally
+                {
+                    if (!host.IsDisposed)
+                        host.RestoreDesignAmbientUserMode();
+                }
             }
         }
         catch (Exception ex)

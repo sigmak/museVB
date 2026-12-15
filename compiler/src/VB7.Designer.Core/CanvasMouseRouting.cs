@@ -542,6 +542,12 @@ public enum OcxInternalEditStep
     /// IPersistStream Save faults while UI-activated
     /// (OleSaveToStream, 2026-12-15).</summary>
     ScalarSnapshot,
+    /// <summary>Ambient UserMode (-709) flip to True BEFORE
+    /// activation: with UserMode=False a sheet OCX's cells/
+    /// header/sheet tabs stay dead even UI-activated (only
+    /// the scrollbar child window works, F1Book
+    /// 2026-12-15). Restored False after exit capture.</summary>
+    NotifyUserModeOn,
     /// <summary>IOleObject.DoVerb(OLEIVERB_INPLACEACTIVATE=-5).</summary>
     InPlaceActivate,
     /// <summary>IOleObject.DoVerb(OLEIVERB_UIACTIVATE=-4).</summary>
@@ -559,10 +565,15 @@ public enum OcxInternalEditStep
     UiDeactivate,
     /// <summary>Read-back sync incl. persisted-state blob
     /// capture, AFTER UIDeactivate (Save faults while
-    /// UI-activated). Ambient UserMode stays False
-    /// throughout — design mode, never flipped for editing
-    /// or capture.</summary>
+    /// UI-activated) but while ambient UserMode is still
+    /// True — the mode the edit ran in; F1Book's Save
+    /// faulted on Esc exit when the edit had run in
+    /// design mode. Property bag first, stream only when
+    /// the bag carries nothing complete.</summary>
     CaptureAfterDeactivate,
+    /// <summary>Ambient UserMode (-709) back to False
+    /// after the exit capture: plain design state.</summary>
+    RestoreUserMode,
 }
 
 public static class OcxInternalEditActivation
@@ -570,17 +581,21 @@ public static class OcxInternalEditActivation
     public const int OleVerbInPlaceActivate = -5;
     public const int OleVerbUiActivate = -4;
     public const int AmbientUiDeadDispId = -710;
+    public const int AmbientUserModeDispId = -709;
 
     /// <summary>Ordered steps. Enter: scalar-only snapshot
-    /// (no blob Save), in-place, UI, UIDead=false, capture
-    /// release, focus OCX window. Exit: UI-deactivate,
-    /// UIDead=true, THEN read-back/blob capture deactivated.
-    /// Pure; DesignCanvas/VbAxHost execute.</summary>
+    /// (no blob Save), UserMode=True, in-place, UI,
+    /// UIDead=false, capture release, focus OCX window.
+    /// Exit: UI-deactivate, UIDead=true, read-back/blob
+    /// capture deactivated (UserMode still True), THEN
+    /// UserMode=False. Pure; DesignCanvas/VbAxHost
+    /// execute.</summary>
     public static IReadOnlyList<OcxInternalEditStep> Plan(
         bool entering) => entering
         ? new[]
         {
             OcxInternalEditStep.ScalarSnapshot,
+            OcxInternalEditStep.NotifyUserModeOn,
             OcxInternalEditStep.InPlaceActivate,
             OcxInternalEditStep.UiActivate,
             OcxInternalEditStep.NotifyUiDead,
@@ -592,9 +607,16 @@ public static class OcxInternalEditActivation
             OcxInternalEditStep.UiDeactivate,
             OcxInternalEditStep.NotifyUiDead,
             OcxInternalEditStep.CaptureAfterDeactivate,
+            OcxInternalEditStep.RestoreUserMode,
         };
 
     /// <summary>Ambient UIDead value for the mode: live (false)
     /// while editing, dead (true) back in select mode.</summary>
     public static bool UiDeadWhile(bool editing) => !editing;
+
+    /// <summary>Ambient UserMode value for the mode: user
+    /// mode (true) while internal-editing so sheet cells
+    /// accept input, design mode (false) in select mode
+    /// and after the exit capture.</summary>
+    public static bool UserModeWhile(bool editing) => editing;
 }
