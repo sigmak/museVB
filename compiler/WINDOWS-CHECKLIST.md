@@ -729,3 +729,9 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 ## 큐 순서 + setup.exe (2026-12-16)
 - [ ] F1Book 셀 입력 → Esc → Save All → Close → 재열람: 입력 유지 (복원이 InitNew 뒤에 적용되는지).
 - [ ] Make Setup Package → setup 폴더에 <Name>-Setup.exe 생성 (IExpress 아님, self-contained 부트스트랩), 다른 PC(.NET 없어도)에서 실행하면 권한 상승 후 설치+OCX 등록까지 된다.
+
+## GUI 설치 마법사 (2026-12-16)
+- [ ] Make Setup Package → <Name>-Setup.exe 실행 시 도스/콘솔 창 없이 설치 마법사(시작 → 설치 위치 → 진행 → 완료)가 뜬다. UAC는 처음 한 번만.
+- [ ] 설치 위치 변경(찾아보기), 바로가기 체크 해제, 진행 페이지 기록 표시, 완료 후 바로 실행 체크가 동작한다.
+- [ ] 설치 중 취소/닫기 확인, 실패 시(예: .NET 런타임 없음) 기록이 남은 채 다시 시도할 수 있다.
+- [ ] `/quiet` 실행 시 UI 없이 설치된다. 제거(설정 > 앱) 시 콘솔 창이 뜨지 않는다.
