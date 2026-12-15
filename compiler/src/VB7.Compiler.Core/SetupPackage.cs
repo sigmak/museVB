@@ -207,15 +207,19 @@ public static class SetupPackage
         // Single-file setup.exe (user request 2026-12-16: a
         // folder of scripts is not what "setup" means; IExpress
         // was tried first and rejected — SED errors on the
-        // user's PC and a 1990s tool). Modern form: a small C#
-        // bootstrap with the whole package zip embedded as a
-        // manifest resource, published self-contained +
-        // single-file + trimmed + compressed (~11MB measured
-        // win-x64, ~10MB win-x86, plus payload), so the target
-        // PC needs no .NET at all to run the installer. It
-        // elevates, unpacks to temp, and runs the same
-        // install.ps1 (OCX registration identical to the folder
-        // form). Building it needs the .NET SDK on the build PC
+        // user's PC and a 1990s tool; a console bootstrap was
+        // rejected next, 2026-12-16). Modern form: a WinForms
+        // wizard (welcome -> install path -> progress -> finish,
+        // no console window) with the whole package zip embedded
+        // as a manifest resource, published self-contained +
+        // single-file + compressed (WinForms trimming is
+        // SDK-blocked, NETSDK1175: bootstrap alone measures
+        // ~44MB win-x86 / ~48MB win-x64, plus payload),
+        // so the target PC needs no .NET at all to run the
+        // installer. It unpacks to temp and runs the same
+        // install.ps1 hidden, streaming its output into the
+        // progress page (OCX registration identical to the
+        // folder form). Building it needs the .NET SDK
         // (already required for non-default deployments; first
         // publish may download the runtime pack from NuGet).
         // If publish is unavailable/fails, the folder package
@@ -227,108 +231,714 @@ public static class SetupPackage
     }
 
     /// <summary>Bootstrap program compiled into setup.exe.
-    /// Pure text (headless-testable): elevate, extract the
-    /// embedded package zip to temp, run install.ps1 with the
-    /// caller's arguments, forward its exit code.</summary>
+    /// Pure text (headless-testable): a WinForms wizard
+    /// (welcome, install path, progress with log, finish; no
+    /// console) that extracts the embedded package zip to temp
+    /// and runs install.ps1 hidden. -InstallDir/-NoShortcut/
+    /// -SkipRuntimeCheck prefill the wizard; /quiet installs
+    /// with no UI at all.</summary>
     public const string BootstrapSource = """
         using System;
+        using System.Collections.Generic;
         using System.Diagnostics;
+        using System.Drawing;
         using System.IO;
         using System.IO.Compression;
         using System.Reflection;
         using System.Security.Principal;
+        using System.Text;
+        using System.Text.Json;
+        using System.Threading.Tasks;
+        using System.Windows.Forms;
 
-        internal static class Program
+        internal sealed class SetupOptions
         {
-            private static int Main(string[] args)
+            public string? InstallDir;
+            public bool NoShortcut;
+            public bool SkipRuntimeCheck;
+            public bool Quiet;
+
+            public static SetupOptions Parse(string[] args)
             {
+                var options = new SetupOptions();
+                for (var i = 0; i < args.Length; i++)
+                {
+                    var arg = args[i];
+                    string? InlineValue(string prefix) =>
+                        arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            ? arg.Substring(prefix.Length).Trim('"')
+                            : null;
+                    var value = InlineValue("-InstallDir=") ??
+                                InlineValue("--install-dir=") ??
+                                InlineValue("/D=");
+                    if (value != null) { options.InstallDir = value; continue; }
+                    switch (arg.ToLowerInvariant())
+                    {
+                        case "-installdir":
+                        case "--install-dir":
+                            if (i + 1 < args.Length)
+                                options.InstallDir = args[++i];
+                            break;
+                        case "-noshortcut":
+                        case "--no-shortcut":
+                            options.NoShortcut = true;
+                            break;
+                        case "-skipruntimecheck":
+                        case "--skip-runtime-check":
+                            options.SkipRuntimeCheck = true;
+                            break;
+                        case "/quiet":
+                        case "/silent":
+                        case "/s":
+                        case "--quiet":
+                            options.Quiet = true;
+                            break;
+                    }
+                }
+                return options;
+            }
+        }
+
+        internal sealed class SetupManifest
+        {
+            public string Name = "Program";
+            public string Exe = "";
+            public string Version = "";
+            public string RuntimeId = "";
+            public bool RequiresDesktopRuntime;
+
+            public string DefaultInstallDir
+            {
+                get
+                {
+                    var root = RuntimeId == "win-x86"
+                        ? Environment.GetFolderPath(
+                              Environment.SpecialFolder.ProgramFilesX86)
+                        : Environment.GetFolderPath(
+                              Environment.SpecialFolder.ProgramFiles);
+                    if (string.IsNullOrEmpty(root))
+                        root = Environment.GetFolderPath(
+                            Environment.SpecialFolder.ProgramFiles);
+                    return Path.Combine(root, Name);
+                }
+            }
+
+            public static SetupManifest Read()
+            {
+                var manifest = new SetupManifest();
+                using var stream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("VB7.SetupPayload.zip");
+                if (stream == null) return manifest;
+                using var archive = new ZipArchive(stream);
+                var entry = archive.GetEntry("manifest.json");
+                if (entry == null) return manifest;
+                using var reader = new StreamReader(entry.Open(),
+                    Encoding.UTF8);
+                using var document = JsonDocument.Parse(reader.ReadToEnd());
+                var root = document.RootElement;
+                string Text(string name) =>
+                    root.TryGetProperty(name, out var v) &&
+                    v.ValueKind == JsonValueKind.String
+                        ? v.GetString() ?? "" : "";
+                manifest.Name = Text("name") is { Length: > 0 } n
+                    ? n : manifest.Name;
+                manifest.Exe = Text("exe");
+                manifest.Version = Text("version");
+                manifest.RuntimeId = Text("runtimeId");
+                manifest.RequiresDesktopRuntime =
+                    root.TryGetProperty("requiresDesktopRuntime", out var r) &&
+                    r.ValueKind == JsonValueKind.True;
+                return manifest;
+            }
+        }
+
+        internal static class Installer
+        {
+            public static bool IsAdministrator()
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                return new WindowsPrincipal(identity)
+                    .IsInRole(WindowsBuiltInRole.Administrator);
+            }
+
+            // The app manifest already requests administrator rights;
+            // this is only a backstop if that request was stripped.
+            public static int RelaunchElevated(string[] args)
+            {
+                var self = Environment.ProcessPath;
+                if (self == null) return 1;
+                var start = new ProcessStartInfo(self)
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                };
+                foreach (var arg in args) start.ArgumentList.Add(arg);
                 try
                 {
-                    // Elevate first: Program Files, regsvr32 and
-                    // the HKLM uninstall entry need admin.
-                    // install.ps1 also self-elevates as a backstop.
-                    using (var identity = WindowsIdentity.GetCurrent())
-                    {
-                        var principal = new WindowsPrincipal(identity);
-                        if (!principal.IsInRole(
-                                WindowsBuiltInRole.Administrator))
-                        {
-                            var self = Environment.ProcessPath;
-                            if (self == null) return 1;
-                            var psi = new ProcessStartInfo(self)
-                            {
-                                UseShellExecute = true,
-                                Verb = "runas",
-                            };
-                            foreach (var arg in args)
-                                psi.ArgumentList.Add(arg);
-                            try
-                            {
-                                using var elevated =
-                                    Process.Start(psi);
-                                if (elevated == null) return 1;
-                                elevated.WaitForExit();
-                                return elevated.ExitCode;
-                            }
-                            catch (System.ComponentModel
-                                       .Win32Exception)
-                            {
-                                Console.Error.WriteLine(
-                                    "관리자 권한이 필요합니다.");
-                                return 1;
-                            }
-                        }
-                    }
+                    using var elevated = Process.Start(start);
+                    if (elevated == null) return 1;
+                    elevated.WaitForExit();
+                    return elevated.ExitCode;
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    return 1;
+                }
+            }
 
-                    var target = Path.Combine(Path.GetTempPath(),
-                        "vb7-setup-" + Guid.NewGuid().ToString("N"));
+            /// <summary>Extract the embedded package and run install.ps1
+            /// with no console window; its output lines go to
+            /// <paramref name="log"/> (the wizard's progress page, or
+            /// nowhere in quiet mode).</summary>
+            public static async Task<int> RunAsync(
+                SetupOptions options, string installDir,
+                Action<string> log, Action<Process?> trackProcess)
+            {
+                var target = Path.Combine(Path.GetTempPath(),
+                    "vb7-setup-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    log("설치 파일을 준비하고 있습니다…");
                     Directory.CreateDirectory(target);
-                    using (var zipStream = Assembly
-                               .GetExecutingAssembly()
+                    using (var stream = Assembly.GetExecutingAssembly()
                                .GetManifestResourceStream(
                                    "VB7.SetupPayload.zip"))
                     {
-                        if (zipStream == null)
+                        if (stream == null)
                         {
-                            Console.Error.WriteLine(
-                                "설치 데이터가 손상되었습니다.");
+                            log("오류: 설치 데이터가 손상되었습니다.");
                             return 1;
                         }
-                        using var archive =
-                            new ZipArchive(zipStream);
+                        using var archive = new ZipArchive(stream);
                         archive.ExtractToDirectory(target);
                     }
 
-                    var install = new ProcessStartInfo(
-                        "powershell.exe")
+                    var start = new ProcessStartInfo("powershell.exe")
                     {
                         UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8,
                     };
-                    install.ArgumentList.Add("-NoProfile");
-                    install.ArgumentList.Add("-ExecutionPolicy");
-                    install.ArgumentList.Add("Bypass");
-                    install.ArgumentList.Add("-File");
-                    install.ArgumentList.Add(
+                    start.ArgumentList.Add("-NoProfile");
+                    start.ArgumentList.Add("-ExecutionPolicy");
+                    start.ArgumentList.Add("Bypass");
+                    start.ArgumentList.Add("-WindowStyle");
+                    start.ArgumentList.Add("Hidden");
+                    start.ArgumentList.Add("-File");
+                    start.ArgumentList.Add(
                         Path.Combine(target, "install.ps1"));
-                    foreach (var arg in args)
-                        install.ArgumentList.Add(arg);
-                    using var process = Process.Start(install);
-                    if (process == null) return 1;
-                    process.WaitForExit();
+                    start.ArgumentList.Add("-InstallDir");
+                    start.ArgumentList.Add(installDir);
+                    if (options.NoShortcut)
+                        start.ArgumentList.Add("-NoShortcut");
+                    if (options.SkipRuntimeCheck)
+                        start.ArgumentList.Add("-SkipRuntimeCheck");
+
+                    using var process = Process.Start(start);
+                    if (process == null)
+                    {
+                        log("오류: 설치를 시작할 수 없습니다.");
+                        return 1;
+                    }
+                    trackProcess(process);
+                    process.OutputDataReceived += (_, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data))
+                            log(e.Data.Trim());
+                    };
+                    process.ErrorDataReceived += (_, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data))
+                            log(e.Data.Trim());
+                    };
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+                    await process.WaitForExitAsync();
+                    trackProcess(null);
                     return process.ExitCode;
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine(ex.Message);
+                    log("오류: " + ex.Message);
                     return 1;
                 }
+                finally
+                {
+                    trackProcess(null);
+                    try { Directory.Delete(target, recursive: true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        internal sealed class WizardForm : Form
+        {
+            private static readonly Color Accent =
+                Color.FromArgb(0, 95, 184);
+            private readonly SetupManifest _manifest;
+            private readonly SetupOptions _options;
+            private readonly Panel[] _pages = new Panel[4];
+            private readonly Label _stepLabel = new();
+            private readonly Button _back = new();
+            private readonly Button _next = new();
+            private readonly Button _cancel = new();
+            private readonly TextBox _pathBox = new();
+            private readonly CheckBox _shortcutCheck = new();
+            private readonly Label _progressStatus = new();
+            private readonly ProgressBar _progressBar = new();
+            private readonly TextBox _logBox = new();
+            private readonly Label _finishTitle = new();
+            private readonly Label _finishDetail = new();
+            private readonly CheckBox _launchCheck = new();
+            private int _page;
+            private bool _installing;
+            private bool _installed;
+            private Process? _installProcess;
+
+            public int ExitCode { get; private set; } = 2;
+
+            public WizardForm(SetupManifest manifest, SetupOptions options)
+            {
+                _manifest = manifest;
+                _options = options;
+                Text = manifest.Name + " 설치";
+                ClientSize = new Size(640, 480);
+                MinimumSize = new Size(560, 420);
+                StartPosition = FormStartPosition.CenterScreen;
+                Font = new Font("Malgun Gothic", 9.5f);
+                BackColor = Color.White;
+                MaximizeBox = false;
+
+                var header = new Panel
+                {
+                    Dock = DockStyle.Top,
+                    Height = 76,
+                    BackColor = Accent,
+                    Padding = new Padding(24, 14, 24, 10),
+                };
+                var title = new Label
+                {
+                    Text = manifest.Name + " 설치",
+                    Font = new Font("Malgun Gothic", 16f, FontStyle.Bold),
+                    ForeColor = Color.White,
+                    AutoSize = true,
+                    Location = new Point(24, 12),
+                };
+                _stepLabel.ForeColor = Color.FromArgb(210, 232, 255);
+                _stepLabel.AutoSize = true;
+                _stepLabel.Location = new Point(26, 46);
+                header.Controls.Add(title);
+                header.Controls.Add(_stepLabel);
+
+                var footer = new Panel
+                {
+                    Dock = DockStyle.Bottom,
+                    Height = 58,
+                    BackColor = Color.FromArgb(243, 245, 248),
+                    Padding = new Padding(16, 12, 16, 12),
+                };
+                foreach (var (button, text) in new[]
+                         {
+                             (_back, "이전"), (_next, "다음"),
+                             (_cancel, "취소"),
+                         })
+                {
+                    button.Text = text;
+                    button.Size = new Size(96, 34);
+                    button.FlatStyle = FlatStyle.Flat;
+                    button.FlatAppearance.BorderColor =
+                        Color.FromArgb(190, 198, 208);
+                    button.BackColor = Color.White;
+                }
+                _next.BackColor = Accent;
+                _next.ForeColor = Color.White;
+                _next.FlatAppearance.BorderColor = Accent;
+                _back.Click += (_, _) => ShowPage(_page - 1);
+                _next.Click += OnNext;
+                _cancel.Click += OnCancel;
+                footer.Resize += (_, _) => LayoutFooter(footer);
+                footer.Controls.Add(_back);
+                footer.Controls.Add(_next);
+                footer.Controls.Add(_cancel);
+                LayoutFooter(footer);
+
+                var content = new Panel
+                {
+                    Dock = DockStyle.Fill,
+                    Padding = new Padding(28, 22, 28, 16),
+                };
+                _pages[0] = WelcomePage();
+                _pages[1] = PathPage();
+                _pages[2] = ProgressPage();
+                _pages[3] = FinishPage();
+                foreach (var page in _pages) content.Controls.Add(page);
+
+                Controls.Add(content);
+                Controls.Add(footer);
+                Controls.Add(header);
+                FormClosing += OnFormClosing;
+                ShowPage(0);
+            }
+
+            private void LayoutFooter(Panel footer)
+            {
+                var y = (footer.Height - _next.Height) / 2;
+                _cancel.Location = new Point(
+                    footer.Width - 16 - _cancel.Width, y);
+                _next.Location = new Point(
+                    _cancel.Left - 10 - _next.Width, y);
+                _back.Location = new Point(
+                    _next.Left - 10 - _back.Width, y);
+            }
+
+            private static Label Body(string text, int top,
+                bool bold = false, float size = 10f) => new()
+            {
+                Text = text,
+                AutoSize = false,
+                Location = new Point(0, top),
+                Size = new Size(560, bold ? 30 : 52),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                         AnchorStyles.Right,
+                Font = new Font("Malgun Gothic", size,
+                    bold ? FontStyle.Bold : FontStyle.Regular),
+                ForeColor = Color.FromArgb(32, 38, 46),
+            };
+
+            private Panel WelcomePage()
+            {
+                var page = new Panel { Dock = DockStyle.Fill };
+                var version = _manifest.Version.Length > 0
+                    ? "버전 " + _manifest.Version + "\n" : "";
+                var runtime = _manifest.RequiresDesktopRuntime
+                    ? "\n이 프로그램은 .NET 10 Desktop Runtime이 필요합니다. " +
+                      "없으면 설치 중에 안내합니다."
+                    : "";
+                page.Controls.Add(Body(
+                    _manifest.Name + " 설치를 시작합니다.", 8,
+                    bold: true, size: 13f));
+                page.Controls.Add(Body(
+                    version +
+                    "설치 위치를 확인한 뒤 설치가 진행됩니다. " +
+                    "함께 제공되는 OCX/COM 구성 요소도 자동으로 등록됩니다.\n" +
+                    "관리자 권한이 필요하며, 제거는 Windows 설정 > 앱에서 " +
+                    "할 수 있습니다." + runtime, 52));
+                return page;
+            }
+
+            private Panel PathPage()
+            {
+                var page = new Panel { Dock = DockStyle.Fill };
+                page.Controls.Add(Body("설치 위치", 8, bold: true, size: 13f));
+                page.Controls.Add(Body(
+                    "프로그램을 설치할 폴더를 선택하세요.", 44));
+                _pathBox.Location = new Point(0, 104);
+                _pathBox.Size = new Size(452, 30);
+                _pathBox.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                                  AnchorStyles.Right;
+                _pathBox.Text = _options.InstallDir ??
+                                _manifest.DefaultInstallDir;
+                var browse = new Button
+                {
+                    Text = "찾아보기…",
+                    Size = new Size(96, 30),
+                    Location = new Point(462, 104),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.White,
+                };
+                browse.FlatAppearance.BorderColor =
+                    Color.FromArgb(190, 198, 208);
+                browse.Click += (_, _) =>
+                {
+                    using var dialog = new FolderBrowserDialog
+                    {
+                        Description = "설치 폴더를 선택하세요.",
+                        SelectedPath = _pathBox.Text,
+                        ShowNewFolderButton = true,
+                    };
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                        _pathBox.Text = Path.Combine(dialog.SelectedPath,
+                            _manifest.Name);
+                };
+                _shortcutCheck.Text = "바탕화면과 시작 메뉴에 바로가기 만들기";
+                _shortcutCheck.AutoSize = true;
+                _shortcutCheck.Location = new Point(2, 152);
+                _shortcutCheck.Checked = !_options.NoShortcut;
+                page.Controls.Add(_pathBox);
+                page.Controls.Add(browse);
+                page.Controls.Add(_shortcutCheck);
+                return page;
+            }
+
+            private Panel ProgressPage()
+            {
+                var page = new Panel { Dock = DockStyle.Fill };
+                page.Controls.Add(Body("설치 중", 8, bold: true, size: 13f));
+                _progressStatus.Text = "준비하고 있습니다…";
+                _progressStatus.AutoSize = false;
+                _progressStatus.Location = new Point(0, 48);
+                _progressStatus.Size = new Size(560, 26);
+                _progressStatus.Anchor = AnchorStyles.Top |
+                    AnchorStyles.Left | AnchorStyles.Right;
+                _progressBar.Location = new Point(0, 80);
+                _progressBar.Size = new Size(560, 18);
+                _progressBar.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                                      AnchorStyles.Right;
+                _progressBar.Style = ProgressBarStyle.Marquee;
+                _progressBar.MarqueeAnimationSpeed = 30;
+                _logBox.Location = new Point(0, 112);
+                _logBox.Size = new Size(560, 190);
+                _logBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom |
+                                 AnchorStyles.Left | AnchorStyles.Right;
+                _logBox.Multiline = true;
+                _logBox.ReadOnly = true;
+                _logBox.ScrollBars = ScrollBars.Vertical;
+                _logBox.Font = new Font("Malgun Gothic", 8.5f);
+                _logBox.BackColor = Color.FromArgb(248, 249, 251);
+                page.Controls.Add(_progressStatus);
+                page.Controls.Add(_progressBar);
+                page.Controls.Add(_logBox);
+                return page;
+            }
+
+            private Panel FinishPage()
+            {
+                var page = new Panel { Dock = DockStyle.Fill };
+                _finishTitle.Location = new Point(0, 8);
+                _finishTitle.Size = new Size(560, 34);
+                _finishTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                                      AnchorStyles.Right;
+                _finishTitle.Font = new Font("Malgun Gothic", 14f,
+                    FontStyle.Bold);
+                _finishDetail.Location = new Point(0, 52);
+                _finishDetail.Size = new Size(560, 90);
+                _finishDetail.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                                       AnchorStyles.Right;
+                _launchCheck.AutoSize = true;
+                _launchCheck.Location = new Point(2, 150);
+                _launchCheck.Checked = true;
+                page.Controls.Add(_finishTitle);
+                page.Controls.Add(_finishDetail);
+                page.Controls.Add(_launchCheck);
+                return page;
+            }
+
+            private void ShowPage(int page)
+            {
+                _page = Math.Max(0, Math.Min(3, page));
+                for (var i = 0; i < _pages.Length; i++)
+                    _pages[i].Visible = i == _page;
+                _stepLabel.Text = _page switch
+                {
+                    0 => "1단계 · 시작",
+                    1 => "2단계 · 설치 위치",
+                    2 => "3단계 · 설치 중",
+                    _ => "4단계 · 완료",
+                };
+                _back.Visible = _page == 1 && !_installing;
+                _next.Visible = _page != 2;
+                _next.Text = _page switch
+                {
+                    1 => "설치",
+                    3 => "마침",
+                    _ => "다음",
+                };
+                _cancel.Visible = _page != 3;
+                _cancel.Text = _page == 2 ? "설치 취소" : "취소";
+                AcceptButton = _next.Visible ? _next : null;
+                CancelButton = _cancel.Visible ? _cancel : null;
+                if (_page == 1) _pathBox.Focus();
+            }
+
+            private async void OnNext(object? sender, EventArgs e)
+            {
+                if (_page == 0) { ShowPage(1); return; }
+                if (_page == 3)
+                {
+                    if (_installed && _launchCheck.Checked)
+                        LaunchInstalled();
+                    Close();
+                    return;
+                }
+                if (_page != 1) return;
+
+                var installDir = _pathBox.Text.Trim();
+                if (installDir.Length == 0 ||
+                    !Path.IsPathRooted(installDir) ||
+                    installDir.IndexOfAny(
+                        Path.GetInvalidPathChars()) >= 0)
+                {
+                    MessageBox.Show(this,
+                        "올바른 설치 폴더 경로를 입력하세요.",
+                        Text, MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    _pathBox.Focus();
+                    return;
+                }
+                _options.NoShortcut = !_shortcutCheck.Checked;
+                await InstallAsync(installDir);
+            }
+
+            private async Task InstallAsync(string installDir)
+            {
+                _installing = true;
+                _logBox.Clear();
+                _progressBar.Style = ProgressBarStyle.Marquee;
+                ShowPage(2);
+                var code = await Installer.RunAsync(_options, installDir,
+                    line =>
+                    {
+                        if (IsDisposed) return;
+                        BeginInvoke(() =>
+                        {
+                            _progressStatus.Text = line;
+                            _logBox.AppendText(line + Environment.NewLine);
+                        });
+                    },
+                    process => _installProcess = process);
+                _installing = false;
+                _installed = code == 0;
+                ExitCode = _installed ? 0 : 1;
+                _progressBar.Style = ProgressBarStyle.Continuous;
+                _progressBar.Value = _installed ? 100 : 0;
+                _finishTitle.Text = _installed
+                    ? "설치가 완료되었습니다."
+                    : "설치를 완료하지 못했습니다.";
+                _finishTitle.ForeColor = _installed
+                    ? Color.FromArgb(16, 110, 60)
+                    : Color.FromArgb(180, 30, 30);
+                _finishDetail.Text = _installed
+                    ? _manifest.Name + "이(가) 아래 위치에 설치되었습니다.\n" +
+                      installDir
+                    : "설치 중 오류가 발생했습니다. 이전 단계의 설치 기록을 " +
+                      "확인하세요.\n.NET 런타임 안내가 표시된 경우 런타임을 " +
+                      "먼저 설치한 뒤 다시 실행하세요.";
+                _launchCheck.Text = _manifest.Name + " 지금 실행";
+                _launchCheck.Visible = _installed &&
+                                       _manifest.Exe.Length > 0;
+                if (!_installed)
+                {
+                    // Keep the log visible: back to the progress page
+                    // with retry/close instead of a bare failure page.
+                    ShowPage(2);
+                    _progressStatus.Text = "설치를 완료하지 못했습니다.";
+                    _next.Visible = true;
+                    _next.Text = "다시 시도";
+                    _next.Click -= OnNext;
+                    _next.Click += Retry;
+                    _cancel.Text = "닫기";
+                    return;
+                }
+                ShowPage(3);
+            }
+
+            private void Retry(object? sender, EventArgs e)
+            {
+                _next.Click -= Retry;
+                _next.Click += OnNext;
+                ShowPage(1);
+            }
+
+            private void LaunchInstalled()
+            {
+                try
+                {
+                    var exe = Path.Combine(_pathBox.Text.Trim(),
+                        _manifest.Exe);
+                    if (File.Exists(exe))
+                        Process.Start(new ProcessStartInfo(exe)
+                        {
+                            UseShellExecute = true,
+                            WorkingDirectory = _pathBox.Text.Trim(),
+                        });
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, Text,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+
+            private void OnCancel(object? sender, EventArgs e)
+            {
+                if (_installing)
+                {
+                    if (MessageBox.Show(this,
+                            "설치를 취소하시겠습니까? 이미 복사된 파일이 " +
+                            "남을 수 있습니다.",
+                            Text, MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Question) != DialogResult.Yes)
+                        return;
+                    try { _installProcess?.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) { }
+                    return;
+                }
+                Close();
+            }
+
+            private void OnFormClosing(object? sender,
+                FormClosingEventArgs e)
+            {
+                if (!_installing) return;
+                if (MessageBox.Show(this,
+                        "설치가 진행 중입니다. 취소하고 닫으시겠습니까?",
+                        Text, MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                try { _installProcess?.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                // The install task observes the kill and finishes the
+                // form; do not close under it.
+                e.Cancel = true;
+            }
+        }
+
+        internal static class Program
+        {
+            [STAThread]
+            private static int Main(string[] args)
+            {
+                var options = SetupOptions.Parse(args);
+                if (!Installer.IsAdministrator())
+                {
+                    var code = Installer.RelaunchElevated(args);
+                    if (code == 1 && !options.Quiet)
+                    {
+                        ApplicationConfiguration.Initialize();
+                        MessageBox.Show(
+                            "설치하려면 관리자 권한이 필요합니다.",
+                            "설치", MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    return code;
+                }
+                var manifest = SetupManifest.Read();
+                if (options.Quiet)
+                {
+                    return Installer.RunAsync(options,
+                        options.InstallDir ?? manifest.DefaultInstallDir,
+                        _ => { }, _ => { }).GetAwaiter().GetResult();
+                }
+                ApplicationConfiguration.Initialize();
+                using var form = new WizardForm(manifest, options);
+                Application.Run(form);
+                return form.ExitCode;
             }
         }
         """;
 
     /// <summary>Temporary SDK project for the bootstrap:
-    /// self-contained single file, trimmed + compressed, payload
-    /// zip embedded. Pure text (headless-testable).</summary>
+    /// WinForms (WinExe, so no console window ever appears),
+    /// self-contained single file, compressed, payload zip
+    /// embedded. Pure text (headless-testable).</summary>
     public static string BootstrapProjectXml(SetupAppInfo app)
     {
         string Escape(string value) => value
@@ -339,8 +949,10 @@ public static class SetupPackage
         return $"""
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
-            <OutputType>Exe</OutputType>
-            <TargetFramework>net10.0</TargetFramework>
+            <OutputType>WinExe</OutputType>
+            <TargetFramework>net10.0-windows</TargetFramework>
+            <UseWindowsForms>true</UseWindowsForms>
+            <EnableWindowsTargeting>true</EnableWindowsTargeting>
             <AssemblyName>VB7Setup</AssemblyName>
             <RootNamespace>VB7.Setup</RootNamespace>
             <ImplicitUsings>disable</ImplicitUsings>
@@ -348,11 +960,10 @@ public static class SetupPackage
             <PublishSingleFile>true</PublishSingleFile>
             <SelfContained>true</SelfContained>
             <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-            <PublishTrimmed>true</PublishTrimmed>
-            <InvariantGlobalization>true</InvariantGlobalization>
-            <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+            <SatelliteResourceLanguages>ko;en</SatelliteResourceLanguages>
             <DebugType>none</DebugType>
             <ApplicationIcon>app.ico</ApplicationIcon>
+            <ApplicationManifest>app.manifest</ApplicationManifest>
             <Company>{Escape(app.Company ?? "")}</Company>
             <Product>{Escape(app.Name)} Setup</Product>
             <AssemblyTitle>{Escape(app.Name)} Setup</AssemblyTitle>
@@ -369,6 +980,37 @@ public static class SetupPackage
         </Project>
         """;
     }
+
+    /// <summary>setup.exe app manifest: administrator rights up
+    /// front (Program Files + regsvr32 + HKLM entry) so the
+    /// wizard never relaunches mid-flow, PerMonitorV2 DPI so it
+    /// stays sharp on scaled displays. Pure text.</summary>
+    public const string BootstrapManifest = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <assembly manifestVersion="1.0"
+            xmlns="urn:schemas-microsoft-com:asm.v1">
+          <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+            <security>
+              <requestedPrivileges
+                  xmlns="urn:schemas-microsoft-com:asm.v3">
+                <requestedExecutionLevel level="requireAdministrator"
+                    uiAccess="false" />
+              </requestedPrivileges>
+            </security>
+          </trustInfo>
+          <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+            <application>
+              <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+            </application>
+          </compatibility>
+          <application xmlns="urn:schemas-microsoft-com:asm.v3">
+            <windowsSettings>
+              <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+              <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+            </windowsSettings>
+          </application>
+        </assembly>
+        """;
 
     private static string? FindDotnet()
     {
@@ -455,6 +1097,8 @@ public static class SetupPackage
                 BootstrapProjectXml(app), new UTF8Encoding(false));
             File.WriteAllBytes(Path.Combine(tempDir, "app.ico"),
                 DefaultIcon.Bytes);
+            File.WriteAllText(Path.Combine(tempDir, "app.manifest"),
+                BootstrapManifest, new UTF8Encoding(false));
             var publishDir = Path.Combine(tempDir, "publish");
             var start = new ProcessStartInfo(dotnet)
             {
@@ -584,8 +1228,9 @@ public static class SetupPackage
         return
             $"{app.Name} {app.Version} 설치 패키지 (VB7 생성)\n" +
             "================================================\n\n" +
-            "설치: install.bat 를 실행하세요. 관리자 권한이 필요하며,\n" +
-            "설치 스크립트가 자동으로 권한 상승을 요청합니다.\n\n" +
+            "설치: <이름>-Setup.exe 를 실행하세요 (설치 마법사).\n" +
+            "관리자 권한이 필요합니다. 폴더형으로는 install.bat 도\n" +
+            "사용할 수 있습니다.\n\n" +
             $"설치 위치 기본값: " +
             $"{(app.IsX86 ? @"C:\Program Files (x86)" : @"C:\Program Files")}" +
             $"\\{app.Name}\n" +
@@ -607,6 +1252,7 @@ public static class SetupPackage
             [switch]$SkipRuntimeCheck
         )
         $ErrorActionPreference = 'Stop'
+        try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
         $here = Split-Path -Parent $MyInvocation.MyCommand.Path
         $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $here 'manifest.json') | ConvertFrom-Json
         $isX86 = $manifest.runtimeId -eq 'win-x86'
@@ -709,7 +1355,7 @@ public static class SetupPackage
         Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value $manifest.version
         if ($manifest.company) { Set-ItemProperty -Path $uninstallKey -Name Publisher -Value $manifest.company }
         Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $InstallDir
-        Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`" -InstallDir `"$InstallDir`""
+        Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\uninstall.ps1`" -InstallDir `"$InstallDir`""
         Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value (Join-Path $InstallDir $manifest.exe)
 
         Write-Host "설치 완료: $InstallDir\$($manifest.exe)"
