@@ -244,6 +244,8 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   (_queueReady). Save fault도 이 비정상 순서의
   후유증일 가능성이 크나, 인프로세스 Save 재도입은
   Windows에서 이 순서로 먼저 확인한 뒤 판단한다.
-  setup은 폴더형에 더해 Windows 내장 IExpress로
-  단일 <Name>-Setup.exe(자가추출: zip+bootstrap ->
-  install.ps1)를 생성한다.
+  setup은 폴더형에 더해 단일 <Name>-Setup.exe를
+  생성한다. IExpress는 사용자 PC에서 SED 오류가 나
+  폐기했고, C# 부트스트랩에 패키지 zip을 내장해
+  self-contained single-file로 publish한다
+  (권한 상승 -> 임시 폴더 추출 -> install.ps1).
