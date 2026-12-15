@@ -108,7 +108,7 @@ samples/11-Database, framework, win-x64): 전체 6,242,406 bytes /
 대상 PC에는 .NET 10 Desktop Runtime + 도달 가능한 MS-SQL
 Server가 필요하다 (SqlClient dll은 bin에 함께 들어간다).
 
-## 설치 패키지 (setup, 2026-12-14; 단일 setup.exe 2026-12-16)
+## 설치 패키지 (setup, 2026-12-14; 단일 setup.exe 2026-12-16; GUI 마법사 2026-12-16)
 
 OCX를 쓰는 프로그램은 파일만 복사해서는 다른 PC에서 실행되지
 않는다 (OCX가 없거나 등록되지 않으면 REGDB_E_CLASSNOTREG).
@@ -133,15 +133,22 @@ setup/
   README-설치.txt
 ```
 
-폴더형에 더해 단일 `<Name>-Setup.exe`도 생성된다. 작은 C#
-부트스트랩에 패키지 전체(zip)를 리소스로 내장해 self-contained
-single-file로 publish한 것으로 (trim+압축, 부트스트랩 약
-10~11MB + payload), 대상 PC에 .NET이 없어도 실행된다. 실행하면
-관리자 권한 상승 → 임시 폴더에 풀어 기존 `install.ps1` 실행
-(OCX 등록, 바로가기, 제거 항목까지 동일). 생성에는 빌드 PC의
-.NET SDK가 필요하고 첫 publish 때 runtime pack을 NuGet에서
-받을 수 있다. publish가 안 되면 폴더 패키지만 남고 이유가
-경고로 표시된다. (IExpress 방식은 SED 오류로 폐기했다.)
+폴더형에 더해 단일 `<Name>-Setup.exe`도 생성된다. WinForms
+설치 마법사(시작 → 설치 위치 선택 → 진행률·설치 기록 → 완료,
+완료 시 바로 실행 선택 가능)에 패키지 전체(zip)를 리소스로
+내장해 self-contained single-file로 publish한 것으로
+(압축 포함. WinForms는 trim이 SDK에서 차단돼(NETSDK1175)
+부트스트랩만 win-x86 약 44MB, win-x64 약 48MB + payload로,
+콘솔 부트스트랩(약 10MB)보다 크다),
+대상 PC에 .NET이 없어도 실행된다. 콘솔 창은 뜨지 않는다
+(WinExe + install.ps1 숨김 실행, 출력은 마법사 진행 페이지에
+표시). 관리자 권한은 매니페스트로 처음부터 요청한다.
+`-InstallDir <경로>`/`-NoShortcut`/`-SkipRuntimeCheck`는
+마법사 기본값을 채우고, `/quiet`는 UI 없이 설치한다.
+생성에는 빌드 PC의 .NET SDK가 필요하고 첫 publish 때
+runtime pack을 NuGet에서 받을 수 있다. publish가 안 되면
+폴더 패키지만 남고 이유가 경고로 표시된다. (IExpress 방식은
+SED 오류로, 콘솔 부트스트랩은 도스 창이 떠서 폐기했다.)
 
 `install.bat` 동작: 관리자 권한 자동 상승 → .NET 10 Desktop
 Runtime(비트수 일치) 확인, 없으면 다운로드 안내 후 중단
