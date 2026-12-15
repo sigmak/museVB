@@ -4110,6 +4110,33 @@ Check("ocx sync: exit capture is property-bag only, never stream Save",
                           "not called")),
         "skip diagnostic names the policy: " +
         string.Join(" | ", noop.Diagnostics));
+
+    // Nested property-bag object + picture bytes (bag
+    // conversion, 2026-12-15): representable, not dropped,
+    // and round-trips through the .frx bag form.
+    var nestedDiagnostics = new List<string>();
+    var nestedBag = OcxPropertySync.BagBytesFromEntries(
+        new (string, object?)[]
+        {
+            ("MouseIcon", new byte[] { 1, 2, 3 }),
+            ("Workbook", new List<(string, object?)>
+            {
+                ("SheetName", "Sheet1"),
+                ("MaxRow", 42),
+            }),
+        }, nestedDiagnostics);
+    Assert(nestedDiagnostics.Count == 0,
+        "nested/picture entries representable: " +
+        string.Join(" | ", nestedDiagnostics));
+    var parsed = FrxPropertyBag.TryParse(nestedBag)!;
+    Assert(parsed.Find("MouseIcon")!.Value is byte[],
+        "picture bytes stored");
+    var block = FrxPropertyBag.TryParse(
+        (byte[])parsed.Find("Workbook")!.Value!)!;
+    Assert(block.Find("SheetName")!.Value as string ==
+               "Sheet1" &&
+           Convert.ToInt32(block.Find("MaxRow")!.Value) == 42,
+        "nested bag round-trips");
 });
 
 // ---- OCX site contract: property-notify dispatch (2026-12-14) -----

@@ -733,16 +733,45 @@ internal sealed class MainForm : Form
     {
         if (_project is null) return;
         if (!ConfirmDiscardIfDirty()) return;
-        _project.Changed -= RefreshAll;
-        CloseAllViews();
-        _project = null;
-        _explorerSignature = "";
-        _ocxRelaunchOfferedFor = null;
-        _gitRepo = GitRepoStatus.NotARepository;
-        _gitStatus.Text = "";
-        _errors.Items.Clear();
-        RefreshAll();
-        SetStatus("Project closed.");
+        // Close Project must return to the empty IDE, never
+        // exit it (2026-12-15: it terminated the IDE — OCX
+        // host teardown during view disposal; DesignCanvas
+        // now orphans OCX hosts instead of disposing them).
+        // Each step isolated + breadcrumbed so a failure
+        // logs and the empty IDE still appears.
+        OcxBreadcrumb.Mark("CloseProject begin");
+        try
+        {
+            _project.Changed -= RefreshAll;
+            OcxBreadcrumb.Mark("CloseProject -> CloseAllViews");
+            CloseAllViews();
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            ShowError(
+                "프로젝트를 닫는 중 오류가 발생했지만 IDE는 " +
+                $"계속 실행됩니다:\n{ex.Message}");
+        }
+        finally
+        {
+            _project = null;
+            _explorerSignature = "";
+            _ocxRelaunchOfferedFor = null;
+            _gitRepo = GitRepoStatus.NotARepository;
+            _gitStatus.Text = "";
+            _errors.Items.Clear();
+            try { RefreshAll(); }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+                _output.AppendText(
+                    $"> Close Project refresh failed: " +
+                    $"{ex.Message}\r\n");
+            }
+            SetStatus("Project closed.");
+            OcxBreadcrumb.Mark("CloseProject done (empty IDE)");
+        }
     }
 
     private void NewProject()
@@ -1345,8 +1374,21 @@ internal sealed class MainForm : Form
         _armedCanvas?.CancelToolboxTool();
         foreach (var view in _views.Values.ToList())
         {
-            _docs.TabPages.Remove(view.Page);
-            view.Page.Dispose();
+            try
+            {
+                OcxBreadcrumb.Mark(
+                    "CloseAllViews -> dispose " +
+                    view.Document.Item.RelativePath);
+                _docs.TabPages.Remove(view.Page);
+                view.Page.Dispose();
+            }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+                _output.AppendText(
+                    $"> Closing {view.Document.Item.RelativePath} " +
+                    $"failed: {ex.Message}\r\n");
+            }
         }
         _views.Clear();
         _active.Cleared();
