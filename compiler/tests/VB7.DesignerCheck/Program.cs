@@ -3291,12 +3291,16 @@ Check("ocx internal edit mode state machine", () =>
     Assert(ran.SequenceEqual(new[] { "edit" }),
         "dispatch routes internal edit");
     // Activation sequence (F1Book 2026-12-14: pass-through
-    // alone = scrollbar only, cells dead): enter must
-    // in-place + UI activate, UIDead=false, release capture,
-    // focus OCX window; exit UI-deactivates, UIDead=true.
+    // alone = scrollbar only, cells dead): enter takes a
+    // scalar-only snapshot first (no blob Save — Save faults
+    // while UI-activated, 2026-12-15), then in-place + UI
+    // activate, UIDead=false, release capture, focus OCX
+    // window; exit UI-deactivates, UIDead=true, and only
+    // then captures persisted state deactivated.
     Assert(OcxInternalEditActivation.Plan(entering: true)
             .SequenceEqual(new[]
             {
+                OcxInternalEditStep.ScalarSnapshot,
                 OcxInternalEditStep.InPlaceActivate,
                 OcxInternalEditStep.UiActivate,
                 OcxInternalEditStep.NotifyUiDead,
@@ -3308,7 +3312,8 @@ Check("ocx internal edit mode state machine", () =>
             {
                 OcxInternalEditStep.UiDeactivate,
                 OcxInternalEditStep.NotifyUiDead,
-            }), "exit deactivation sequence");
+                OcxInternalEditStep.CaptureAfterDeactivate,
+            }), "exit deactivation-then-capture sequence");
     Assert(OcxInternalEditActivation.OleVerbInPlaceActivate == -5 &&
            OcxInternalEditActivation.OleVerbUiActivate == -4 &&
            OcxInternalEditActivation.AmbientUiDeadDispId == -710,
@@ -3893,12 +3898,15 @@ Check("ocx sync: internal-edit blob survives exit + reopen",
     // F1Book 2026-12-14: type into the sheet in internal edit
     // (or the designer verb window), exit, re-enter — input
     // gone. Sheet-internal edits change no sync-eligible
-    // scalar; persistence is the OleObjectBlob alone. The
-    // entry snapshot is taken before UI activation, so its
-    // blob capture may fail or come back empty; the exit
-    // capture must still run and a blob differing from the
-    // stored one must be written, or the canvas rebuild
-    // recreates the control from the old .frx state.
+    // scalar; persistence is the OleObjectBlob alone.
+    // 2026-12-15: Save faults while UI-activated
+    // (OleSaveToStream ExecutionEngineException on entry),
+    // so the entry snapshot is scalar-only — the blob
+    // getter must not run at entry at all — and the exit
+    // capture (after UIDeactivate in the shell) diffs
+    // against the stored .frx blob: a differing blob is
+    // written, or the canvas rebuild recreates the control
+    // from the old .frx state.
     var library = SyncFixtureLibrary();
     var dir = Directory.CreateDirectory(Path.Combine(
         Path.GetTempPath(), "vb7-internal-edit-" +
@@ -3920,31 +3928,38 @@ Check("ocx sync: internal-edit blob survives exit + reopen",
         session.Save(frmPath);
         Assert(!session.IsDirty, "baseline saved");
 
-        // Reopen; entry snapshot blob capture FAILS (control
-        // not UI-activated yet), no scalar changes during the
-        // edit, exit capture returns the edited sheet.
+        // Reopen; entry snapshot is scalar-only: even a blob
+        // getter that would throw (the UI-activated Save
+        // fault) is never invoked. No scalar changes during
+        // the edit; exit capture returns the edited sheet.
         session = DesignerSession.Open(frmPath);
         session.ActiveXTypeLibraries = new[] { library };
         sheet = session.Document.FindControl(sheet.Name)!;
         var edited = new byte[] { 9, 9, 9, 9, 9 };
+        var entryBlobCalls = 0;
         var snapshot = session.CaptureOcxSnapshot(sheet,
             _ => null,
-            () => throw new InvalidOperationException(
-                "saving the OleObjectBlob failed " +
-                "(HRESULT 0x80004005)"))!;
-        Assert(snapshot.Blob is null &&
-               snapshot.BlobFailure is not null,
-            "entry capture failed pre-activation");
+            () =>
+            {
+                entryBlobCalls++;
+                throw new InvalidOperationException(
+                    "Save must not run at entry");
+            },
+            captureBlob: false)!;
+        Assert(entryBlobCalls == 0 && snapshot.BlobSkipped &&
+               snapshot.Blob is null &&
+               snapshot.BlobFailure is null,
+            "entry snapshot scalar-only, no Save at entry");
         var result = session.SyncOcxProperties(sheet,
             _ => null, () => edited, snapshot);
         Assert(result.Changed.Contains("OleObjectBlob") &&
                result.BlobChanged,
-            "exit capture retried and blob synced: " +
+            "exit capture blob synced: " +
             string.Join(",", result.Changed));
         Assert(result.Diagnostics.Any(d =>
                    d.Contains("exit capture") &&
                    d.Contains(OleObjectBlob.Fingerprint(edited)) &&
-                   d.Contains("snapshot capture failed")),
+                   d.Contains("scalar-only snapshot")),
                "blob decision logged with fingerprints: " +
                string.Join(" | ", result.Diagnostics));
         Assert(session.ReadFrxBlob(
@@ -3963,27 +3978,30 @@ Check("ocx sync: internal-edit blob survives exit + reopen",
                    .SequenceEqual(edited),
             "edited blob survives save/reopen");
 
-        // Entry capture empty (null) instead of failing: same
-        // exit persistence, still no scalar change.
+        // Scalar-only snapshot again (property-page/verb
+        // close shape): same exit persistence, still no
+        // scalar change.
         var edited2 = new byte[] { 7, 7, 7 };
         var snapshot2 = reopened.CaptureOcxSnapshot(again,
-            _ => null, () => null)!;
+            _ => null, captureBlob: false)!;
+        Assert(snapshot2.BlobSkipped, "close snapshot scalar-only");
         var result2 = reopened.SyncOcxProperties(again,
             _ => null, () => edited2, snapshot2);
         Assert(result2.Changed.Contains("OleObjectBlob") &&
                reopened.ReadFrxBlob(
                    again.GetProperty("OleObjectBlob")!)!
                    .SequenceEqual(edited2),
-            "empty entry blob does not gate exit blob");
+            "scalar-only snapshot does not gate exit blob");
 
-        // No-edit exit: captured blob equals the stored payload
-        // (raw form of the length-prefixed VB6 entry) — no
-        // rewrite, no dirty.
+        // No-edit exit: scalar-only snapshot, captured blob
+        // equals the stored payload — no rewrite, no dirty
+        // (stored-diff is the guard now that there is no
+        // entry blob to diff against).
         var clean = DesignerSession.Open(frmPath);
         clean.ActiveXTypeLibraries = new[] { library };
         var cleanSheet = clean.Document.FindControl(sheet.Name)!;
         var snapshot3 = clean.CaptureOcxSnapshot(cleanSheet,
-            _ => null, () => edited)!;
+            _ => null, captureBlob: false)!;
         var noop = clean.SyncOcxProperties(cleanSheet,
             _ => null, () => edited, snapshot3);
         Assert(!noop.AnyChange && !clean.IsDirty,
