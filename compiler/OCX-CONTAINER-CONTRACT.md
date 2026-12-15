@@ -66,3 +66,27 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
 - 남은 한계: 스트림·가방 저장을 둘 다 거부하는 컨트롤의
   쓰기 전용 셀 속성은 디자이너 내부 변경이 유지되지 않는다
   (코드 설정은 런타임 정상). Windows 재확인 필요.
+
+## 2026-12-15 ComImport 평탄화
+
+- MSACAL.Calendar 내부 편집 진입 AccessViolation
+  (0x80004003)이 캡처 순서 수정 후에도 같은 자리
+  (`IPersistStream.Save`)에서 재발해 근본 원인을 확정했다:
+  .NET `[ComImport]`는 관리 인터페이스 상속을 vtable에
+  반영하지 않으므로 `IPersistStream : IPersist` 선언에서
+  `Save` 호출이 실제로는 네이티브 `Load(빈 스트림)` 슬롯을,
+  `IsDirty`가 `GetClassID` 슬롯을 호출하고 있었다.
+  fpSpread 스트림 Save의 E_FAIL도 같은 결함이었다.
+- 같은 결함이 있던 IPersistStream, IPersistStreamInit,
+  IPersistStorage, IPersistFile, IPersistPropertyBag,
+  IPicture(: IDispatch) 6개를 전부 평탄화했다(상속 제거,
+  베이스 메서드 재선언). 나머지 COM 선언은 이미 평탄화
+  상태임을 전수 확인했다.
+- 재발 방지: ComImport 인터페이스에 관리 베이스가 있으면
+  IdeCheck가 실패한다(IdeCheck 104/104, 적합성 320/320).
+- 위 vaSpread 후속의 "스트림·가방 둘 다 거부" 한계와
+  영속성 폴백 체인의 실제 동작은 이 수정으로 전제가
+  바뀌었으므로, Windows에서 MSACAL 내부 편집 진입,
+  fpSpread/F1Book 내부 편집 입력 → 종료 → 재진입/저장·
+  재열람으로 재확인해야 한다. 헤드리스 검사만으로는
+  확정하지 않는다.
