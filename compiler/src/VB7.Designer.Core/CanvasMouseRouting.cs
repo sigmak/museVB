@@ -568,8 +568,11 @@ public enum OcxInternalEditStep
     /// UI-activated) but while ambient UserMode is still
     /// True — the mode the edit ran in; F1Book's Save
     /// faulted on Esc exit when the edit had run in
-    /// design mode. Property bag first, stream only when
-    /// the bag carries nothing complete.</summary>
+    /// design mode, and again (2026-12-15) when an
+    /// incomplete property bag fell back to the stream
+    /// chain. Property-bag ONLY: no in-process
+    /// stream/storage/file Save on the designer exit
+    /// path, incomplete bag accepted, no bag skips.</summary>
     CaptureAfterDeactivate,
     /// <summary>Ambient UserMode (-709) back to False
     /// after the exit capture: plain design state.</summary>

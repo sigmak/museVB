@@ -207,81 +207,87 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             property.DispId);
     }
 
-    /// <summary>Persisted-state capture for snapshot/sync:
-    /// IPersistStream blob, else IPersistPropertyBag as a VB7
-    /// bag blob. May throw — callers isolate (non-fatal).</summary>
+    /// <summary>Persisted-state capture for exit/close sync:
+    /// IPersistPropertyBag ONLY, as a VB7 bag blob. The
+    /// designer exit path never calls an in-process
+    /// IPersistStream/IPersistStorage/IPersistFile Save
+    /// (host.SaveOcxBlob): F1Book's stream Save faults with
+    /// ExecutionEngineException — an uncatchable native
+    /// fault, not an HRESULT — on Esc exit even after
+    /// UIDeactivate, via the raw OleSaveToStream path, when
+    /// its property bag was incomplete and capture fell
+    /// back to the stream chain (2026-12-15, cell edit
+    /// working, Esc exit killed the IDE). Probing Save to
+    /// find out is not an option in-process, and the live
+    /// control's state cannot move to a helper process.
+    /// Policy (OcxPropertySync.DecideExitCapture): a bag
+    /// with any representable entry is used even when
+    /// object values were dropped (dropped names logged);
+    /// no bag / all-dropped skips blob capture with a
+    /// diagnostic, leaving the stored blob untouched and
+    /// relying on scalar sync + live-host preservation.
+    /// Tradeoff: state only a stream blob carries may not
+    /// survive save/reopen; it survives in-session.</summary>
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
         VbAxHost host, string phase)
     {
-        // Property bag FIRST, stream chain only when the bag
-        // carries nothing usable: F1Book's IPersistStream
-        // Save faults with ExecutionEngineException (an
-        // uncatchable native fault, not an HRESULT) even
-        // after UIDeactivate (2026-12-15 Esc exit,
-        // OleSaveToStream) — calling it to find out kills
-        // the IDE, so a control that offers a complete
-        // property bag never reaches the stream path. A bag
-        // with dropped object values is incomplete, so that
-        // case (and no-bag controls: fpSpread's E_FAIL
-        // stream, storage/file state) still uses the
-        // storage/stream/file chain, then the bag as last
-        // resort. Every attempt logs (phase, interface,
-        // HRESULT, bytes, fingerprint).
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
-            $"({phase}) starting");
-        if (host.TrySaveOcxPropertyBag() is { Count: > 0 } bagEntries)
+            $"({phase}) starting (property-bag only; " +
+            "stream/storage/file Save not called)");
+        var bagEntries = host.TrySaveOcxPropertyBag();
+        if (bagEntries is null || bagEntries.Count == 0)
         {
-            var bag = BagBytesLogged(control, bagEntries, phase,
-                out var dropped);
-            if (dropped == 0)
-            {
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): no property bag state; blob " +
+                "capture skipped, stored blob untouched, " +
+                "scalar sync + live host carry the edit");
+            return null;
+        }
+        var bag = BagBytesLogged(control, bagEntries, phase,
+            out var droppedNames);
+        switch (OcxPropertySync.DecideExitCapture(
+                    hasBag: true, bagEntries.Count,
+                    droppedNames.Count))
+        {
+            case OcxExitCapture.SkipAllDropped:
                 LogOcx(
-                    $"ActiveX: {control.Name} persist capture " +
-                    $"({phase}): complete property bag; " +
-                    "stream Save not called");
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): property bag " +
+                    $"dropped all {droppedNames.Count} " +
+                    "object value(s) (" +
+                    string.Join(", ", droppedNames) +
+                    "); blob capture skipped, stored blob " +
+                    "untouched, scalar sync + live host " +
+                    "carry the edit");
+                return null;
+            case OcxExitCapture.UsePropertyBag
+                when droppedNames.Count > 0:
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): incomplete " +
+                    "property bag accepted; dropped " +
+                    $"{droppedNames.Count} object value(s) " +
+                    "(" + string.Join(", ", droppedNames) +
+                    ") — that state survives in-session " +
+                    "in the live host but may not survive " +
+                    "save/reopen; stream Save not called");
                 return bag;
-            }
-            LogOcx(
-                $"ActiveX: {control.Name} persist capture " +
-                $"({phase}): property bag dropped {dropped} " +
-                "object value(s); trying storage/stream/file");
-        }
-        try
-        {
-            if (host.SaveOcxBlob() is { Length: > 0 } blob)
-            {
+            default:
                 LogOcx(
-                    $"ActiveX: {control.Name} persist capture " +
-                    $"({phase}) -> " +
-                    OleObjectBlob.Fingerprint(blob));
-                return blob;
-            }
-            LogOcx(
-                $"ActiveX: {control.Name} persist capture " +
-                $"({phase}): no storage/stream/file state");
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): complete property " +
+                    "bag; stream Save not called");
+                return bag;
         }
-        catch (Exception ex)
-            when (ex is not OutOfMemoryException)
-        {
-            LogOcx(
-                $"ActiveX: {control.Name} persist capture " +
-                $"({phase}): storage/stream/file failed: " +
-                ex.Message.Split('\n')[0]);
-            throw;
-        }
-        LogOcx(
-            $"ActiveX: {control.Name} persist capture " +
-            $"({phase}): no persistence interface produced " +
-            "state");
-        return null;
     }
 
     private byte[] BagBytesLogged(FrmControl control,
         IReadOnlyList<(string Name, object? Value)> entries,
-        string phase, out int dropped)
+        string phase, out IReadOnlyList<string> droppedNames)
     {
-        var bag = BagBytes(control, entries, out dropped);
+        var bag = BagBytes(control, entries, out droppedNames);
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}) -> property bag, {entries.Count} " +
@@ -295,12 +301,17 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private byte[] BagBytes(FrmControl control,
         IReadOnlyList<(string Name, object? Value)> entries,
-        out int dropped)
+        out IReadOnlyList<string> droppedNames)
     {
         var diagnostics = new List<string>();
         var bag = OcxPropertySync
             .BagBytesFromEntries(entries, diagnostics);
-        dropped = diagnostics.Count;
+        // Diagnostics are "<Name>: object value (<type>) ..."
+        // (BagBytesFromEntries); surface the names so the
+        // exit log says exactly what state was dropped.
+        droppedNames = diagnostics
+            .Select(line => line.Split(':')[0])
+            .ToList();
         foreach (var line in diagnostics)
             LogOcxOnce(control.Name + "\nbag" + line,
                 $"ActiveX: {control.Name}." + line);
@@ -510,9 +521,13 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 // ExecutionEngineException while UI-activated
                 // (OleSaveToStream, 2026-12-15) and still
                 // faulted on Esc exit after UIDeactivate when
-                // the edit had run in design mode — capture
-                // now runs deactivated but in the user mode
-                // the edit ran in, property-bag first.
+                // the edit had run in design mode, and again
+                // on Esc exit (2026-12-15, cell edit working)
+                // when an incomplete property bag fell back
+                // to the stream chain — capture now runs
+                // deactivated, in the user mode the edit ran
+                // in, property-bag ONLY (no in-process
+                // stream/storage/file Save on this path).
                 // UIDeactivate also commits any in-progress
                 // cell edit in a well-behaved sheet control
                 // before its state is read back. Persistence
