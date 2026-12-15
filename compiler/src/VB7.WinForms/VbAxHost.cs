@@ -3355,70 +3355,6 @@ public class VbAxHost : AxHost, IVbControl
         }
     }
 
-    /// <summary>Capture persisted state through AxHost's own
-    /// OcxState getter — the exact VS designer path
-    /// (GetOcxState: OleSaveToStream / OleSave / property
-    /// bag by storage type, inside AxHost, with its site).
-    /// Returns Save-data bytes (CLSID prefix stripped) for
-    /// .frx storage, or null when AxHost has no state.
-    /// Managed failures log and return null; a native fault
-    /// inside the control's Save is uncatchable, hence the
-    /// breadcrumb immediately before the getter.</summary>
-    public byte[]? CaptureOcxStateBlob()
-    {
-        Crumb("AxHost.OcxState get (capture)");
-        AxHost.State? state;
-        try { state = OcxState; }
-        catch (Exception ex)
-            when (ex is not OutOfMemoryException)
-        {
-            PersistLog("AxHost.OcxState get failed: " +
-                       ex.Message.Split('\n')[0]);
-            return null;
-        }
-        if (state is null)
-        {
-            PersistLog("AxHost.OcxState is null");
-            return null;
-        }
-        // State's stream/storageType are private; read them
-        // by reflection (same documented-approach family as
-        // the licenseKey field). Field names are stable in
-        // .NET WinForms (ms / storageType); probe variants.
-        object? streamValue = null;
-        var storageType = -1;
-        foreach (var field in typeof(AxHost.State).GetFields(
-                     System.Reflection.BindingFlags.NonPublic |
-                     System.Reflection.BindingFlags.Instance))
-        {
-            var value = field.GetValue(state);
-            if (value is MemoryStream) streamValue = value;
-            else if (value is int number &&
-                     field.Name.Contains("storage",
-                         StringComparison.OrdinalIgnoreCase))
-                storageType = number;
-        }
-        if (streamValue is not MemoryStream stream ||
-            stream.Length == 0)
-        {
-            PersistLog(
-                "AxHost.OcxState has no readable stream " +
-                $"(storageType={storageType})");
-            return null;
-        }
-        var bytes = stream.ToArray();
-        if (storageType != AxStateStorage &&
-            bytes.Length > 16 &&
-            Guid.TryParse(_clsid, out var clsid) &&
-            new Guid(bytes.AsSpan(0, 16)) == clsid)
-            bytes = bytes[16..];
-        PersistLog(
-            $"AxHost.OcxState captured storageType=" +
-            $"{storageType} " +
-            OleObjectBlob.Fingerprint(bytes));
-        return bytes.Length > 0 ? bytes : null;
-    }
-
     /// <summary>Load persisted design-time state (.frx
     /// OleObjectBlob) through whichever persistence interface
     /// the blob came from. Failure is a clear error naming
@@ -4077,6 +4013,24 @@ public class VbAxHost : AxHost, IVbControl
         }
         try
         {
+            return PictureBytes(picture, name);
+        }
+        finally
+        {
+            if (Marshal.IsComObject(value))
+                Marshal.ReleaseComObject(value);
+        }
+    }
+
+    /// <summary>IPicture -> image bytes with the empty-picture
+    /// guard; shared by the Picture property read-back and
+    /// property-bag object conversion. Caller owns the
+    /// picture RCW.</summary>
+    private byte[]? PictureBytes(IPicture picture, string name)
+    {
+        if (_pictureCapturePoisoned) return null;
+        try
+        {
             // Empty picture guard: an unset MouseIcon/Picture
             // still returns a non-null StdPicture whose type is
             // PICTYPE_NONE (0) with a zero handle, and some
@@ -4121,11 +4075,6 @@ public class VbAxHost : AxHost, IVbControl
                 "for this control: " +
                 ex.Message.Split('\n')[0]);
             return null;
-        }
-        finally
-        {
-            if (Marshal.IsComObject(value))
-                Marshal.ReleaseComObject(value);
         }
     }
 
@@ -4190,7 +4139,136 @@ public class VbAxHost : AxHost, IVbControl
                 "no bag state captured");
             return null;
         }
-        return bag.Entries;
+        return ConvertBagEntries(bag.Entries, depth: 0);
+    }
+
+    /// <summary>Make bag object values representable without
+    /// ever calling the control's stream/storage Save (which
+    /// faults uncatchably for F1Book in every in-process
+    /// form, OcxState getter included, 2026-12-15):
+    /// IPicture -> image bytes (empty-guarded), a nested
+    /// IPersistPropertyBag object -> its own entries as a
+    /// nested list (BagBytesFromEntries stores it as a
+    /// BeginProperty-style block; designer/codegen re-apply
+    /// via ApplyOcxNestedBagValue). Anything else passes
+    /// through and is named as dropped by the bag writer.
+    /// Depth-capped so a self-referencing object cannot
+    /// recurse forever.</summary>
+    private List<(string Name, object? Value)> ConvertBagEntries(
+        IReadOnlyList<(string Name, object? Value)> entries,
+        int depth)
+    {
+        var result = new List<(string, object?)>();
+        foreach (var (name, value) in entries)
+        {
+            var converted = value;
+            try
+            {
+                if (value is IPicture picture)
+                    converted = PictureBytes(picture, name);
+                else if (depth < 3 &&
+                         value is IPersistPropertyBag nested)
+                {
+                    var nestedBag = new CollectingPropertyBag();
+                    Crumb($"IPersistPropertyBag.Save nested " +
+                          $"('{name}')");
+                    var hr = nested.Save(nestedBag, false, true);
+                    if (hr >= 0 && nestedBag.Entries.Count > 0)
+                    {
+                        converted = ConvertBagEntries(
+                            nestedBag.Entries, depth + 1);
+                        PersistLog(
+                            $"bag object '{name}' captured " +
+                            $"as nested property bag " +
+                            $"({nestedBag.Entries.Count} " +
+                            "entries)");
+                    }
+                }
+            }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+                PersistLog(
+                    $"bag object '{name}' conversion failed: " +
+                    ex.Message.Split('\n')[0]);
+                converted = value;
+            }
+            result.Add((name, converted));
+        }
+        return result;
+    }
+
+    /// <summary>Re-apply one nested-bag value captured by
+    /// ConvertBagEntries: get the object property, set the
+    /// nested scalar on it late-bound, putref it back.
+    /// Designer reopen and generated code both call this;
+    /// failures are diagnostics, never crashes.</summary>
+    public void ApplyOcxNestedBagValue(string objectName,
+        string propertyName, object? value)
+    {
+        try
+        {
+            if (GetOcxProperty(objectName, 0) is not
+                    IDispatch dispatch)
+                return;
+            try
+            {
+                if (TryResolveDispId(dispatch, propertyName,
+                        out var id) >= 0)
+                {
+                    var variant = Variant.FromObject(value,
+                        0, false, out _);
+                    var argsPtr = Marshal.AllocHGlobal(
+                        Marshal.SizeOf<Variant>());
+                    var namedPtr = Marshal.AllocHGlobal(
+                        sizeof(int));
+                    try
+                    {
+                        Marshal.StructureToPtr(variant, argsPtr,
+                            fDeleteOld: false);
+                        Marshal.WriteInt32(namedPtr,
+                            DispIdPropertyPut);
+                        var parameters = new DispParams
+                        {
+                            Args = argsPtr,
+                            NamedArgs = namedPtr,
+                            ArgCount = 1,
+                            NamedArgCount = 1,
+                        };
+                        var result = new Variant();
+                        var exception = new ExcepInfo();
+                        dispatch.Invoke(id, Guid.Empty, 0,
+                            (ushort)DispatchFlags.PropertyPut,
+                            ref parameters, ref result,
+                            ref exception, out _);
+                        Variant.Clear(ref result);
+                        FreeExcepInfo(ref exception);
+                    }
+                    finally
+                    {
+                        var stored =
+                            Marshal.PtrToStructure<Variant>(
+                                argsPtr);
+                        Variant.Clear(ref stored);
+                        Marshal.FreeHGlobal(argsPtr);
+                        Marshal.FreeHGlobal(namedPtr);
+                    }
+                }
+            }
+            finally
+            {
+                if (Marshal.IsComObject(dispatch))
+                    Marshal.ReleaseComObject(dispatch);
+            }
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            ReportDiagnostic(
+                $"ActiveX: {DisplayName()} nested bag " +
+                $"{objectName}.{propertyName} not applied: " +
+                ex.Message.Split('\n')[0]);
+        }
     }
 
     [ComImport]
