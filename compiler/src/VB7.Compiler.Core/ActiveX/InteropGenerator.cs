@@ -112,11 +112,11 @@ public static class AxInteropGenerator
         var declared = isEvent ? coclass.EventInterface
                                : coclass.DefaultInterface;
         if (!string.IsNullOrWhiteSpace(declared))
-            return AxWrapperGenerator.SanitizeIdentifier(
-                declared[(declared.LastIndexOf('.') + 1)..]);
-        var coclassName =
-            AxWrapperGenerator.SanitizeIdentifier(coclass.Name);
-        return isEvent ? coclassName + "Events" : "I" + coclassName;
+            return AxWrapperGenerator.EscapeIdentifier(AxWrapperGenerator.RawIdentifier(
+                declared[(declared.LastIndexOf('.') + 1)..]));
+        var coclassName = AxWrapperGenerator.RawIdentifier(coclass.Name);
+        return AxWrapperGenerator.EscapeIdentifier(isEvent ? coclassName + "Events"
+                            : "I" + coclassName);
     }
 
     private static string UniqueInterfaceName(
@@ -138,10 +138,9 @@ public static class AxInteropGenerator
                 claims++;
         }
         if (claims <= 1) return baseName;
-        var suffix = "_" +
-            AxWrapperGenerator.SanitizeIdentifier(coclass.Name) +
+        var suffix = "_" + AxWrapperGenerator.RawIdentifier(coclass.Name) +
             (isEvent ? "Events" : "");
-        return baseName + suffix;
+        return AxWrapperGenerator.EscapeIdentifier(AxWrapperGenerator.RawIdentifier(baseName.TrimStart('@')) + suffix);
     }
 
     /// <summary>Interop interfaces for one coclass (default +
@@ -220,7 +219,8 @@ public static class AxInteropGenerator
                     interfaceName, property, signatures);
                 continue;
             }
-            var name = MemberName(property.Name, interfaceName);
+            var name = Escape(MemberName(property.Name,
+                interfaceName));
             if (!propertyNames.Add(name))
             {
                 sb.AppendLine($"        // duplicate property " +
@@ -254,7 +254,8 @@ public static class AxInteropGenerator
         foreach (var ev in coclass.Evts)
         {
             if (ev.DispId >= 0x60000000) continue;
-            var name = MemberName(ev.Name, interfaceName);
+            var name = Escape(MemberName(ev.Name,
+                interfaceName));
             var parameters = ParameterList(library, ev.Params,
                 eventSink: true, forceRequired: false,
                 out var signature);
@@ -281,6 +282,7 @@ public static class AxInteropGenerator
         HashSet<string> signatures)
     {
         var (type, marshal, note) = InteropType(library, property.Type);
+        if (type == "void") type = "object";
         if (property.Hidden || property.Restricted)
             sb.AppendLine("        " + EditorBrowsableNever);
         if (note is not null)
@@ -318,7 +320,8 @@ public static class AxInteropGenerator
             sb.AppendLine("        }");
         }
         if (property.CanPut && property.CanPutRef &&
-            signatures.Add("set_" + name + "Ref(" + type + ")"))
+            signatures.Add("set_" + name.TrimStart('@') +
+                "Ref(" + type + ")"))
         {
             // Both Let and Set exist: the property setter is the
             // put; putref gets its own method (facade naming).
@@ -326,7 +329,8 @@ public static class AxInteropGenerator
             sb.AppendLine(
                 $"        [{Rt}DispId({DispId(property.DispId)})]");
             sb.AppendLine(
-                $"        void set_{name}Ref(" +
+                "        void " + Escape("set_" +
+                    name.TrimStart('@') + "Ref") + "(" +
                 $"{ValueParameter(type, marshal, valueName)}); " +
                 "// property-putref (Set semantics)");
         }
@@ -346,7 +350,7 @@ public static class AxInteropGenerator
             var parameters = ParameterList(library, property.Index,
                 eventSink: false, forceRequired: false,
                 out var signature);
-            var name = "get_" + baseName;
+            var name = Escape("get_" + baseName);
             if (signatures.Add(name + "(" + signature + ")"))
             {
                 if (property.Hidden || property.Restricted)
@@ -375,7 +379,7 @@ public static class AxInteropGenerator
             var all = parameters.Length == 0
                 ? value : parameters + ", " + value;
             var allSignature = signature + "," + type;
-            var name = "set_" + baseName;
+            var name = Escape("set_" + baseName);
             if (signatures.Add(name + "(" + allSignature + ")"))
             {
                 if (property.Hidden || property.Restricted)
@@ -394,7 +398,7 @@ public static class AxInteropGenerator
                               "skipped (first definition wins)");
             if (property.CanPut && property.CanPutRef)
             {
-                var refName = "set_" + baseName + "Ref";
+                var refName = Escape("set_" + baseName + "Ref");
                 if (signatures.Add(
                         refName + "(" + allSignature + ")"))
                 {
@@ -416,11 +420,12 @@ public static class AxInteropGenerator
         // A method sharing a property's name (or the interface
         // name) cannot keep it in C#; DispId still drives the
         // dispatch, so the rename loses nothing on the wire.
-        var name = MemberName(
+        var rawName = MemberName(
             AxWrapperGenerator.MethodMemberName(coclass, method),
             interfaceName);
-        if (propertyNames.Contains(name))
-            name += "_Method";
+        if (propertyNames.Contains(Escape(rawName)))
+            rawName += "_Method";
+        var name = Escape(rawName);
         var parameters = ParameterList(library, method.Params,
             eventSink: false, forceRequired: false,
             out var signature);
@@ -770,31 +775,50 @@ public static class AxInteropGenerator
 
     // ---- names ---------------------------------------------------------------
 
+    private static string Escape(string raw) =>
+        AxWrapperGenerator.EscapeIdentifier(raw);
+
+    /// <summary>Raw (unescaped) member name; escape the final
+    /// spelling only (get_/set_/@keyword concatenation is
+    /// invalid C# — fpSpr60 CS1001 cascade, 2026-12-15).</summary>
     private static string MemberName(string name, string interfaceName)
     {
-        var sanitized = AxWrapperGenerator.SanitizeIdentifier(name);
-        return sanitized.Equals(interfaceName,
+        var raw = AxWrapperGenerator.RawIdentifier(name);
+        return raw.Equals(
+                AxWrapperGenerator.RawIdentifier(
+                    interfaceName.TrimStart('@')),
                 StringComparison.OrdinalIgnoreCase)
-            ? sanitized + "_" : sanitized;
+            ? raw + "_" : raw;
     }
 
     private static string ParamName(string name)
     {
-        var sanitized = AxWrapperGenerator.SanitizeIdentifier(
+        var raw = AxWrapperGenerator.RawIdentifier(
             name.Length == 0 ? "arg" : name);
-        if (sanitized.Length > 1 && char.IsUpper(sanitized[0]) &&
-            char.IsLower(sanitized[1]))
-            sanitized = char.ToLowerInvariant(sanitized[0]) +
-                        sanitized[1..];
-        return sanitized;
+        if (raw.Length > 1 && char.IsUpper(raw[0]) &&
+            char.IsLower(raw[1]))
+            raw = char.ToLowerInvariant(raw[0]) + raw[1..];
+        // Lowering can create a keyword (Event -> event).
+        return Escape(raw);
     }
 
     private static string UniqueParamName(
         string wanted, IReadOnlyList<AxParameter> index)
     {
+        // ParameterList dedups duplicates with _2, _3...;
+        // the value name must avoid those spellings too
+        // (index Value/value -> value, value_2, so the
+        // setter value is value_3, not a duplicate value_2).
         var taken = new HashSet<string>(
-            index.Select(p => ParamName(p.Name)),
             StringComparer.OrdinalIgnoreCase);
+        foreach (var param in index)
+        {
+            var candidate = ParamName(param.Name);
+            var stem = candidate;
+            var m = 2;
+            while (!taken.Add(candidate))
+                candidate = stem + "_" + m++;
+        }
         var name = wanted;
         var n = 2;
         while (taken.Contains(name)) name = wanted + "_" + n++;

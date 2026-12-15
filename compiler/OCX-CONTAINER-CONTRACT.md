@@ -210,3 +210,25 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   Windows 재확인 대기: 셀 입력 -> Esc -> Save All ->
   Close Project -> 재열람 유지, persist capture 줄에
   vendor Write 성공이 찍히는지.
+- 후속 9(2026-12-15): 재확인 결과 내부 편집 수정이
+  여전히 초기화됐고, fpSpr60 setup 컴파일은 생성 C#
+  CS1001/CS1055 연쇄 오류(1428개)로 죽었다. (1) 식별자:
+  SanitizeIdentifier의 @키워드에 접두/접미를 붙이는
+  형태(get_@event, @eventEventHandler, Ax@class)와
+  파라미터 소문자화로 생기는 키워드(Event->event),
+  위생 후 충돌(Foo-Bar/Foo_Bar), 중복 파라미터,
+  void 슬롯이 전부 무효 C#였다. RawIdentifier로 만들고
+  최종 철자에서 한 번만 EscapeIdentifier 하도록
+  파사드/인터롭 전체를 고치고, 이상한 이름 픽스처가
+  Roslyn으로 컴파일되는 검사를 추가했다(WinFormsCheck
+  47/47). (2) 영속성: 캡처가 Esc 종료 때만 돌던 것을
+  Save All/빌드/닫기 확인(FlushForSave)에서도 돌게
+  했다 — 내부 편집 중이면 종료시켜 캡처하고, 종료
+  캡처가 저장 블롭 변경을 증명 못 했거나 live-dirty인
+  컨트롤은 blob-only로 재캡처한다(스칼라 기본값
+  대량 동기화 없음, DesignerCheck 83/83). 벤더 발견
+  판정(반쪽 쌍/시그니처 거부 사유), 저장 캡처, 복원
+  (저장 블롭 지문+벤더 레시피)이 Output에 남는다.
+  Windows 재확인 대기: fpSpr60 setup 컴파일, 셀 입력
+  -> Save All(편집 중/Esc 후 모두) -> Close -> 재열람
+  유지, persist capture (save) 줄과 restore 줄.

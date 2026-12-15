@@ -69,7 +69,7 @@ public static class AxWrapperGenerator
 
     /// <summary>C# class name for a control coclass wrapper.</summary>
     public static string ClassNameFor(AxCoClass coclass) =>
-        "Ax" + SanitizeIdentifier(coclass.Name);
+        EscapeIdentifier("Ax" + RawIdentifier(coclass.Name));
 
     /// <summary>C# class name for a non-control coclass wrapper
     /// (plain name, VB6 Dim x As Lib.Helper shape).</summary>
@@ -84,13 +84,14 @@ public static class AxWrapperGenerator
     /// <summary>Namespace holding a library's enums/constants/
     /// records: VB7.ActiveX.Generated.&lt;Library&gt;.</summary>
     public static string LibraryNamespaceFor(AxTypeLibrary library) =>
-        GeneratedNamespace + "." + SanitizeIdentifier(library.Name);
+        GeneratedNamespace + "." +
+        EscapeIdentifier(RawIdentifier(library.Name));
 
     /// <summary>Full C# name of a generated enum type.</summary>
     public static string EnumTypeNameFor(
         AxTypeLibrary library, string enumName) =>
         LibraryNamespaceFor(library) + "." +
-        SanitizeIdentifier(ShortName(enumName));
+        EscapeIdentifier(RawIdentifier(ShortName(enumName)));
 
     /// <summary>Full C# name of the library constants class (all
     /// module/interface constants and enum members, VB6-unqualified
@@ -101,39 +102,102 @@ public static class AxWrapperGenerator
     public static string RecordTypeNameFor(
         AxTypeLibrary library, string recordName) =>
         LibraryNamespaceFor(library) + "." +
-        SanitizeIdentifier(ShortName(recordName));
+        EscapeIdentifier(RawIdentifier(ShortName(recordName)));
 
     private static string ShortName(string name) =>
         name[(name.LastIndexOf('.') + 1)..];
 
     /// <summary>Facade event member name: the OCX event name, unless
-    /// it collides with a generated property/method (then +Event).</summary>
+    /// it collides (after C# sanitization) with a generated
+    /// property/method, an earlier event, a generated delegate
+    /// type, or the wrapper class itself — then "Event" is
+    /// appended until unique. Deterministic from the coclass
+    /// alone so codegen event subscription (WinFormsCodeGen)
+    /// resolves the same name the facade declares. fpSpr60
+    /// setup compile (2026-12-15) died with a cascade of
+    /// CS1001/CS1055 from one unsanitized/colliding generated
+    /// identifier; every generated name now goes through
+    /// RawIdentifier + EscapeIdentifier exactly once, at the
+    /// final spelling.</summary>
     public static string EventMemberName(AxCoClass coclass, AxEvent ev)
     {
-        var collides =
-            coclass.Props.Any(p =>
-                p.Name.Equals(ev.Name, StringComparison.OrdinalIgnoreCase) &&
-                !ExtenderMembers.Contains(p.Name)) ||
-            coclass.Meths.Any(m =>
-                m.Name.Equals(ev.Name, StringComparison.OrdinalIgnoreCase) &&
-                !IsPlumbing(m));
-        return collides ? ev.Name + "Event" : ev.Name;
+        var taken = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            RawIdentifier(ClassNameFor(coclass).TrimStart('@')),
+            RawIdentifier(ComClassNameFor(coclass).TrimStart('@')),
+        };
+        foreach (var property in coclass.Props)
+        {
+            if (ExtenderMembers.Contains(property.Name)) continue;
+            var raw = RawIdentifier(property.Name);
+            taken.Add(raw);
+            taken.Add("get_" + raw);
+            taken.Add("set_" + raw);
+            taken.Add("set_" + raw + "Ref");
+        }
+        foreach (var method in coclass.Meths)
+        {
+            if (IsPlumbing(method)) continue;
+            if (coclass.IsControl &&
+                ExtenderMembers.Contains(method.Name)) continue;
+            taken.Add(RawIdentifier(
+                MethodMemberName(coclass, method)));
+        }
+        foreach (var constant in coclass.Consts)
+            taken.Add(RawIdentifier(constant.Name));
+        foreach (var other in coclass.Evts)
+        {
+            if (ReferenceEquals(other, ev)) break;
+            // Earlier events claim their member + delegate names;
+            // a later event sanitizing to the same spelling
+            // (Foo-Bar vs Foo_Bar) must not redeclare either.
+            var earlier = RawIdentifier(other.Name);
+            taken.Add(earlier);
+            taken.Add(earlier + "Event");
+            taken.Add(earlier + "EventHandler");
+            taken.Add(earlier + "EventEventHandler");
+        }
+        var name = ev.Name;
+        while (taken.Contains(RawIdentifier(name)) ||
+               taken.Contains(RawIdentifier(name) + "EventHandler"))
+            name += "Event";
+        return name;
     }
 
     /// <summary>Generated C# name of a method: its name, or
-    /// Name_Method when a property (or get_/set_ accessor) of the
-    /// same name wins the plain name.</summary>
+    /// Name_Method when a property (or get_/set_ accessor), an
+    /// event/delegate, a constant, or the wrapper class wins
+    /// the plain (sanitized) name.</summary>
     public static string MethodMemberName(
         AxCoClass coclass, AxMethod method)
     {
-        var collides = coclass.Props.Any(p =>
-            !ExtenderMembers.Contains(p.Name) &&
-            (p.Name.Equals(method.Name,
-                 StringComparison.OrdinalIgnoreCase) ||
-             ("get_" + p.Name).Equals(method.Name,
-                 StringComparison.OrdinalIgnoreCase) ||
-             ("set_" + p.Name).Equals(method.Name,
-                 StringComparison.OrdinalIgnoreCase)));
+        var raw = RawIdentifier(method.Name);
+        var collides =
+            raw.Equals(RawIdentifier(
+                    ClassNameFor(coclass).TrimStart('@')),
+                StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals(RawIdentifier(
+                    ComClassNameFor(coclass).TrimStart('@')),
+                StringComparison.OrdinalIgnoreCase) ||
+            coclass.Props.Any(p =>
+                !ExtenderMembers.Contains(p.Name) &&
+                (RawIdentifier(p.Name).Equals(raw,
+                     StringComparison.OrdinalIgnoreCase) ||
+                 ("get_" + RawIdentifier(p.Name)).Equals(raw,
+                     StringComparison.OrdinalIgnoreCase) ||
+                 ("set_" + RawIdentifier(p.Name)).Equals(raw,
+                     StringComparison.OrdinalIgnoreCase) ||
+                 ("set_" + RawIdentifier(p.Name) + "Ref").Equals(
+                     raw, StringComparison.OrdinalIgnoreCase))) ||
+            coclass.Evts.Any(e =>
+                RawIdentifier(e.Name).Equals(raw,
+                    StringComparison.OrdinalIgnoreCase) ||
+                (RawIdentifier(e.Name) + "EventHandler").Equals(
+                    raw, StringComparison.OrdinalIgnoreCase)) ||
+            coclass.Consts.Any(c =>
+                RawIdentifier(c.Name).Equals(raw,
+                    StringComparison.OrdinalIgnoreCase));
         return collides ? method.Name + "_Method" : method.Name;
     }
 
@@ -169,6 +233,17 @@ public static class AxWrapperGenerator
                 StringComparison.OrdinalIgnoreCase)))
             return RecordTypeNameFor(library, recordName);
         return type.ScalarCSharpType;
+    }
+
+    /// <summary>CSharpTypeFor for a value slot (property,
+    /// parameter, field): VT_EMPTY maps to void, which is only
+    /// legal as a method return — a void-typed property or
+    /// parameter in the typelib becomes object.</summary>
+    internal static string SlotType(
+        AxTypeLibrary library, AxType type)
+    {
+        var resolved = CSharpTypeFor(library, type);
+        return resolved == "void" ? "object" : resolved;
     }
 
     /// <summary>The non-control coclass a dispatch/unknown slot is
@@ -302,20 +377,30 @@ public static class AxWrapperGenerator
             StringComparer.OrdinalIgnoreCase) { "Constants" };
         foreach (var enumDef in library.EnumDefs)
         {
-            if (!typeNames.Add(SanitizeIdentifier(enumDef.Name)))
+            if (!typeNames.Add(RawIdentifier(enumDef.Name)))
                 continue; // duplicate type name: first wins
             if (enumDef.Hidden || enumDef.Restricted)
                 sb.AppendLine("    " + EditorBrowsableNever);
             sb.AppendLine(
-                $"    public enum {SanitizeIdentifier(enumDef.Name)}");
+                "    public enum " +
+                EscapeIdentifier(RawIdentifier(enumDef.Name)));
             sb.AppendLine("    {");
             var seen = new HashSet<string>(
                 StringComparer.OrdinalIgnoreCase);
             foreach (var member in enumDef.MemberList)
             {
-                var name = SanitizeIdentifier(member.Name);
-                if (!seen.Add(name)) name += "_" + member.Value;
-                sb.AppendLine($"        {name} = " +
+                var raw = RawIdentifier(member.Name);
+                var name = raw;
+                if (!seen.Add(name))
+                {
+                    name = raw + "_" + member.Value;
+                    var suffix = 2;
+                    while (!seen.Add(name))
+                        name = raw + "_" + member.Value +
+                               "_" + suffix++;
+                }
+                sb.AppendLine(
+                    $"        {EscapeIdentifier(name)} = " +
                     member.Value.ToString(
                         CultureInfo.InvariantCulture) + ",");
             }
@@ -324,38 +409,54 @@ public static class AxWrapperGenerator
         }
         foreach (var record in library.RecordDefs)
         {
-            if (!typeNames.Add(SanitizeIdentifier(record.Name)))
+            if (!typeNames.Add(RawIdentifier(record.Name)))
                 continue;
-            sb.AppendLine(
-                $"    public struct {SanitizeIdentifier(record.Name)}");
+            sb.AppendLine("    public struct " +
+                EscapeIdentifier(RawIdentifier(record.Name)));
             sb.AppendLine("    {");
             var seen = new HashSet<string>(
                 StringComparer.OrdinalIgnoreCase);
             foreach (var field in record.FieldList)
             {
-                var name = SanitizeIdentifier(field.Name);
-                if (!seen.Add(name)) continue;
+                var raw = RawIdentifier(field.Name);
+                // A field may not share the struct's name.
+                if (raw.Equals(RawIdentifier(record.Name),
+                        StringComparison.OrdinalIgnoreCase))
+                    raw += "_Field";
+                var name = raw;
+                var suffix = 2;
+                while (!seen.Add(name))
+                    name = raw + "_" + suffix++;
                 sb.AppendLine(
-                    $"        public {CSharpTypeFor(library, field.Type)} {name};");
+                    $"        public {SlotType(library, field.Type)} " +
+                    $"{EscapeIdentifier(name)};");
             }
             sb.AppendLine("    }");
             sb.AppendLine();
         }
         foreach (var module in library.ModuleDefs)
         {
-            var moduleName = SanitizeIdentifier(module.Name);
+            var moduleName = RawIdentifier(module.Name);
             if (!typeNames.Add(moduleName))
+            {
                 moduleName += "_Module";
-            sb.AppendLine("    public static class " + moduleName);
+                var suffix = 2;
+                while (!typeNames.Add(moduleName))
+                    moduleName = RawIdentifier(module.Name) +
+                        "_Module_" + suffix++;
+            }
+            sb.AppendLine("    public static class " +
+                EscapeIdentifier(moduleName));
             sb.AppendLine("    {");
-            GenConstants(sb, library, module.Consts, "        ");
+            GenConstants(sb, library, module.Consts, "        ",
+                moduleName);
             sb.AppendLine("    }");
             sb.AppendLine();
         }
         sb.AppendLine("    public static class Constants");
         sb.AppendLine("    {");
         GenConstants(sb, library, library.AllConstants.ToList(),
-            "        ");
+            "        ", "Constants");
         sb.AppendLine("    }");
         sb.AppendLine("}");
         return sb.ToString();
@@ -363,12 +464,13 @@ public static class AxWrapperGenerator
 
     private static void GenConstants(StringBuilder sb,
         AxTypeLibrary library, IReadOnlyList<AxConstant> constants,
-        string pad)
+        string pad, string enclosingName)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { enclosingName };
         foreach (var constant in constants)
         {
-            var name = SanitizeIdentifier(constant.Name);
+            var name = RawIdentifier(constant.Name);
             if (!seen.Add(name))
             {
                 sb.AppendLine(pad + "// duplicate constant " +
@@ -376,7 +478,7 @@ public static class AxWrapperGenerator
                 continue;
             }
             sb.AppendLine(pad + ConstantDeclaration(
-                library, constant, name));
+                library, constant, EscapeIdentifier(name)));
         }
     }
 
@@ -395,6 +497,18 @@ public static class AxWrapperGenerator
                 long => "long",
                 _ => "int",
             };
+        // Only scalar/string/enum types can be C# const; a
+        // void/array/record-typed typelib constant degrades to
+        // a static readonly object instead of not compiling.
+        var constEligible = type is "string" or "bool" or "byte"
+            or "short" or "ushort" or "int" or "uint" or "long"
+            or "ulong" or "float" or "double" or "decimal" ||
+            (constant.Type?.EnumName is not null &&
+             library.FindEnum(constant.Type.EnumName) is not null);
+        if (!constEligible && constant.Value is not null and
+                not DateTime)
+            return $"public static readonly object {name} = " +
+                   $"{Literal(library, constant.Type, constant.Value)};";
         return constant.Value switch
         {
             null => $"public const object {name} = null;",
@@ -501,19 +615,35 @@ public static class AxWrapperGenerator
         }
         sb.AppendLine();
 
+        // Sanitized-name ownership across member kinds: two
+        // typelib names that sanitize to one C# spelling
+        // (Foo-Bar / Foo_Bar, case variants) must not both
+        // declare it. Properties win, then methods (overloads
+        // among themselves are legal), then events (renamed
+        // by EventMemberName), constants last.
         var memberNames = new HashSet<string>(
-            StringComparer.OrdinalIgnoreCase);
+            StringComparer.OrdinalIgnoreCase)
+        {
+            RawIdentifier(className.TrimStart('@')),
+        };
         foreach (var constant in coclass.Consts)
         {
-            var name = SanitizeIdentifier(constant.Name);
-            if (name == className || !memberNames.Add(name) ||
-                coclass.Props.Any(p => p.Name.Equals(constant.Name,
-                    StringComparison.OrdinalIgnoreCase)) ||
-                coclass.Meths.Any(m => m.Name.Equals(constant.Name,
-                    StringComparison.OrdinalIgnoreCase)))
+            var name = RawIdentifier(constant.Name);
+            if (memberNames.Contains(name) ||
+                coclass.Props.Any(pr =>
+                    RawIdentifier(pr.Name) == name) ||
+                coclass.Meths.Any(m => !IsPlumbing(m) &&
+                    RawIdentifier(MethodMemberName(coclass, m))
+                        == name) ||
+                coclass.Evts.Any(e =>
+                    RawIdentifier(EventMemberName(coclass, e))
+                        == name ||
+                    RawIdentifier(EventMemberName(coclass, e)) +
+                        "EventHandler" == name))
                 continue;
+            memberNames.Add(name);
             sb.AppendLine("        " + ConstantDeclaration(
-                library, constant, name));
+                library, constant, EscapeIdentifier(name)));
         }
         if (coclass.Consts.Count > 0) sb.AppendLine();
 
@@ -523,7 +653,13 @@ public static class AxWrapperGenerator
         {
             if (isControl && ExtenderMembers.Contains(property.Name))
                 continue;
-            if (!generated.Add("P:" + property.Name)) continue;
+            if (!generated.Add("P:" +
+                    RawIdentifier(property.Name))) continue;
+            var rawProp = RawIdentifier(property.Name);
+            memberNames.Add(rawProp);
+            memberNames.Add("get_" + rawProp);
+            memberNames.Add("set_" + rawProp);
+            memberNames.Add("set_" + rawProp + "Ref");
             GenProperty(sb, ctx, property);
         }
         foreach (var method in coclass.Meths)
@@ -531,7 +667,8 @@ public static class AxWrapperGenerator
             if (IsPlumbing(method)) continue;
             if (isControl && ExtenderMembers.Contains(method.Name))
                 continue;
-            var signature = "M:" + MethodMemberName(coclass, method) +
+            var signature = "M:" + RawIdentifier(
+                    MethodMemberName(coclass, method)) +
                 "(" + string.Join(",", method.Params.Select(p =>
                     (p.Type.ByRef ? "ref " : "") +
                     ParamType(ctx, p) +
@@ -551,6 +688,9 @@ public static class AxWrapperGenerator
             StringComparer.OrdinalIgnoreCase);
         foreach (var ev in coclass.Evts)
         {
+            // Exact-name duplicates are one event declared by
+            // two source interfaces; sanitized variants are
+            // renamed apart by EventMemberName.
             if (!seenEvents.Add(ev.Name)) continue;
             GenEvent(sb, ctx, ev);
         }
@@ -589,8 +729,9 @@ public static class AxWrapperGenerator
     private static void GenProperty(StringBuilder sb, Ctx ctx,
         AxProperty property)
     {
-        var name = MemberName(ctx, property.Name);
-        var type = CSharpTypeFor(ctx.Library, property.Type);
+        var rawName = MemberName(ctx, property.Name);
+        var name = EscapeIdentifier(rawName);
+        var type = SlotType(ctx.Library, property.Type);
         var dispid = property.DispId.ToString(
             CultureInfo.InvariantCulture);
         GenHidden(sb, property.Hidden, property.Restricted);
@@ -602,7 +743,9 @@ public static class AxWrapperGenerator
             if (property.CanGet)
             {
                 sb.AppendLine(
-                    $"        public {type} get_{name}({indexParams}) =>");
+                    $"        public {type} " +
+                    $"{EscapeIdentifier("get_" + rawName)}" +
+                    $"({indexParams}) =>");
                 sb.AppendLine("            " + ConvertCall(ctx,
                     property.Type,
                     InvokeExpr(ctx, property.Name, dispid,
@@ -616,39 +759,48 @@ public static class AxWrapperGenerator
                     ? "PropertyPutRef" : "PropertyPut";
                 var setterParams = ParameterList(ctx, property.Index,
                     forceRequired: true);
+                var valueName = UniqueValueName(property.Index);
                 sb.AppendLine(
-                    $"        public void set_{name}({setterParams}, {type} value) =>");
+                    $"        public void " +
+                    $"{EscapeIdentifier("set_" + rawName)}" +
+                    $"({setterParams}, {type} {valueName}) =>");
                 sb.AppendLine("            " + InvokeExpr(ctx,
                     property.Name, dispid, kind,
-                    $"new object?[] {{ {indexArgs}, {PassExpr(property.Type, "value")} }}",
+                    $"new object?[] {{ {indexArgs}, {PassExpr(property.Type, valueName)} }}",
                     $"new int[] {{ {indexHints}, {Hint(property.Type)} }}") + ";");
                 if (property.CanPut && property.CanPutRef)
                 {
                     sb.AppendLine(
-                        $"        public void set_{name}Ref({setterParams}, {type} value) =>");
+                        $"        public void " +
+                        $"{EscapeIdentifier("set_" + rawName + "Ref")}" +
+                        $"({setterParams}, {type} {valueName}) =>");
                     sb.AppendLine("            " + InvokeExpr(ctx,
                         property.Name, dispid, "PropertyPutRef",
-                        $"new object?[] {{ {indexArgs}, {PassExpr(property.Type, "value")} }}",
+                        $"new object?[] {{ {indexArgs}, {PassExpr(property.Type, valueName)} }}",
                         $"new int[] {{ {indexHints}, {Hint(property.Type)} }}") + ";");
                 }
             }
             if (property.IsDefault && property.CanGet)
             {
+                var indexNames = UniqueParamNames(property.Index);
                 var indexerParams = string.Join(", ",
-                    property.Index.Select(p =>
-                        CSharpTypeFor(ctx.Library, p.Type) + " " +
-                        ParamName(p.Name)));
-                var callArgs = string.Join(", ",
-                    property.Index.Select(p => ParamName(p.Name)));
+                    property.Index.Select((p, i) =>
+                        SlotType(ctx.Library, p.Type) + " " +
+                        indexNames[i]));
+                var callArgs = string.Join(", ", indexNames);
                 sb.AppendLine("        " + SerializationHidden);
                 sb.AppendLine(
                     $"        public {type} this[{indexerParams}]");
                 sb.AppendLine("        {");
                 sb.AppendLine(
-                    $"            get => get_{name}({callArgs});");
+                    "            get => " +
+                    EscapeIdentifier("get_" + rawName) +
+                    $"({callArgs});");
                 if (property.CanPut || property.CanPutRef)
                     sb.AppendLine(
-                        $"            set => set_{name}({callArgs}, value);");
+                        "            set => " +
+                        EscapeIdentifier("set_" + rawName) +
+                        $"({callArgs}, value);");
                 sb.AppendLine("        }");
             }
             sb.AppendLine();
@@ -679,7 +831,9 @@ public static class AxWrapperGenerator
         if (property.CanPut && property.CanPutRef)
         {
             sb.AppendLine(
-                $"        public void set_{name}Ref({type} value) =>");
+                "        public void " +
+                EscapeIdentifier("set_" + rawName + "Ref") +
+                $"({type} value) =>");
             sb.AppendLine("            " + (ctx.IsControl
                 ? $"SetOcxPropertyRef({StrLit(property.Name)}, {dispid}, {PassExpr(property.Type, "value")}, {Hint(property.Type)})"
                 : InvokeExpr(ctx, property.Name, dispid,
@@ -695,11 +849,12 @@ public static class AxWrapperGenerator
     private static void GenMethod(StringBuilder sb, Ctx ctx,
         AxMethod method)
     {
-        var name = MemberName(ctx,
+        var rawName = MemberName(ctx,
             MethodMemberName(ctx.CoClass, method));
+        var name = EscapeIdentifier(rawName);
         var returnType = CSharpTypeFor(ctx.Library, method.ReturnType);
         var needsNew = ctx.IsControl && NeedsNew(method.Name) &&
-            name == SanitizeIdentifier(method.Name);
+            rawName == RawIdentifier(method.Name);
         GenHidden(sb, method.Hidden, method.Restricted);
         sb.AppendLine(
             $"        public {(needsNew ? "new " : "")}{returnType} {name}({ParameterList(ctx, method.Params)})");
@@ -715,7 +870,9 @@ public static class AxWrapperGenerator
                 "System.Collections.Generic.List<object?> { " +
                 ArgList(ctx, fixedParams) + " };");
             sb.AppendLine(
-                $"            foreach (var __item in {ParamName(paramArray.Name)}) __argsList.Add(__item);");
+                "            foreach (var __item in " +
+                UniqueParamNames(method.Params)[^1] +
+                ") __argsList.Add(__item);");
             sb.AppendLine(
                 "            var __args = __argsList.ToArray();");
         }
@@ -742,7 +899,7 @@ public static class AxWrapperGenerator
             var param = method.Params[i];
             if (!param.Type.ByRef || param.IsParamArray) continue;
             sb.AppendLine(
-                $"            {ParamName(param.Name)} = " +
+                $"            {UniqueParamNames(method.Params)[i]} = " +
                 ConvertCall(ctx, param.Type, $"__args[{i}]") + ";");
         }
         if (returnType != "void")
@@ -765,18 +922,20 @@ public static class AxWrapperGenerator
         AxEvent ev)
     {
         var member = EventMemberName(ctx.CoClass, ev);
-        var delegateName = SanitizeIdentifier(member) + "EventHandler";
-        var parameters = string.Join(", ", ev.Params.Select(p =>
+        var delegateName = EscapeIdentifier(
+            RawIdentifier(member) + "EventHandler");
+        var paramNames = UniqueParamNames(ev.Params);
+        var parameters = string.Join(", ", ev.Params.Select((p, i) =>
             (p.Type.ByRef ? "ref " : "") +
-            CSharpTypeFor(ctx.Library, p.Type) + " " +
-            ParamName(p.Name)));
+            SlotType(ctx.Library, p.Type) + " " +
+            paramNames[i]));
         GenHidden(sb, ev.Hidden, ev.Restricted);
         sb.AppendLine(
             $"        public delegate void {delegateName}({parameters});");
         var needsNew = ctx.IsControl && NeedsNew(member);
         GenHidden(sb, ev.Hidden, ev.Restricted);
         sb.AppendLine(
-            $"        public {(needsNew ? "new " : "")}event {delegateName}? {SanitizeIdentifier(member)};");
+            $"        public {(needsNew ? "new " : "")}event {delegateName}? {EscapeIdentifier(RawIdentifier(member))};");
         sb.AppendLine();
     }
 
@@ -799,8 +958,8 @@ public static class AxWrapperGenerator
                 $"                case {group.Key.ToString(CultureInfo.InvariantCulture)}: // {string.Join(", ", group.Select(e => e.Name))}");
             foreach (var ev in group)
             {
-                var member = SanitizeIdentifier(
-                    EventMemberName(ctx.CoClass, ev));
+                var member = EscapeIdentifier(RawIdentifier(
+                    EventMemberName(ctx.CoClass, ev)));
                 sb.AppendLine($"                    if ({member} is not null)");
                 sb.AppendLine("                    {");
                 for (var i = 0; i < ev.Params.Count; i++)
@@ -843,16 +1002,16 @@ public static class AxWrapperGenerator
     private static string ParamType(Ctx ctx, AxParameter param)
     {
         if (param.IsParamArray)
-            return CSharpTypeFor(ctx.Library,
+            return SlotType(ctx.Library,
                 param.Type.ElementType ?? AxType.Variant);
         if (param.Type.ByRef)
-            return CSharpTypeFor(ctx.Library, param.Type);
+            return SlotType(ctx.Library, param.Type);
         if (param.Optional && !param.HasDefault)
             return "object";
         if (param.Optional && param.HasDefault &&
             !IsConstDefault(ctx, param))
             return "object";
-        return CSharpTypeFor(ctx.Library, param.Type);
+        return SlotType(ctx.Library, param.Type);
     }
 
     private static bool IsConstDefault(Ctx ctx, AxParameter param)
@@ -885,27 +1044,28 @@ public static class AxWrapperGenerator
             if (!parameters[i].Optional &&
                 !parameters[i].IsParamArray)
                 lastRequired = i;
+        var names = UniqueParamNames(parameters);
         return string.Join(", ", parameters.Select((p, i) =>
         {
             if (p.IsParamArray)
-                return $"params {ParamType(ctx, p)}[] {ParamName(p.Name)}";
+                return $"params {ParamType(ctx, p)}[] {names[i]}";
             if (p.Type.ByRef)
-                return $"ref {ParamType(ctx, p)} {ParamName(p.Name)}";
+                return $"ref {ParamType(ctx, p)} {names[i]}";
             if (!p.Optional || forceRequired || i < lastRequired)
-                return $"{CSharpTypeFor(ctx.Library, p.Type)} {ParamName(p.Name)}";
+                return $"{SlotType(ctx.Library, p.Type)} {names[i]}";
             return IsConstDefault(ctx, p) && p.HasDefault
-                ? $"{ParamType(ctx, p)} {ParamName(p.Name)} = " +
+                ? $"{ParamType(ctx, p)} {names[i]} = " +
                   Literal(ctx.Library, p.Type, p.DefaultValue)
-                : $"object {ParamName(p.Name)} = null";
+                : $"object {names[i]} = null";
         }));
     }
 
     /// <summary>Argument expression placed in the dispatch args
     /// array: Missing substitution for omitted optional-no-default,
     /// default substitution for non-const defaults.</summary>
-    private static string ArgExpr(Ctx ctx, AxParameter param)
+    private static string ArgExpr(Ctx ctx, AxParameter param,
+        string name)
     {
-        var name = ParamName(param.Name);
         if (param.IsParamArray || param.Type.ByRef)
             return PassExpr(param.Type, name);
         if (param.Optional && !param.HasDefault)
@@ -919,10 +1079,14 @@ public static class AxWrapperGenerator
     }
 
     private static string ArgList(Ctx ctx,
-        IReadOnlyList<AxParameter> parameters) =>
-        string.Join(", ", parameters
-            .Where(p => !p.IsParamArray)
-            .Select(p => ArgExpr(ctx, p)));
+        IReadOnlyList<AxParameter> parameters)
+    {
+        var names = UniqueParamNames(parameters);
+        return string.Join(", ", parameters
+            .Select((p, i) => (p, i))
+            .Where(x => !x.p.IsParamArray)
+            .Select(x => ArgExpr(ctx, x.p, names[x.i])));
+    }
 
     /// <summary>Value as handed to dispatch. Enum/array/wrapper
     /// values pass as-is: the host marshals enums to VT_I4,
@@ -1006,10 +1170,22 @@ public static class AxWrapperGenerator
         {
             string text => StrLit(text),
             bool flag => flag ? "true" : "false",
-            float number => number.ToString("R",
-                CultureInfo.InvariantCulture) + "f",
-            double number => number.ToString("R",
-                CultureInfo.InvariantCulture),
+            float number => float.IsNaN(number)
+                ? "float.NaN"
+                : float.IsPositiveInfinity(number)
+                    ? "float.PositiveInfinity"
+                    : float.IsNegativeInfinity(number)
+                        ? "float.NegativeInfinity"
+                        : number.ToString("R",
+                            CultureInfo.InvariantCulture) + "f",
+            double number => double.IsNaN(number)
+                ? "double.NaN"
+                : double.IsPositiveInfinity(number)
+                    ? "double.PositiveInfinity"
+                    : double.IsNegativeInfinity(number)
+                        ? "double.NegativeInfinity"
+                        : number.ToString("R",
+                            CultureInfo.InvariantCulture),
             decimal number => number.ToString(
                 CultureInfo.InvariantCulture) + "m",
             DateTime date =>
@@ -1074,11 +1250,56 @@ public static class AxWrapperGenerator
     private static bool NeedsNew(string name) =>
         BaseMembers.Contains(name);
 
+    /// <summary>Raw (unescaped) member name; callers escape
+    /// the final spelling (get_/set_ prefixes included).</summary>
     private static string MemberName(Ctx ctx, string name)
     {
-        var sanitized = SanitizeIdentifier(name);
-        return sanitized == ctx.ClassName
-            ? sanitized + "_" : sanitized;
+        var raw = RawIdentifier(name);
+        return raw.Equals(
+                RawIdentifier(ctx.ClassName.TrimStart('@')),
+                StringComparison.OrdinalIgnoreCase)
+            ? raw + "_" : raw;
+    }
+
+    /// <summary>Unique generated parameter names for one
+    /// signature: duplicates after sanitization/lowering
+    /// (Value/value, Foo-Bar/Foo_Bar) get _2, _3...; names
+    /// colliding with generated locals are renamed too.
+    /// Every site that declares or references the parameters
+    /// must use this same list.</summary>
+    internal static IReadOnlyList<string> UniqueParamNames(
+        IReadOnlyList<AxParameter> parameters)
+    {
+        var used = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            "__args", "__argsList", "__result", "__item", "__v",
+        };
+        var result = new List<string>();
+        foreach (var param in parameters)
+        {
+            var raw = RawParamName(param.Name);
+            var name = raw;
+            var suffix = 2;
+            while (!used.Add(name))
+                name = raw + "_" + suffix++;
+            result.Add(EscapeIdentifier(name));
+        }
+        return result;
+    }
+
+    private static string UniqueValueName(
+        IReadOnlyList<AxParameter> index)
+    {
+        var used = new HashSet<string>(
+            UniqueParamNames(index).Select(
+                n => n.TrimStart('@')),
+            StringComparer.OrdinalIgnoreCase);
+        var name = "value";
+        var suffix = 2;
+        while (!used.Add(name))
+            name = "value_" + suffix++;
+        return name;
     }
 
     private static readonly HashSet<string> CSharpKeywords = new()
@@ -1098,29 +1319,59 @@ public static class AxWrapperGenerator
         "void", "volatile", "while",
     };
 
-    public static string SanitizeIdentifier(string name)
+    /// <summary>Final C# spelling of a typelib name. Apply
+    /// ONLY to the complete identifier: concatenating a
+    /// prefix/suffix onto an escaped keyword ("get_" +
+    /// "@event", "@event" + "EventHandler", "Ax" + "@class")
+    /// is not valid C# — that shape is the prime suspect in
+    /// the fpSpr60 CS1001 cascade (2026-12-15). Build with
+    /// RawIdentifier, escape once at the end.</summary>
+    public static string SanitizeIdentifier(string name) =>
+        EscapeIdentifier(RawIdentifier(name));
+
+    internal static string RawIdentifier(string name)
     {
         var sb = new StringBuilder();
         foreach (var ch in name)
-            sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
+            sb.Append(char.IsLetterOrDigit(ch) || ch == '_'
+                ? ch : '_');
         var result = sb.ToString();
         if (result.Length == 0 || char.IsDigit(result[0]))
             result = "_" + result;
-        return CSharpKeywords.Contains(result) ? "@" + result : result;
+        return result;
     }
 
-    private static string ParamName(string name)
+    internal static string EscapeIdentifier(string raw) =>
+        CSharpKeywords.Contains(raw) ? "@" + raw : raw;
+
+    private static string RawParamName(string name)
     {
-        var sanitized = SanitizeIdentifier(
+        var raw = RawIdentifier(
             name.Length == 0 ? "arg" : name);
-        if (sanitized.Length > 1 && char.IsUpper(sanitized[0]) &&
-            char.IsLower(sanitized[1]))
-            sanitized = char.ToLowerInvariant(sanitized[0]) +
-                        sanitized[1..];
-        return sanitized;
+        if (raw.Length > 1 && char.IsUpper(raw[0]) &&
+            char.IsLower(raw[1]))
+            raw = char.ToLowerInvariant(raw[0]) + raw[1..];
+        // Lowering can CREATE a keyword (Event -> event,
+        // Ref -> ref): escape happens in UniqueParamNames.
+        return raw;
     }
 
-    private static string StrLit(string value) =>
-        "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"")
-            .Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    private static string StrLit(string value)
+    {
+        var sb = new StringBuilder("\"");
+        foreach (var ch in value)
+            sb.Append(ch switch
+            {
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                '\r' => "\\r",
+                '\n' => "\\n",
+                '\t' => "\\t",
+                _ when char.IsControl(ch) =>
+                    "\\u" + ((int)ch).ToString("x4",
+                        CultureInfo.InvariantCulture),
+                _ => ch.ToString(),
+            });
+        return sb.Append('"').ToString();
+    }
 }
