@@ -127,8 +127,7 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   캡처 시점을 옮겼다. 진입/속성 페이지·verb 스냅샷은
   스칼라만(`BlobSkipped`, 활성화 전에 촬영, Save 호출
   없음), 종료/닫힘 동기화는 `DeactivateOcxUi`
-  (UIDeactivate + UIDead=True, ambient UserMode=False
-  유지 — 편집/캡처를 위해 True로 뒤집지 않는다) 후에만
+  (UIDeactivate + UIDead=True) 후에만
   블롭을 캡처해 저장된 .frx 블롭과 diff한다(다르면
   기록, 같으면 무변경·무dirty). verb/디자이너 창이
   스스로 UI 활성화한 경우도 닫힘 캡처 전에 무조건
@@ -137,3 +136,18 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   않는다. Windows 재확인 대기: F1Book 내부 편집 진입
   예외 없음, 셀 입력 → 종료 → 재진입/저장·재열람 유지,
   무편집 진입·종료 시 dirty 없음.
+
+- 후속 4(2026-12-15): 내부 편집 진입은 됐지만 스크롤바만
+  움직이고 셀 이동/입력/시트 탭이 안 됐으며, Esc 종료
+  캡처(OleSaveToStream)에서도 같은
+  ExecutionEngineException이 재발했다. ambient
+  UserMode=False가 셀 입력을 막는 것으로 보고, 내부 편집
+  동안만 UserMode=True로 뒤집는다(활성화 전 -709 통지,
+  design site DesignMode 토글 — 사이트 제거 없음). 종료는
+  UIDeactivate → 캡처(UserMode=True 유지) → UserMode=False
+  복원 순서다. 캡처는 IPersistPropertyBag 우선: 완전한
+  가방(버려진 개체 값 없음)이 있으면 스트림 Save를
+  호출하지 않는다(uncatchable native fault 회피). 가방이
+  없거나 불완전하면 기존 storage/stream/file 체인이다.
+  Windows 재확인 대기: 셀 이동/입력/시트 탭, Esc 종료
+  예외 없음, 입력 유지.

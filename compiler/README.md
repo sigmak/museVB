@@ -781,10 +781,17 @@ VB6/델파이처럼 프로젝트에 외부 DLL/OCX를 참조로 추가하고,
   컨트롤 Save 자체가 UI 활성화 상태에서 fault하는
   것으로 보고 캡처 시점을 옮겼다: 진입/속성 페이지·
   verb 스냅샷은 스칼라만(블롭 Save 없음, 활성화 전에
-  촬영), 종료/닫힘 캡처는 UIDeactivate 후(ambient
-  UserMode=False 유지, UIDead=True) 저장된 .frx 블롭과
-  diff해 기록한다. 라이브 호스트 보존이 세션 내 입력
-  유지를 뒷받침한다. Windows 재확인 대기다.)
+  촬영), 종료/닫힘 캡처는 UIDeactivate 후 저장된 .frx
+  블롭과 diff해 기록한다. 라이브 호스트 보존이 세션 내
+  입력 유지를 뒷받침한다. 후속(2026-12-15): 진입은 됐지만
+  스크롤바만 움직이고 셀/시트 탭이 죽어 있었고 Esc 종료
+  캡처에서도 같은 예외가 재발했다. ambient UserMode=False가
+  셀 입력을 막는 것으로 보고 내부 편집 동안만
+  UserMode=True로 뒤집고(활성화 전, -709 통지; design site의
+  DesignMode 토글) 종료 캡처 후 False로 복원하며, 캡처는
+  IPersistPropertyBag를 먼저 시도해 완전한 가방이 있으면
+  스트림 Save를 호출하지 않는다(uncatchable fault 회피).
+  Windows 재확인 대기다.)
   (VB7 속성 가방 형식의 .frx 블롭은 타입 있는 대입으로 풀린다.
   Picture 등 불투명 블롭은 문서화된 제한으로 주석이 남는다).
   디자이너 캔버스도 모델이 있고 등록돼 있고 비트수가 맞으면

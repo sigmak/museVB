@@ -459,8 +459,13 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       양쪽 브랜치 푸시 완료. 2026-12-15 후속 3:
       OleSaveToStream 줄에서도 재발해, 진입 스냅샷은
       스칼라만(블롭 Save 없음), 종료/속성 페이지·verb
-      닫힘 캡처는 UIDeactivate 후로 옮김(UserMode=False
-      유지). F1Book/MSACAL 내부 편집 진입이 예외 없이
+      닫힘 캡처는 UIDeactivate 후로 옮김. 후속 4:
+      진입해도 스크롤바만 움직이고 Esc 종료 캡처에서
+      재발해, 내부 편집 동안 ambient UserMode=True로
+      뒤집고 종료 캡처 후 복원, 캡처는 property bag
+      우선(완전하면 스트림 Save 미호출)으로 변경.
+      F1Book/MSACAL 내부 편집에서 셀 이동/입력/시트 탭이
+      되는지, Esc 종료가 예외 없이 되는지, 진입이 예외 없이
       되는지, 셀 입력이 종료·재진입과 저장·재열람 후
       남는지, 무편집 진입·종료 시 dirty가 없는지 재확인.
       그래도 fault하면 브레드크럼 마지막 줄과 Output

@@ -430,8 +430,9 @@ public static class OcxPropertySync
         // (OleSaveToStream on internal-edit entry,
         // 2026-12-15), so no Save runs at entry; the designer
         // captures here, at exit/close AFTER UIDeactivate,
-        // back in plain design state (ambient UserMode=False,
-        // UIDead=True — the state property-page sync always
+        // deactivated (UIDead=True; ambient UserMode still
+        // True from internal edit, restored after capture —
+        // the state property-page sync always
         // captured in). Sheet-internal edits change no
         // sync-eligible scalar, so "a property changed" must
         // not gate the blob when there is no snapshot blob to
