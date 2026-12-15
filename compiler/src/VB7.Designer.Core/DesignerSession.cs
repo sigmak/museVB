@@ -1937,19 +1937,28 @@ public sealed class DesignerSession
 
     /// <summary>Capture the pre-dialog snapshot for an OCX
     /// control (call BEFORE opening its property pages / running
-    /// a verb). The post-dialog sync persists only values that
-    /// changed versus this snapshot. Null when there is no
-    /// type-library model. Per-property read failures are
-    /// recorded in the snapshot, never thrown.</summary>
+    /// a verb, or before UI-activating it for internal edit).
+    /// The post-dialog sync persists only values that changed
+    /// versus this snapshot. Null when there is no type-library
+    /// model. Per-property read failures are recorded in the
+    /// snapshot, never thrown. With
+    /// <paramref name="captureBlob"/> false the snapshot is
+    /// scalar-only (BlobSkipped): no IPersist Save runs at
+    /// entry/pre-dialog — F1Book's Save faults while
+    /// UI-activated (2026-12-15) — and the exit/close sync
+    /// captures the blob after UIDeactivate, diffing against
+    /// the stored .frx blob.</summary>
     public OcxPropertySnapshot? CaptureOcxSnapshot(
         FrmControl control,
         Func<AxProperty, object?> getter,
-        Func<byte[]?>? blobGetter = null)
+        Func<byte[]?>? blobGetter = null,
+        bool captureBlob = true)
     {
         if (ActiveXInfoFor(control) is not { } model)
             return null;
         var snapshot = OcxPropertySync.CaptureSnapshot(
-            model.CoClass, getter, blobGetter,
+            model.CoClass, getter,
+            captureBlob ? blobGetter : null,
             OcxSyncExcluded(control));
         if (snapshot.WriteOnly is { Count: > 0 } writeOnly)
             NoteOcxWriteOnly(control, writeOnly);

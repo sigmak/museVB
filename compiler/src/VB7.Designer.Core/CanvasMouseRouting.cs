@@ -537,6 +537,11 @@ public sealed class OcxInternalEditMachine
 /// must do the full OLE activation sequence explicitly.</summary>
 public enum OcxInternalEditStep
 {
+    /// <summary>Scalar-only snapshot BEFORE activation. No
+    /// persisted-state blob capture at entry: F1Book's
+    /// IPersistStream Save faults while UI-activated
+    /// (OleSaveToStream, 2026-12-15).</summary>
+    ScalarSnapshot,
     /// <summary>IOleObject.DoVerb(OLEIVERB_INPLACEACTIVATE=-5).</summary>
     InPlaceActivate,
     /// <summary>IOleObject.DoVerb(OLEIVERB_UIACTIVATE=-4).</summary>
@@ -552,6 +557,12 @@ public enum OcxInternalEditStep
     FocusOcxWindow,
     /// <summary>IOleInPlaceObject.UIDeactivate on exit.</summary>
     UiDeactivate,
+    /// <summary>Read-back sync incl. persisted-state blob
+    /// capture, AFTER UIDeactivate (Save faults while
+    /// UI-activated). Ambient UserMode stays False
+    /// throughout — design mode, never flipped for editing
+    /// or capture.</summary>
+    CaptureAfterDeactivate,
 }
 
 public static class OcxInternalEditActivation
@@ -560,13 +571,16 @@ public static class OcxInternalEditActivation
     public const int OleVerbUiActivate = -4;
     public const int AmbientUiDeadDispId = -710;
 
-    /// <summary>Ordered activation steps. Enter: in-place, UI,
-    /// UIDead=false, capture release, focus OCX window. Exit:
-    /// UI-deactivate, UIDead=true. Pure; VbAxHost executes.</summary>
+    /// <summary>Ordered steps. Enter: scalar-only snapshot
+    /// (no blob Save), in-place, UI, UIDead=false, capture
+    /// release, focus OCX window. Exit: UI-deactivate,
+    /// UIDead=true, THEN read-back/blob capture deactivated.
+    /// Pure; DesignCanvas/VbAxHost execute.</summary>
     public static IReadOnlyList<OcxInternalEditStep> Plan(
         bool entering) => entering
         ? new[]
         {
+            OcxInternalEditStep.ScalarSnapshot,
             OcxInternalEditStep.InPlaceActivate,
             OcxInternalEditStep.UiActivate,
             OcxInternalEditStep.NotifyUiDead,
@@ -577,6 +591,7 @@ public static class OcxInternalEditActivation
         {
             OcxInternalEditStep.UiDeactivate,
             OcxInternalEditStep.NotifyUiDead,
+            OcxInternalEditStep.CaptureAfterDeactivate,
         };
 
     /// <summary>Ambient UIDead value for the mode: live (false)
