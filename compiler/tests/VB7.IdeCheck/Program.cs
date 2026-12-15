@@ -5834,6 +5834,8 @@ Check("ocx site contract: host surface present in metadata", () =>
                  "AdviseSink.OnDataChange",
                  "AdviseSink.OnSave",
                  "VbAxDesignSite.get_DesignMode",
+                 "VbAxDesignSite.set_DesignMode",
+                 "VbAxHost.RestoreDesignAmbientUserMode",
              })
         Assert(members.Contains(expected),
             "host surface has " + expected);
