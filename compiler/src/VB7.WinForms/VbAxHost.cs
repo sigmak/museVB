@@ -3526,7 +3526,8 @@ public class VbAxHost : AxHost, IVbControl
         if (ocx is not IPersistStreamInit &&
             ocx is not IPersistStream)
             return null;
-        IStream? streamObject = null;
+        var persistPtr = IntPtr.Zero;
+        var streamPtr = IntPtr.Zero;
         try
         {
             Crumb("IPersistStream.IsDirty");
@@ -3534,51 +3535,82 @@ public class VbAxHost : AxHost, IVbControl
                 ? init.IsDirty()
                 : ((IPersistStream)ocx).IsDirty();
             PersistLog("IPersistStream.IsDirty -> " + Hr(isDirty));
-            Crumb("CreateStreamOnHGlobal");
-            var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
-                out streamObject);
-            if (hr < 0 || streamObject is null)
+            // Raw pointers only from here (see the P/Invoke
+            // comment at CreateStreamOnHGlobalRaw): QI the
+            // persist interface ourselves instead of trusting
+            // the RCW cast, create the stream as a raw
+            // pointer instead of an Interface-marshaled RCW,
+            // and let ole32's OleSaveToStream drive the Save
+            // exactly as AxHost.GetOcxState does.
+            var unknown = Marshal.GetIUnknownForObject(ocx);
+            try
+            {
+                var iid = typeof(IPersistStreamInit).GUID;
+                var qi = Marshal.QueryInterface(unknown, in iid,
+                    out persistPtr);
+                if (qi < 0 || persistPtr == IntPtr.Zero)
+                {
+                    iid = typeof(IPersistStream).GUID;
+                    qi = Marshal.QueryInterface(unknown, in iid,
+                        out persistPtr);
+                }
+                if (qi < 0 || persistPtr == IntPtr.Zero)
+                {
+                    failures.Add(
+                        $"QueryInterface(IPersistStream) {Hr(qi)}");
+                    return null;
+                }
+            }
+            finally { Marshal.Release(unknown); }
+            Crumb("CreateStreamOnHGlobal (raw)");
+            var hr = CreateStreamOnHGlobalRaw(IntPtr.Zero, true,
+                out streamPtr);
+            if (hr < 0 || streamPtr == IntPtr.Zero)
             {
                 failures.Add($"CreateStreamOnHGlobal {Hr(hr)}");
                 return null;
             }
-            Crumb("IPersistStream.Save(stream, clearDirty=false)");
-            hr = ocx is IPersistStreamInit persistInit
-                ? persistInit.Save(streamObject, false)
-                : ((IPersistStream)ocx).Save(streamObject, false);
-            PersistLog($"IPersistStream.Save(clearDirty=false) " +
-                       $"-> {Hr(hr)}");
+            Crumb("OleSaveToStream(persist, stream)");
+            PersistLog(
+                $"OleSaveToStream persist=0x{persistPtr:X} " +
+                $"stream=0x{streamPtr:X}");
+            hr = OleSaveToStream(persistPtr, streamPtr);
+            PersistLog($"OleSaveToStream -> {Hr(hr)}");
             if (hr < 0)
             {
-                // Some controls refuse Save(fClearDirty: false);
-                // retry once clearing the dirty flag, the form
-                // VB6's container uses. Truncate first: a
-                // partial first write must not leave trailing
-                // bytes after a shorter retry.
-                streamObject.Seek(0, 0, out _);
-                streamObject.SetSize(0);
-                Crumb("IPersistStream.Save(stream, " +
-                    "clearDirty=true) retry");
-                var retry = ocx is IPersistStreamInit init2
-                    ? init2.Save(streamObject, true)
-                    : ((IPersistStream)ocx).Save(streamObject,
-                        true);
-                PersistLog(
-                    $"IPersistStream.Save(clearDirty=true) " +
-                    $"retry -> {Hr(retry)}");
-                if (retry < 0)
-                {
-                    failures.Add(
-                        $"IPersistStream.Save {Hr(hr)}; " +
-                        $"clear-dirty retry {Hr(retry)}");
-                    return null;
-                }
+                failures.Add($"OleSaveToStream {Hr(hr)}");
+                return null;
             }
-            streamObject.Seek(0, 2 /* STREAM_SEEK_END */,
-                out var end);
-            var length = (int)end;
-            streamObject.Seek(0, 0, out _);
-            var bytes = StreamRead(streamObject, length);
+            // OleSaveToStream wrote the CLSID (16 bytes)
+            // before the control's Save data; the stored
+            // blob is the Save data alone (the VB6 .frx
+            // OleObjectBlob shape LoadOcxBlob feeds back to
+            // IPersistStreamInit.Load), so strip the prefix
+            // when it matches this control's CLSID.
+            hr = GetHGlobalFromStream(streamPtr, out var global);
+            if (hr < 0 || global == IntPtr.Zero)
+            {
+                failures.Add($"GetHGlobalFromStream {Hr(hr)}");
+                return null;
+            }
+            var length = (int)GlobalSize(global);
+            var locked = GlobalLock(global);
+            if (locked == IntPtr.Zero || length <= 0)
+            {
+                failures.Add("OleSaveToStream: empty stream");
+                return null;
+            }
+            byte[] bytes;
+            try
+            {
+                bytes = new byte[length];
+                Marshal.Copy(locked, bytes, 0, length);
+            }
+            finally { GlobalUnlock(global); }
+            if (bytes.Length > 16 &&
+                Guid.TryParse(_clsid, out var clsid) &&
+                new Guid(bytes.AsSpan(0, 16)) == clsid)
+                bytes = bytes[16..];
             PersistLog("IPersistStream captured " +
                        OleObjectBlob.Fingerprint(bytes));
             return bytes.Length > 0 ? bytes : null;
@@ -3605,8 +3637,10 @@ public class VbAxHost : AxHost, IVbControl
         }
         finally
         {
-            if (streamObject is not null)
-                Marshal.ReleaseComObject(streamObject);
+            if (streamPtr != IntPtr.Zero)
+                Marshal.Release(streamPtr);
+            if (persistPtr != IntPtr.Zero)
+                Marshal.Release(persistPtr);
         }
     }
 
@@ -4777,6 +4811,45 @@ public class VbAxHost : AxHost, IVbControl
     private static extern int CreateStreamOnHGlobal(IntPtr global,
         [MarshalAs(UnmanagedType.Bool)] bool deleteOnRelease,
         [MarshalAs(UnmanagedType.Interface)] out IStream? stream);
+
+    // Raw-pointer forms for the persist-stream capture: the
+    // managed RCW-cast + Interface-marshaling form of
+    // IPersistStreamInit.Save faulted with
+    // ExecutionEngineException inside the control
+    // (2026-12-15, after the vtable flattening — IsDirty on
+    // the same interface returned fine, so the slot order
+    // was right and the fault was in what Save received or
+    // how it was reached). AxHost itself never calls Save
+    // through a managed interface: GetOcxState uses
+    // OleSaveToStream with raw interface pointers. Do the
+    // same: QueryInterface the persist pointer ourselves,
+    // create the stream as a raw pointer, and let ole32
+    // drive GetClassID + WriteClassStm + Save(clearDirty:
+    // TRUE). No RCW identity, no Interface marshaling, no
+    // BOOL marshaling anywhere on the path.
+    [DllImport("ole32.dll", EntryPoint = "CreateStreamOnHGlobal")]
+    private static extern int CreateStreamOnHGlobalRaw(
+        IntPtr global,
+        [MarshalAs(UnmanagedType.Bool)] bool deleteOnRelease,
+        out IntPtr stream);
+
+    [DllImport("ole32.dll")]
+    private static extern int OleSaveToStream(
+        IntPtr persistStream, IntPtr stream);
+
+    [DllImport("ole32.dll")]
+    private static extern int GetHGlobalFromStream(
+        IntPtr stream, out IntPtr global);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalLock(IntPtr global);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalUnlock(IntPtr global);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalSize(IntPtr global);
 
     /// <summary>Generic dispinterface event sink. The control asks
     /// for its event interface IID; ICustomQueryInterface answers
