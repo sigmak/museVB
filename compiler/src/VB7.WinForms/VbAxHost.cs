@@ -3860,16 +3860,29 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("7BF80980-BF32-101A-8BBB-00AA00300CAB")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPicture : IDispatch
+    private interface IPicture
     {
-        // IPicture derives from IDispatch (olectl.h), NOT plain
-        // IUnknown: the four IDispatch slots come first. Without
-        // the base (the old declaration) every slot shifted by
-        // four and SaveAsFile actually invoked SelectPicture
-        // (stream pointer as hDCIn, writing through the bool/out
-        // stack slots) — a native crash on the snapshot path
-        // whenever a Picture property was non-null. Full vtable
-        // order below; only SaveAsFile is called.
+        // IPicture derives from IDispatch (olectl.h): the four
+        // IDispatch slots come first, REDECLARED here.
+        // [ComImport] does NOT interact with managed interface
+        // inheritance (Microsoft .NET COM interop docs): writing
+        // `IPicture : IDispatch` with InterfaceIsIUnknown leaves
+        // GetHandle at slot 3, so SaveAsFile landed on
+        // SelectPicture's slot (stream pointer as hDCIn) — a
+        // native crash whenever a Picture property was non-null.
+        // Base-interface methods must be duplicated in
+        // declaration order; only SaveAsFile is called.
+        [PreserveSig] int GetTypeInfoCount(out int count);
+        [PreserveSig] int GetTypeInfo(int index, int lcid,
+            out IntPtr typeInfo);
+        [PreserveSig] int GetIDsOfNames(
+            [MarshalAs(UnmanagedType.LPStruct)] Guid iid,
+            IntPtr names, int count, int lcid, IntPtr dispIds);
+        [PreserveSig] int Invoke(int dispId,
+            [MarshalAs(UnmanagedType.LPStruct)] Guid iid, int lcid,
+            ushort flags, ref DispParams parameters,
+            ref Variant result, ref ExcepInfo exception,
+            out uint argError);
         [PreserveSig] int GetHandle(out IntPtr handle);
         [PreserveSig] int GetHPal(out IntPtr palette);
         [PreserveSig] int GetType(out short type);
@@ -3898,11 +3911,14 @@ public class VbAxHost : AxHost, IVbControl
     [Guid("2240B3B0-91F9-11CE-9E35-00AA004BB851")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     // IPersistPropertyBag derives from IPersist: GetClassID is
-    // the first vtable slot after IUnknown. Omitting it (the old
-    // declaration) shifted every call by one slot — Save actually
-    // invoked Load, so the property-bag fallback never worked.
-    private interface IPersistPropertyBag : IPersist
+    // the first vtable slot after IUnknown, REDECLARED here —
+    // [ComImport] ignores managed inheritance, so
+    // `: IPersist` alone left InitNew at GetClassID's slot and
+    // Save actually invoked Load (the property-bag fallback
+    // never worked; see IPersistStream below).
+    private interface IPersistPropertyBag
     {
+        [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int InitNew();
         [PreserveSig] int Load(
             [MarshalAs(UnmanagedType.Interface)]
@@ -4572,9 +4588,21 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("00000109-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IPersistStream : IPersist
+    internal interface IPersistStream
     {
-        // GetClassID inherited (vtable order matters).
+        // GetClassID REDECLARED (see below): [ComImport] does
+        // not interact with managed interface inheritance, so
+        // `IPersistStream : IPersist` put IsDirty at
+        // GetClassID's slot, Load at IsDirty's, and Save at
+        // Load's — Save(stream, false) actually called
+        // Load(empty stream): MSACAL.Calendar faulted with
+        // AccessViolationException and fpSpread refused with
+        // E_FAIL, both on internal-edit entry (2026-12-15
+        // breadcrumb, stream-first included). Every
+        // IPersist-derived interface below duplicates
+        // GetClassID as its first method; IdeCheck pins the
+        // flattened order and forbids ComImport bases.
+        [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int IsDirty();
         [PreserveSig] int Load(
             [MarshalAs(UnmanagedType.Interface)] IStream stream);
@@ -4587,8 +4615,9 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("7FD52380-4E07-101B-AE2D-08002B2EC713")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IPersistStreamInit : IPersist
+    internal interface IPersistStreamInit
     {
+        [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int IsDirty();
         [PreserveSig] int Load(
             [MarshalAs(UnmanagedType.Interface)] IStream stream);
@@ -4602,8 +4631,9 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("0000010A-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IPersistStorage : IPersist
+    internal interface IPersistStorage
     {
+        [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int InitNew(
             [MarshalAs(UnmanagedType.Interface)] IStorage storage);
         [PreserveSig] int IsDirty();
@@ -4654,8 +4684,9 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("0000010B-0000-0000-C000-000000000046")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IPersistFile : IPersist
+    internal interface IPersistFile
     {
+        [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int IsDirty();
         [PreserveSig] int Load(
             [MarshalAs(UnmanagedType.LPWStr)] string path,
