@@ -282,7 +282,7 @@ File.WriteAllText("a.txt", names(0))
   나머지 행 + Null 산술 전파/오류 94)). 스펙 522행 대비 커버리지는
   `CONFORMANCE-COVERAGE.md` 참조.
 - 샘플 10/10 헤드리스 동작 (폼 코드는 `VBControl` 스텁 위에서 실행).
-- WinFormsCheck 45/45: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
+- WinFormsCheck 46/46: 샘플 .frm 11개 + 합성 폼의 파싱→직렬화→재파싱
   왕복 (디자이너 구간 바이트 수준 일치), 샘플 10/10 WinForms 컴파일,
   전 컨트롤 합성 폼 컴파일, apphost 패치 검증,
   실제 ActiveX 호스팅(픽스처 타입 라이브러리 모델 → 생성 래퍼가

@@ -194,3 +194,19 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   Dispose하지 않고 분리해 살려둔다. Windows 재확인
   대기: 셀 입력 -> Esc 예외 없음 -> Save All ->
   Close Project(빈 IDE) -> 재열람 유지.
+- 후속 8(2026-12-15): 재확인 결과 Esc/Close는 됐지만
+  내부 편집 수정이 Save All -> 닫기 -> 재열람에서
+  초기화됐다. 가방은 셀 데이터를 담지 않고 인프로세스
+  Save는 전부 fault하므로, 컨트롤 자신의 문서 저장
+  dispatch 메서드를 쓴다: 타입라이브러리에서
+  Write/Read(F1Book), SaveToFile/LoadFromFile(fpSpread)
+  같은 정확 이름 쌍을 일반 발견(VendorStateDiscovery)
+  해 임시 파일로 캡처하고, 바이트+복원 레시피(로드
+  메서드/파일명/인자 시도)를 .frx OleObjectBlob에
+  'V' 태그로 저장한다. 종료 캡처는 벤더 우선, 실패/
+  후보 없음이면 property bag 폴백. 복원은 디자이너
+  재열람과 생성 코드 모두 LoadOcxBlob이 로드 메서드를
+  호출한다. 모든 시도가 Output persist: 로그에 남는다.
+  Windows 재확인 대기: 셀 입력 -> Esc -> Save All ->
+  Close Project -> 재열람 유지, persist capture 줄에
+  vendor Write 성공이 찍히는지.

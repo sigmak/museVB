@@ -477,7 +477,14 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       되는지, 셀 입력이 종료·재진입과 저장·재열람 후
       남는지, 무편집 진입·종료 시 dirty가 없는지 재확인.
       그래도 fault하면 브레드크럼 마지막 줄과 Output
-      persist: 줄을 알려줄 것)
+      persist: 줄을 알려줄 것. 2026-12-15 후속 8:
+      Esc/Close는 됐지만 내부 편집 수정이 Save All ->
+      닫기 -> 재열람에서 초기화돼, 벤더 저장 메서드
+      (F1Book Write/Read, fpSpread SaveToFile/
+      LoadFromFile) 일반 발견 캡처를 추가함. 셀 입력
+      -> Esc -> Save All -> Close Project -> 재열람
+      유지와 Output persist capture 줄의 vendor Write
+      성공(바이트/파일명)을 재확인할 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
       VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
       IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX

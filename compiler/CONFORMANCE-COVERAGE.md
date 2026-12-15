@@ -21,7 +21,7 @@
   58케이스에 `Debug.Print` 단언 330여 개, Phase4 88케이스도 행
   묶음 방식). 반대로 인터프리터 행 중
   일부는 아래 "남은 갭"처럼 아직 케이스가 없다.
-- 그 외 하네스: 샘플 프로젝트 10/10, WinFormsCheck 45/45,
+- 그 외 하네스: 샘플 프로젝트 10/10, WinFormsCheck 46/46,
   DesignerCheck 82/82, IdeCheck 104/104 (`./run-conformance.sh`,
   2026-12-15 실측; HTTP 3케이스는 로컬 TCP 정책에 따라 간헐 실패할
   수 있는 환경 의존 케이스다).
