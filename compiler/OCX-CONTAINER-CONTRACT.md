@@ -151,3 +151,26 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   없거나 불완전하면 기존 storage/stream/file 체인이다.
   Windows 재확인 대기: 셀 이동/입력/시트 탭, Esc 종료
   예외 없음, 입력 유지.
+
+- 후속 5(2026-12-15): 셀 이동/입력은 됐지만, 가방이
+  불완전해 스트림 체인으로 폴백한 Esc 종료
+  OleSaveToStream에서 같은 ExecutionEngineException이
+  재발했다. 디자이너 종료/닫힘 캡처에서 인프로세스
+  IPersistStream/IPersistStorage/IPersistFile Save를
+  완전히 제거했다(`CaptureLiveOcxBlob`은
+  `SaveOcxBlob`을 호출하지 않는다; 정책은 순수 함수
+  `OcxPropertySync.DecideExitCapture`로 고정, DesignerCheck
+  검증). 캡처는 property bag 전용: 대표 가능한 항목이
+  하나라도 있으면 불완전한 가방도 저장하고 버려진 개체
+  값 이름을 로그에 남긴다. 가방이 없거나 전부 버려지면
+  블롭 캡처를 건너뛰고 저장된 .frx 블롭을 건드리지
+  않으며, 스칼라 동기화와 라이브 호스트 보존이 세션 내
+  입력을 지킨다. 대가(명시): 스트림 블롭만 담는 상태는
+  저장·재열람 후 남지 않을 수 있다 — 라이브 컨트롤
+  상태를 헬퍼 프로세스로 옮길 수 없고, Save를 찔러보는
+  것 자체가 IDE를 죽이므로 수용한다. `SaveOcxBlob`
+  자체는 런타임/호스트 호출용으로 남는다. Windows
+  재확인 대기: Esc 종료 예외 없음, 셀 입력이
+  종료·재진입(세션 내)과 저장·재열람(가방 범위) 후
+  유지되는지, Output persist capture 줄에 버려진
+  항목 이름이 찍히는지.
