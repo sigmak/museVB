@@ -725,3 +725,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] fpSpr60 프로젝트 Make Setup Package: 생성 C# CS1001/CS1055 연쇄 오류 없이 컴파일된다.
 - [ ] OCX 내부 편집 셀 입력 → (Esc 없이) Save All → Close Project → 다시 열기: 입력 유지. Esc 후 Save All 경로도 동일.
 - [ ] Output에 persist capture (save) 줄, vendor discovery 판정, restore 줄(저장 블롭 지문+벤더 레시피)이 남는다. 유지 안 되면 그 줄들을 그대로 알려줄 것.
+
+## 큐 순서 + setup.exe (2026-12-16)
+- [ ] F1Book 셀 입력 → Esc → Save All → Close → 재열람: 입력 유지 (복원이 InitNew 뒤에 적용되는지).
+- [ ] Make Setup Package → setup 폴더에 <Name>-Setup.exe 생성, 다른 PC에서 실행하면 설치+OCX 등록까지 된다.
