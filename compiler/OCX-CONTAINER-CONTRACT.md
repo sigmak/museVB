@@ -90,3 +90,16 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   fpSpread/F1Book 내부 편집 입력 → 종료 → 재진입/저장·
   재열람으로 재확인해야 한다. 헤드리스 검사만으로는
   확정하지 않는다.
+- 후속(2026-12-15): 평탄화 푸시 후에도 F1Book 내부 편집
+  진입에서 ExecutionEngineException(0x80131506)이
+  재발했고 브레드크럼 마지막 줄은
+  `IPicture.SaveAsFile('MouseIcon')`였다. IPicture 선언
+  자체는 올바르고(평탄화된 IDispatch 4슬롯 뒤 olectl.h
+  순서, IdeCheck vtable 핀), 원인은 설정 안 된 MouseIcon이
+  반환하는 빈 StdPicture(PICTYPE_NONE, 핸들 0)에 대한
+  SaveAsFile fault로 판단했다. `GetOcxPictureBytes`가
+  SaveAsFile 전에 GetType/GetHandle(둘 다 브레드크럼 기록)로
+  빈 그림을 건너뛰고, AccessViolation 시 그 호스트의 그림
+  캡처를 영구 비활성화한다. Windows 재확인 대기 —
+  그래도 fault하면 브레드크럼 마지막 줄
+  (GetType/GetHandle/SaveAsFile 중 어디인지)이 단서다.
