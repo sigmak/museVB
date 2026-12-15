@@ -1590,7 +1590,11 @@ internal sealed class MainForm : Form
 
     private void FlushAllViews()
     {
-        foreach (var view in _views.Values) view.FlushCode();
+        // FlushForSave, not FlushCode: Save All / build /
+        // close-confirm must capture live OCX internal-edit
+        // state into the model/.frx before files are written
+        // or dirtiness is judged (2026-12-15).
+        foreach (var view in _views.Values) view.FlushForSave();
     }
 
     // ---- Project Explorer -------------------------------------------------------

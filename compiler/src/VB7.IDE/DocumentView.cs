@@ -143,6 +143,18 @@ internal sealed class DocumentView
         RefreshProcedureCombos();
     }
 
+    /// <summary>Flush everything Save All / build / close
+    /// must persist: editor text plus live OCX state (internal
+    /// edit still active, or an exit capture that did not
+    /// prove a stored blob change). Without the OCX half,
+    /// edit -> Save All -> close -> reopen lost the edit
+    /// (2026-12-15).</summary>
+    public void FlushForSave()
+    {
+        FlushCode();
+        Canvas?.CaptureLiveOcxStateForSave();
+    }
+
     /// <summary>Push editor text into the model when it differs.</summary>
     public void FlushCode()
     {
