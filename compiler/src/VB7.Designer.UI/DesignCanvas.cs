@@ -233,8 +233,51 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
-            $"({phase}) starting (property bag only; " +
-            "no in-process Save/OcxState getter)");
+            $"({phase}) starting (vendor save-to-file, then " +
+            "property bag; no in-process Save/OcxState getter)");
+        // Vendor save-to-file first (2026-12-15): the
+        // property bag does not carry F1Book cell data, so
+        // internal-edit changes were lost on Save All ->
+        // close -> reopen even though exit no longer
+        // faulted. Sheet controls persist their document
+        // through ordinary dispatch methods (F1Book
+        // Write/Read, fpSpread SaveToFile/LoadFromFile);
+        // discovery is generic over the type library and
+        // every attempt is logged by the host. Scalar sync
+        // still runs beside this, so .frm properties the
+        // vendor file does not carry are not lost.
+        if (_session.ActiveXInfoFor(control) is { } model)
+        {
+            var candidates =
+                VendorStateDiscovery.Discover(model.CoClass);
+            if (candidates.Count > 0)
+            {
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): vendor candidate(s) " +
+                    string.Join(", ", candidates.Select(c =>
+                        c.SaveMethod + "/" + c.LoadMethod)));
+                if (host.TryCaptureVendorState(candidates)
+                        is { } vendorBlob)
+                {
+                    LogOcx(
+                        $"ActiveX: {control.Name} persist " +
+                        $"capture ({phase}): vendor state " +
+                        OleObjectBlob.Fingerprint(vendorBlob));
+                    return vendorBlob;
+                }
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): vendor capture " +
+                    "produced nothing; falling back to " +
+                    "property bag");
+            }
+            else
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): no vendor " +
+                    "save/load method pair in type library");
+        }
         // AxHost.OcxState capture was tried 2026-12-15 (the
         // VS designer path, after the load-before-create
         // fix) and F1Book still faulted inside
