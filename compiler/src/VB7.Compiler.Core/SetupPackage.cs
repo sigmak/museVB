@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using VB7.Compiler.ActiveX;
@@ -69,7 +71,8 @@ public sealed record SetupPackageResult(
     string SetupDirectory,
     int PayloadFileCount,
     long PayloadBytes,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? SetupExePath = null);
 
 public static class SetupPackage
 {
@@ -201,8 +204,130 @@ public static class SetupPackage
         WriteText(Path.Combine(setupDir, "README-설치.txt"),
             ReadmeText(app, components), bom: true);
 
+        // Single-file setup.exe (user request 2026-12-16: a
+        // folder of scripts is not what "setup" means). Windows
+        // ships IExpress (iexpress.exe) on every install, so no
+        // external tool is needed on the build PC either: zip
+        // the whole package, let IExpress wrap zip + bootstrap
+        // into a self-extracting <Name>-Setup.exe that unpacks
+        // to temp and runs the same install.ps1. On a non-Windows
+        // build host (or if IExpress fails) the folder package
+        // remains and a warning says why there is no exe.
+        var setupExe = TryBuildSetupExe(setupDir, app, warnings);
+
         return new SetupPackageResult(setupDir, payloadFiles.Count,
-            payloadBytes, warnings);
+            payloadBytes, warnings, setupExe);
+    }
+
+    /// <summary>Bootstrap run by the self-extracting setup.exe:
+    /// unpack setup-payload.zip beside itself into a temp folder
+    /// and run the real install.ps1 from there (it self-elevates
+    /// and registers OCX files exactly as the folder form).</summary>
+    internal const string BootstrapScript = """
+        $ErrorActionPreference = 'Stop'
+        $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+        $target = Join-Path $env:TEMP ('vb7-setup-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        Expand-Archive -LiteralPath (Join-Path $here 'setup-payload.zip') -DestinationPath $target -Force
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target 'install.ps1') @args
+        exit $LASTEXITCODE
+        """;
+
+    /// <summary>IExpress .sed for the self-extracting exe.
+    /// Pure text (headless-testable); file list is the zip +
+    /// bootstrap only, so payload subfolders ride inside the zip
+    /// (IExpress itself extracts flat).</summary>
+    public static string IExpressSed(string setupDir, string exePath)
+    {
+        var dir = setupDir.TrimEnd('\\', '/');
+        return "[Version]\r\nClass=IEXPRESS\r\nSEDVersion=3\r\n" +
+            "[Options]\r\nPackagePurpose=InstallApp\r\n" +
+            "ShowInstallProgramWindow=1\r\nHideExtractAnimation=1\r\n" +
+            "UseLongFileName=1\r\nInsideCompressed=0\r\nCAB_FixedSize=0\r\n" +
+            "CAB_ResvCodeSigning=0\r\nRebootMode=N\r\nInstallPrompt=\r\n" +
+            "DisplayLicense=\r\nFinishMessage=\r\n" +
+            $"TargetName={exePath}\r\n" +
+            "FriendlyName=VB7 Setup\r\n" +
+            "AppLaunched=powershell.exe -NoProfile -ExecutionPolicy Bypass -File bootstrap.ps1\r\n" +
+            "PostInstallCmd=<None>\r\nAdminQuietInstCmd=\r\n" +
+            "UserQuietInstCmd=\r\nSourceFiles=SourceFiles\r\n" +
+            "[SourceFiles]\r\nSourceFiles0=" + dir + "\\\r\n" +
+            "[SourceFiles0]\r\n%FILE0%=\r\n%FILE1%=\r\n" +
+            "[Strings]\r\nFILE0=setup-payload.zip\r\n" +
+            "FILE1=bootstrap.ps1\r\n";
+    }
+
+    private static string? TryBuildSetupExe(string setupDir,
+        SetupAppInfo app, List<string> warnings)
+    {
+        try
+        {
+            var zipPath = Path.Combine(setupDir, "setup-payload.zip");
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+            using (var zip = ZipFile.Open(zipPath,
+                       ZipArchiveMode.Create))
+            {
+                foreach (var file in Directory.GetFiles(setupDir,
+                             "*", SearchOption.AllDirectories))
+                {
+                    var relative = Path.GetRelativePath(setupDir, file)
+                        .Replace(Path.DirectorySeparatorChar, '/');
+                    if (relative is "setup-payload.zip" or
+                        "bootstrap.ps1" or "setup.sed" ||
+                        relative.EndsWith("-Setup.exe",
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    zip.CreateEntryFromFile(file, relative,
+                        CompressionLevel.Optimal);
+                }
+            }
+            WriteText(Path.Combine(setupDir, "bootstrap.ps1"),
+                BootstrapScript, bom: true);
+            var exeName = string.Join("_", app.Name.Split(
+                Path.GetInvalidFileNameChars())) + "-Setup.exe";
+            var exePath = Path.Combine(setupDir, exeName);
+            var sedPath = Path.Combine(setupDir, "setup.sed");
+            WriteText(sedPath, IExpressSed(setupDir, exePath),
+                bom: false);
+            var iexpress = Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.System),
+                "iexpress.exe");
+            if (!OperatingSystem.IsWindows() ||
+                !File.Exists(iexpress))
+            {
+                warnings.Add(
+                    "setup.exe not built: IExpress is Windows-only; " +
+                    "the folder package (install.bat) is complete, " +
+                    "and setup.sed/setup-payload.zip are ready to " +
+                    "wrap on Windows.");
+                return null;
+            }
+            using var process = Process.Start(new ProcessStartInfo(
+                iexpress, $"/N \"{sedPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            })!;
+            if (!process.WaitForExit(120_000) ||
+                !File.Exists(exePath))
+            {
+                warnings.Add(
+                    "setup.exe not built: IExpress did not produce " +
+                    exeName + "; use install.bat in the setup folder.");
+                return null;
+            }
+            return exePath;
+        }
+        catch (Exception ex) when (ex is IOException or
+            UnauthorizedAccessException or
+            System.ComponentModel.Win32Exception)
+        {
+            warnings.Add("setup.exe not built: " +
+                ex.Message.Split('\n')[0] +
+                "; use install.bat in the setup folder.");
+            return null;
+        }
     }
 
     /// <summary>manifest.json text (also read back by the scripts).</summary>
