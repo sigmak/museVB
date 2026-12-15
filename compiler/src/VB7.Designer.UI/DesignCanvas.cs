@@ -293,10 +293,18 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     }
 
     /// <summary>Snapshot the live OCX BEFORE its property pages /
-    /// a verb opens, so the post-dialog sync persists only what
-    /// the dialog actually changed. Isolated: a snapshot
-    /// failure logs and returns null (sync then falls back to
-    /// model comparison) — it never blocks the dialog.</summary>
+    /// a verb opens (or before internal-edit UI activation), so
+    /// the post-dialog/exit sync persists only what actually
+    /// changed. SCALAR-ONLY: no persisted-state blob capture
+    /// here — F1Book's IPersistStream Save faults with
+    /// ExecutionEngineException while UI-activated
+    /// (OleSaveToStream on internal-edit entry, 2026-12-15),
+    /// so no Save call runs at entry/pre-dialog at all. The
+    /// blob is captured once at exit/close, after
+    /// UIDeactivate (SyncOcxFromLive), diffing against the
+    /// stored .frx blob. Isolated: a snapshot failure logs
+    /// and returns null (sync then falls back to model
+    /// comparison) — it never blocks the dialog/entry.</summary>
     private OcxPropertySnapshot? CaptureOcxSnapshot(
         FrmControl control, VbAxHost host)
     {
@@ -304,14 +312,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             var snapshot = _session.CaptureOcxSnapshot(control,
                 property => ReadLiveOcxValue(host, property),
-                () => CaptureLiveOcxBlob(control, host,
-                    "snapshot"));
+                blobGetter: null, captureBlob: false);
             if (snapshot is not null)
                 LogOcx(
-                    $"ActiveX: {control.Name} snapshot blob: " +
-                    OleObjectBlob.Fingerprint(snapshot.Blob) +
-                    (snapshot.BlobFailure is { } failure
-                        ? $"; capture failure: {failure}" : ""));
+                    $"ActiveX: {control.Name} scalar-only " +
+                    "snapshot taken (blob capture deferred " +
+                    "to exit/close after UIDeactivate)");
             return snapshot;
         }
         catch (Exception ex)
@@ -325,7 +331,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     }
 
     /// <summary>Read the live OCX back into the designer model
-    /// after its property pages / a verb closed: sync-eligible
+    /// after its property pages / a verb closed (or internal
+    /// edit exited). Callers UIDeactivate FIRST
+    /// (host.DeactivateOcxUi): the blob capture inside must
+    /// run deactivated — Save faults while UI-activated
+    /// (F1Book 2026-12-15). Sync-eligible
     /// type-library properties via IDispatch plus the persisted
     /// state, diffed against the pre-dialog
     /// <paramref name="snapshot"/> so only dialog edits reach
@@ -404,23 +414,29 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 _session.Selection.Count != 1)
                 _session.Select(control);
             DrawAdornments();
+            // Scalar-only snapshot BEFORE UI activation, and
+            // no blob capture at entry at all: F1Book's
+            // IPersistStream Save faults with
+            // ExecutionEngineException while UI-activated
+            // (OleSaveToStream, 2026-12-15) — the entry
+            // snapshot used to run after activation and
+            // capture the blob, which is exactly where it
+            // died. Exit captures the blob after
+            // UIDeactivate and diffs against the stored .frx
+            // blob, so persistence needs no entry blob.
+            OcxBreadcrumb.Mark(
+                $"EnterOcxInternalEdit({control.Name}) -> " +
+                "CaptureOcxSnapshot (scalar-only)");
+            _internalEditSnapshot =
+                CaptureOcxSnapshot(control, host);
             // Full OLE UI activation + focus on the OCX window:
             // mouse pass-through alone leaves sheet cells dead
-            // (F1Book 2026-12-14, scrollbar only).
+            // (F1Book 2026-12-14, scrollbar only). Ambient
+            // UserMode stays False (design mode) throughout.
             OcxBreadcrumb.Mark(
                 $"EnterOcxInternalEdit({control.Name}) -> " +
                 "SetOcxInternalEditActive(true)");
             host.SetOcxInternalEditActive(true);
-            OcxBreadcrumb.Mark(
-                $"EnterOcxInternalEdit({control.Name}) -> " +
-                "CaptureOcxSnapshot");
-            // Snapshot AFTER activation, under the same
-            // conditions the exit capture runs in: a sheet OCX
-            // may refuse IPersistStream.Save while not
-            // UI-activated, and a failed/empty entry blob must
-            // not mask the exit diff.
-            _internalEditSnapshot =
-                CaptureOcxSnapshot(control, host);
             LogOcx($"ActiveX: {control.Name} internal edit " +
                 "mode (Esc or click outside to exit and sync)");
             OcxBreadcrumb.Mark(
@@ -470,20 +486,46 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             if (_visuals.TryGetValue(control, out var visual) &&
                 visual is VbAxHost host)
             {
-                // Sync BEFORE UIDeactivate, while the control
-                // is still UI-activated exactly as during
-                // editing: deactivating first can make
-                // IPersistStream.Save refuse (or commit/reset
-                // the in-progress cell edit), and the rebuild
-                // below then recreates the control from the
-                // old .frx blob — the typed input vanished
-                // (F1Book 2026-12-14). Sync raises Changed and
-                // rebuilds, replacing this host; only
-                // deactivate if it is still the live visual.
-                // Each step isolated: a sync/deactivate failure
-                // logs and the exit still completes.
+                // UIDeactivate FIRST, then sync/capture.
+                // F1Book's IPersistStream Save faults with
+                // ExecutionEngineException while UI-activated
+                // (OleSaveToStream, 2026-12-15) — capture must
+                // run back in plain design state (ambient
+                // UserMode=False, UIDead=True), the state
+                // property-page sync always captured in.
+                // UIDeactivate also commits any in-progress
+                // cell edit in a well-behaved sheet control
+                // before its state is read back. Persistence
+                // does not depend on the capture alone: the
+                // live host is preserved across the rebuild
+                // below (fingerprint check in
+                // SyncOcxFromLive / host preservation), so
+                // even a failed capture keeps the typed state
+                // in-session instead of reloading the old
+                // .frx blob over it. Each step isolated: a
+                // deactivate/sync failure logs and the exit
+                // still completes.
                 try
                 {
+                    OcxBreadcrumb.Mark(
+                        $"ExitOcxInternalEdit({control.Name})" +
+                        " -> DeactivateOcxUi");
+                    if (!host.IsDisposed)
+                        host.DeactivateOcxUi();
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    LogOcx(
+                        $"ActiveX: {control.Name} internal " +
+                        $"edit deactivate failed: " +
+                        ex.Message.Split('\n')[0]);
+                }
+                try
+                {
+                    OcxBreadcrumb.Mark(
+                        $"ExitOcxInternalEdit({control.Name})" +
+                        " -> SyncOcxFromLive (deactivated)");
                     using (host.FreezeOcxEventScope())
                         SyncOcxFromLive(control, host, snapshot);
                 }
@@ -493,22 +535,6 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     LogOcx(
                         $"ActiveX: {control.Name} internal " +
                         $"edit exit sync failed: " +
-                        ex.Message.Split('\n')[0]);
-                }
-                try
-                {
-                    if (_visuals.TryGetValue(control,
-                            out var current) &&
-                        ReferenceEquals(current, host) &&
-                        !host.IsDisposed)
-                        host.SetOcxInternalEditActive(false);
-                }
-                catch (Exception ex)
-                    when (ex is not OutOfMemoryException)
-                {
-                    LogOcx(
-                        $"ActiveX: {control.Name} internal " +
-                        $"edit deactivate failed: " +
                         ex.Message.Split('\n')[0]);
                 }
             }
@@ -1302,9 +1328,25 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // freezes inside ShowPropertyPages/ExecuteOcxVerb;
             // the freeze is ref-counted, so nesting pairs.
             using var frozen = host.FreezeOcxEventScope();
+            // Scalar-only snapshot (no Save at entry — see
+            // CaptureOcxSnapshot).
             var snapshot = CaptureOcxSnapshot(control, host);
             if (show())
+            {
+                // A verb/designer window may have UI-activated
+                // the control itself; UIDeactivate before the
+                // close capture, exactly like internal-edit
+                // exit (Save faults while UI-activated,
+                // F1Book 2026-12-15). Harmless when the
+                // control was never activated (property
+                // pages). Ambient UserMode stays False.
+                OcxBreadcrumb.Mark(
+                    $"RunOcxDialog({control.Name}) close -> " +
+                    "DeactivateOcxUi");
+                if (!host.IsDisposed)
+                    host.DeactivateOcxUi();
                 SyncOcxFromLive(control, host, snapshot);
+            }
         }
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
