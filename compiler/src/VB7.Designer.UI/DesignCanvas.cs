@@ -233,8 +233,23 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     {
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
-            $"({phase}) starting (property-bag only; " +
-            "stream/storage/file Save not called)");
+            $"({phase}) starting (AxHost.OcxState first — " +
+            "the VS designer path; property bag fallback)");
+        // AxHost.OcxState capture (2026-12-15): with the
+        // load-before-create fix (OcxState set pre-creation,
+        // no InitNew+Load sequence), capture through
+        // AxHost's own GetOcxState is the standard container
+        // path VS uses and carries full sheet state the
+        // property bag drops. Bag remains the fallback when
+        // AxHost returns no state.
+        if (host.CaptureOcxStateBlob() is { Length: > 0 } stateBlob)
+        {
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}) -> AxHost.OcxState, " +
+                OleObjectBlob.Fingerprint(stateBlob));
+            return stateBlob;
+        }
         var bagEntries = host.TrySaveOcxPropertyBag();
         if (bagEntries is null || bagEntries.Count == 0)
         {
