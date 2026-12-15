@@ -784,16 +784,27 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
         Assert(SetupPackage.BootstrapSource.Contains(
                    "VB7.SetupPayload.zip") &&
                SetupPackage.BootstrapSource.Contains("runas") &&
-               SetupPackage.BootstrapSource.Contains("install.ps1"),
-            "bootstrap elevates, extracts, runs install.ps1");
+               SetupPackage.BootstrapSource.Contains("install.ps1") &&
+               SetupPackage.BootstrapSource.Contains("WizardForm") &&
+               SetupPackage.BootstrapSource.Contains("CreateNoWindow") &&
+               !SetupPackage.BootstrapSource.Contains("Console."),
+            "bootstrap is a GUI wizard, no console, install.ps1 hidden");
         Assert(SetupPackage.BootstrapProjectXml(app).Contains(
+                   "<OutputType>WinExe</OutputType>") &&
+               SetupPackage.BootstrapProjectXml(app).Contains(
+                   "<UseWindowsForms>true</UseWindowsForms>") &&
+               SetupPackage.BootstrapProjectXml(app).Contains(
                    "<PublishSingleFile>true</PublishSingleFile>") &&
                SetupPackage.BootstrapProjectXml(app).Contains(
                    "<SelfContained>true</SelfContained>") &&
                SetupPackage.BootstrapProjectXml(app).Contains(
-                   "VB7.SetupPayload.zip"),
-            "bootstrap project: self-contained single file, " +
-            "payload embedded");
+                   "VB7.SetupPayload.zip") &&
+               SetupPackage.BootstrapManifest.Contains(
+                   "requireAdministrator") &&
+               SetupPackage.BootstrapManifest.Contains(
+                   "PerMonitorV2"),
+            "bootstrap project: WinForms WinExe, self-contained " +
+            "single file, admin + DPI manifest");
         Assert(!File.Exists(Path.Combine(setupDir, "setup.sed")) &&
                !File.Exists(Path.Combine(setupDir,
                    "bootstrap.ps1")) &&
@@ -814,6 +825,12 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
                    PeBitness.ReadFile(result.SetupExePath) ==
                        AxBitness.X86,
                 "setup.exe is a win-x86 PE matching the app");
+            // Subsystem GUI (2), not console (3): no DOS window.
+            var peOffset = BitConverter.ToInt32(exeBytes, 0x3C);
+            var subsystem = BitConverter.ToUInt16(exeBytes,
+                peOffset + 24 + 68);
+            Assert(subsystem == 2,
+                $"setup.exe subsystem is GUI ({subsystem})");
         }
 
         var uninstall = File.ReadAllText(
