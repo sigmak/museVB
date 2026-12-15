@@ -2013,6 +2013,29 @@ public sealed class DesignerSession
         return result;
     }
 
+    /// <summary>Blob-only capture of live OCX state at Save
+    /// time (2026-12-15: internal-edit changes were lost on
+    /// Save All -> close -> reopen when capture had only run
+    /// on Esc exit — or had run there and produced a bag the
+    /// reopen could not use). No scalar read-back: a sentinel
+    /// snapshot with no values makes Plan skip every property
+    /// without calling the getter, so Save never mass-syncs
+    /// defaults into the .frm; only the persisted-state blob
+    /// (vendor save-to-file / property bag) is captured and
+    /// diffed against the stored .frx blob.</summary>
+    public OcxSyncResult CaptureOcxBlobOnly(
+        FrmControl control, Func<byte[]?> blobGetter)
+    {
+        var snapshot = new OcxPropertySnapshot(
+            new Dictionary<string, object?>(),
+            new Dictionary<string, string>(),
+            BlobSkipped: true);
+        return SyncOcxProperties(control,
+            _ => throw new InvalidOperationException(
+                "blob-only capture reads no scalar properties"),
+            blobGetter, snapshot);
+    }
+
     private void ApplyOcxSyncEdits(FrmControl control,
         IReadOnlyList<OcxSyncEdit> edits)
     {

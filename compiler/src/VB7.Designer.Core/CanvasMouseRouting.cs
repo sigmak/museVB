@@ -454,6 +454,9 @@ public enum OcxInternalEditExit
     ClickOutside,
     SessionChanged,
     Disposed,
+    // Save All / build / close while still editing: exit
+    // (and capture) instead of saving around the live edit.
+    SaveRequested,
 }
 
 /// <summary>
