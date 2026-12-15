@@ -232,3 +232,18 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   Windows 재확인 대기: fpSpr60 setup 컴파일, 셀 입력
   -> Save All(편집 중/Esc 후 모두) -> Close -> 재열람
   유지, persist capture (save) 줄과 restore 줄.
+
+- 후속 10(2026-12-16): AxHost 레퍼런스 대조에서 결정적
+  순서 차이를 찾았다. AxHost 생성은 GetOcxCreate ->
+  AttachInterfaces -> QuickActivate/SlowActivate ->
+  DepersistControl(InitNew/Load) 순인데, 우리
+  AttachInterfaces가 큐(벤더 Read 복원 + 스칼라)를
+  Depersist 전에 flush해서 InitNew가 복원 상태를
+  초기화했다. 큐 flush를 Depersist 이후
+  (OnHandleCreated/EnsureOcx의 EndInit 이후)로 옮겼다
+  (_queueReady). Save fault도 이 비정상 순서의
+  후유증일 가능성이 크나, 인프로세스 Save 재도입은
+  Windows에서 이 순서로 먼저 확인한 뒤 판단한다.
+  setup은 폴더형에 더해 Windows 내장 IExpress로
+  단일 <Name>-Setup.exe(자가추출: zip+bootstrap ->
+  install.ps1)를 생성한다.
