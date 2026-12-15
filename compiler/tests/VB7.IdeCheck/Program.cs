@@ -5220,13 +5220,18 @@ Check("COM interop scan: no array params on any COM declaration", () =>
 // shipped COM interface IID at metadata level + uniqueness.
 Check("COM interop scan: interface IIDs correct and unique", () =>
 {
-    // EVERY shipped COM interface: IID + own-method vtable order
-    // + base interface (base slots come first). A wrong IID, a
-    // reordered method, or a missing base (IPicture without
-    // IDispatch: SaveAsFile landed on SelectPicture's slot) all
-    // call the wrong native function = process termination with
-    // no managed exception. Values from oleidl.h / olectl.h /
-    // objidl.h / oaidl.h.
+    // EVERY shipped COM interface: IID + FULL flattened vtable
+    // order. [ComImport] does not interact with managed
+    // interface inheritance: `IPersistStream : IPersist` does
+    // NOT put GetClassID first — IsDirty lands on GetClassID's
+    // slot and Save on Load's, so Save(empty stream) called
+    // Load (MSACAL.Calendar AccessViolation, fpSpread E_FAIL,
+    // 2026-12-15). Base methods must be redeclared in order
+    // and ComImport interfaces must have NO managed bases.
+    // A wrong IID or shifted slot calls the wrong native
+    // function = process termination with no managed
+    // exception. Values from oleidl.h / olectl.h / objidl.h /
+    // oaidl.h.
     var expected = new Dictionary<string,
         (string Guid, string[] Methods, string[] Bases)>
     {
@@ -5282,17 +5287,19 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
             new[] { "OnDataChange", "OnViewChange", "OnRename",
                 "OnSave", "OnClose" }, Array.Empty<string>()),
         ["IPicture"] = ("7bf80980-bf32-101a-8bbb-00aa00300cab",
-            new[] { "GetHandle", "GetHPal", "GetType",
+            new[] { "GetTypeInfoCount", "GetTypeInfo",
+                "GetIDsOfNames", "Invoke",
+                "GetHandle", "GetHPal", "GetType",
                 "GetWidth", "GetHeight", "Render", "SetHPal",
                 "GetCurDC", "SelectPicture",
                 "GetKeepOriginalFormat",
                 "SetKeepOriginalFormat", "PictureChanged",
                 "SaveAsFile", "GetAttributes" },
-            new[] { "IDispatch" }),
+            Array.Empty<string>()),
         ["IPersistPropertyBag"] =
             ("2240b3b0-91f9-11ce-9e35-00aa004bb851",
-            new[] { "InitNew", "Load", "Save" },
-            new[] { "IPersist" }),
+            new[] { "GetClassID", "InitNew", "Load", "Save" },
+            Array.Empty<string>()),
         ["IPropertyBag"] =
             ("55272a00-42cb-11ce-8135-00aa004bb851",
             new[] { "Read", "Write" }, Array.Empty<string>()),
@@ -5318,17 +5325,18 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
             new[] { "GetClassID" }, Array.Empty<string>()),
         ["IPersistStream"] =
             ("00000109-0000-0000-c000-000000000046",
-            new[] { "IsDirty", "Load", "Save", "GetSizeMax" },
-            new[] { "IPersist" }),
+            new[] { "GetClassID", "IsDirty", "Load", "Save",
+                "GetSizeMax" }, Array.Empty<string>()),
         ["IPersistStreamInit"] =
             ("7fd52380-4e07-101b-ae2d-08002b2ec713",
-            new[] { "IsDirty", "Load", "Save", "GetSizeMax",
-                "InitNew" }, new[] { "IPersist" }),
+            new[] { "GetClassID", "IsDirty", "Load", "Save",
+                "GetSizeMax", "InitNew" },
+            Array.Empty<string>()),
         ["IPersistStorage"] =
             ("0000010a-0000-0000-c000-000000000046",
-            new[] { "InitNew", "IsDirty", "Load", "Save",
-                "SaveCompleted", "HandsOffStorage" },
-            new[] { "IPersist" }),
+            new[] { "GetClassID", "InitNew", "IsDirty",
+                "Load", "Save", "SaveCompleted",
+                "HandsOffStorage" }, Array.Empty<string>()),
         ["IStorage"] = ("0000000b-0000-0000-c000-000000000046",
             new[] { "CreateStream", "OpenStream",
                 "CreateStorage", "OpenStorage", "CopyTo",
@@ -5338,8 +5346,9 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
                 "SetStateBits", "Stat" }, Array.Empty<string>()),
         ["IPersistFile"] =
             ("0000010b-0000-0000-c000-000000000046",
-            new[] { "IsDirty", "Load", "Save", "SaveCompleted",
-                "GetCurFile" }, new[] { "IPersist" }),
+            new[] { "GetClassID", "IsDirty", "Load", "Save",
+                "SaveCompleted", "GetCurFile" },
+            Array.Empty<string>()),
         ["IStream"] = ("0000000c-0000-0000-c000-000000000046",
             new[] { "Read", "Write", "Seek", "SetSize",
                 "CopyTo", "Commit", "Revert", "LockRegion",
@@ -5460,7 +5469,8 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
             $"{name} base interfaces are " +
             string.Join(",", want.Bases) + " (found " +
             string.Join(",", actual.Bases) +
-            "); missing base shifts every slot");
+            "); a ComImport base is ignored by the runtime " +
+            "and shifts every slot — flatten instead");
     }
     // Breadcrumb log: flushed line per risky call, env override.
     var crumbPath = Path.Combine(Path.GetTempPath(),
