@@ -1072,6 +1072,101 @@ Check("activex: .frx property bag round-trip + frm bridge", () =>
         "blob fingerprints distinguish content");
 });
 
+Check("activex: vendor save/load discovery + blob round-trip", () =>
+{
+    // F1Book shape: Write(FileName, FileType As Integer) /
+    // Read(FileName, FileType) — the pair that carries cell
+    // data when the bag does not and stream Save faults.
+    var f1 = new AxCoClass("F1Book", Guid.NewGuid(),
+        Methods: new[]
+        {
+            new AxMethod("Write", 100, AxType.Long, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+                new AxParameter("FileType",
+                    new AxType(AxVarType.Short)),
+            }),
+            new AxMethod("Read", 101, AxType.Long, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+                new AxParameter("FileType",
+                    new AxType(AxVarType.Short)),
+            }),
+            // Decoys: never persistence candidates.
+            new AxMethod("PrintToFile", 102, AxType.Void, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+            }),
+            new AxMethod("SaveDialog", 103, AxType.Void),
+        });
+    var found = VendorStateDiscovery.Discover(f1);
+    Assert(found.Count == 1 &&
+           found[0].SaveMethod == "Write" &&
+           found[0].LoadMethod == "Read",
+        "F1Book Write/Read discovered, decoys ignored");
+    Assert(found[0].SaveAttempts.Count >= 2 &&
+           found[0].SaveAttempts[0][0].Kind ==
+               VendorArg.FilePathKind &&
+           found[0].SaveAttempts[0][1].IntValue == 1 &&
+           found[0].SaveAttempts[0][1].ToObject("x") is short,
+        "FileType guessed 1 first, marshaled as VT_I2 short");
+
+    // fpSpread shape: SaveToFile(FileName, DataOnly) As Boolean.
+    var spread = new AxCoClass("fpSpread", Guid.NewGuid(),
+        Methods: new[]
+        {
+            new AxMethod("SaveToFile", 200, AxType.Boolean, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+                new AxParameter("DataOnly", AxType.Boolean),
+            }),
+            new AxMethod("LoadFromFile", 201, AxType.Boolean,
+                new[]
+                {
+                    new AxParameter("FileName", AxType.String),
+                }),
+        });
+    var spreadFound = VendorStateDiscovery.Discover(spread);
+    Assert(spreadFound.Count == 1 &&
+           spreadFound[0].SaveAttempts.Count == 1 &&
+           spreadFound[0].SaveAttempts[0][1].Kind ==
+               VendorArg.BoolKind,
+        "fpSpread SaveToFile/LoadFromFile discovered");
+
+    // Lone save without load, and object-parameter save, do
+    // not round-trip: no candidate.
+    var lone = new AxCoClass("Lone", Guid.NewGuid(),
+        Methods: new[]
+        {
+            new AxMethod("SaveToFile", 1, AxType.Boolean, new[]
+            {
+                new AxParameter("FileName", AxType.String),
+            }),
+        });
+    Assert(VendorStateDiscovery.Discover(lone).Count == 0,
+        "lone save method is not a candidate");
+
+    // Blob wrap/unwrap round-trips payload + restore recipe.
+    var state = new VendorStateBlob("Write", "Read", "state.vts",
+        found[0].LoadAttempts, new byte[] { 1, 2, 3, 4 });
+    var blob = OleObjectBlob.WrapVendorState(state);
+    var back = OleObjectBlob.UnwrapVendorState(blob)!;
+    Assert(back.SaveMethod == "Write" &&
+           back.LoadMethod == "Read" &&
+           back.FileName == "state.vts" &&
+           back.Payload.SequenceEqual(state.Payload) &&
+           back.LoadAttempts.Count ==
+               state.LoadAttempts.Count &&
+           back.LoadAttempts[0][1].IntValue == 1,
+        "vendor state blob round-trips");
+    Assert(OleObjectBlob.UnwrapVendorState(
+               OleObjectBlob.WrapFileState(state.Payload)) is null,
+        "file-tagged blob is not vendor state");
+    Assert(OleObjectBlob.UnwrapVendorState(
+               blob[..^2]) is null,
+        "truncated vendor blob rejected, not thrown");
+});
+
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
 {
     var dir = Directory.CreateDirectory(Path.Combine(

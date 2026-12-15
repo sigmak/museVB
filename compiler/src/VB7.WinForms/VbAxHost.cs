@@ -3375,6 +3375,7 @@ public class VbAxHost : AxHost, IVbControl
             // File-tagged state has no AxHost storage type;
             // it keeps the queued manual load.
             if (OleObjectBlob.UnwrapFileState(blob) is null &&
+                OleObjectBlob.UnwrapVendorState(blob) is null &&
                 TrySetOcxStateBeforeCreate(blob))
                 return;
             _queue.Add(new QueuedOcxAction("blob", "", 0, null, 0,
@@ -3392,6 +3393,15 @@ public class VbAxHost : AxHost, IVbControl
             $"propertyBag={ocx is IPersistPropertyBag} " +
             $"file={ocx is IPersistFile}");
 
+        // VB7-tagged vendor save-to-file state (F1Book
+        // Write/Read, fpSpread SaveToFile/LoadFromFile):
+        // restore through the control's own load method.
+        if (OleObjectBlob.UnwrapVendorState(blob) is { } vendor)
+        {
+            if (TryLoadVendorState(vendor, failures))
+                return;
+            throw LoadFailure(failures);
+        }
         // VB7-tagged IPersistFile state.
         if (OleObjectBlob.UnwrapFileState(blob) is { } fileBytes)
         {
@@ -4075,6 +4085,189 @@ public class VbAxHost : AxHost, IVbControl
                 "for this control: " +
                 ex.Message.Split('\n')[0]);
             return null;
+        }
+    }
+
+    /// <summary>Capture design-time state through the
+    /// control's own save-to-file dispatch method (F1Book
+    /// Write, fpSpread SaveToFile — discovered generically
+    /// from the type library by VendorStateDiscovery in
+    /// Compiler.Core; candidates arrive as data because the
+    /// runtime host must not reference the compiler). This
+    /// is the only capture that carries cell data for
+    /// F1Book: its property bag does not, and every
+    /// in-process IPersistStream Save form faults with
+    /// uncatchable ExecutionEngineException (2026-12-15).
+    /// Each attempt calls the method with a temp file path;
+    /// the first attempt that leaves a non-empty file wins
+    /// and its bytes + restore recipe become the .frx
+    /// OleObjectBlob (OleObjectBlob.WrapVendorState).
+    /// Failures are logged per attempt and return null —
+    /// never throw into the designer exit path.</summary>
+    public byte[]? TryCaptureVendorState(
+        IReadOnlyList<VendorCaptureCandidate> candidates)
+    {
+        if (candidates.Count == 0) return null;
+        EnsureOcx();
+        foreach (var candidate in candidates)
+        {
+            PersistLog(
+                $"vendor capture candidate: " +
+                $"{candidate.SaveMethod}/{candidate.LoadMethod} " +
+                $"({candidate.SaveAttempts.Count} attempt(s))");
+            foreach (var attempt in candidate.SaveAttempts)
+            {
+                var dir = Path.Combine(Path.GetTempPath(),
+                    "vb7-ocx-vendor-" +
+                    Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    // No extension: some controls append their
+                    // own (.vts/.ss8); whatever file appears is
+                    // the state, and its name is stored so
+                    // restore recreates it exactly.
+                    var path = Path.Combine(dir, "state");
+                    var args = attempt
+                        .Select(a => a.ToObject(path)).ToArray();
+                    var described = string.Join(", ",
+                        attempt.Select(a => a.Describe()));
+                    Crumb($"vendor {candidate.SaveMethod}" +
+                          $"({described})");
+                    object? result;
+                    try
+                    {
+                        result = candidate.SaveDispId != 0
+                            ? CallMemberByDispId(
+                                candidate.SaveDispId, args)
+                            : CallMember(candidate.SaveMethod,
+                                args);
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        PersistLog(
+                            $"vendor {candidate.SaveMethod}" +
+                            $"({described}) threw " +
+                            $"{ex.GetType().Name}: " +
+                            ex.Message.Split('\n')[0]);
+                        continue;
+                    }
+                    var files = Directory.GetFiles(dir)
+                        .Select(f => new FileInfo(f))
+                        .Where(f => f.Length > 0)
+                        .OrderByDescending(f => f.Length)
+                        .ToList();
+                    PersistLog(
+                        $"vendor {candidate.SaveMethod}" +
+                        $"({described}) -> " +
+                        $"{result ?? "void"}; files: " +
+                        (files.Count == 0
+                            ? "none"
+                            : string.Join(", ", files.Select(
+                                f => $"{f.Name} {f.Length}B"))));
+                    if (files.Count == 0) continue;
+                    if (result is bool ok && !ok) continue;
+                    var payload = File.ReadAllBytes(
+                        files[0].FullName);
+                    var blob = OleObjectBlob.WrapVendorState(
+                        new VendorStateBlob(
+                            candidate.SaveMethod,
+                            candidate.LoadMethod,
+                            files[0].Name,
+                            candidate.LoadAttempts, payload));
+                    PersistLog(
+                        $"vendor capture via " +
+                        $"{candidate.SaveMethod} succeeded: " +
+                        OleObjectBlob.Fingerprint(payload) +
+                        $" ({files[0].Name}); restore via " +
+                        candidate.LoadMethod);
+                    return blob;
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    PersistLog(
+                        $"vendor capture attempt failed: " +
+                        $"{ex.GetType().Name}: " +
+                        ex.Message.Split('\n')[0]);
+                }
+                finally
+                {
+                    try { Directory.Delete(dir, recursive: true); }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        // Temp cleanup never masks the result.
+                    }
+                }
+            }
+        }
+        PersistLog("vendor capture: no candidate produced state");
+        return null;
+    }
+
+    /// <summary>Restore vendor save-to-file state: write the
+    /// payload to a temp file with its captured name and
+    /// call the load method with each stored attempt until
+    /// one succeeds (no exception, not False).</summary>
+    private bool TryLoadVendorState(VendorStateBlob state,
+        List<string> failures)
+    {
+        var dir = Path.Combine(Path.GetTempPath(),
+            "vb7-ocx-vendor-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var fileName = Path.GetFileName(state.FileName);
+            if (fileName.Length == 0) fileName = "state";
+            var path = Path.Combine(dir, fileName);
+            File.WriteAllBytes(path, state.Payload);
+            foreach (var attempt in state.LoadAttempts)
+            {
+                var args = attempt
+                    .Select(a => a.ToObject(path)).ToArray();
+                var described = string.Join(", ",
+                    attempt.Select(a => a.Describe()));
+                Crumb($"vendor {state.LoadMethod}({described})");
+                try
+                {
+                    var result = CallMember(state.LoadMethod,
+                        args);
+                    PersistLog(
+                        $"vendor {state.LoadMethod}" +
+                        $"({described}) -> {result ?? "void"}");
+                    if (result is bool ok && !ok)
+                    {
+                        failures.Add(
+                            $"{state.LoadMethod}({described}) " +
+                            "returned False");
+                        continue;
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    PersistLog(
+                        $"vendor {state.LoadMethod}" +
+                        $"({described}) threw " +
+                        $"{ex.GetType().Name}: " +
+                        ex.Message.Split('\n')[0]);
+                    failures.Add(
+                        $"{state.LoadMethod}({described}): " +
+                        ex.Message.Split('\n')[0]);
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+            }
         }
     }
 
