@@ -3761,8 +3761,15 @@ public class VbAxHost : AxHost, IVbControl
     /// (IPicture::SaveAsFile into a stream — the bytes the
     /// designer stores in the .frx). Null when the control has
     /// no such property or no picture set.</summary>
+    /// <summary>Picture capture faulted (AccessViolation) on
+    /// this host: never call IPicture.SaveAsFile again — the
+    /// entry snapshot fault must not repeat at exit sync or
+    /// on every re-entry.</summary>
+    private bool _pictureCapturePoisoned;
+
     public byte[]? GetOcxPictureBytes(string name, int dispid = 0)
     {
+        if (_pictureCapturePoisoned) return null;
         object? value;
         try
         {
@@ -3773,21 +3780,61 @@ public class VbAxHost : AxHost, IVbControl
         {
             return null;
         }
-        if (value is not IPicture picture) return null;
-        var hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
-            out var streamObject);
-        if (hr < 0 || streamObject is null) return null;
+        if (value is not IPicture picture)
+        {
+            if (value is not null && Marshal.IsComObject(value))
+                Marshal.ReleaseComObject(value);
+            return null;
+        }
         try
         {
-            Crumb($"IPicture.SaveAsFile('{name}')");
-            hr = picture.SaveAsFile(streamObject, true, out var size);
-            if (hr < 0 || size <= 0) return null;
-            streamObject.Seek(0, 0, out _);
-            return StreamRead(streamObject, size);
+            // Empty picture guard: an unset MouseIcon/Picture
+            // still returns a non-null StdPicture whose type is
+            // PICTYPE_NONE (0) with a zero handle, and some
+            // implementations fault inside SaveAsFile on it
+            // (F1Book internal-edit entry, ExecutionEngine-
+            // Exception, breadcrumb last line
+            // IPicture.SaveAsFile('MouseIcon'), 2026-12-15).
+            // The declaration itself is correct — flattened
+            // IDispatch slots, then get_Handle..get_Attributes
+            // in olectl.h order, SaveAsFile(IStream*, BOOL,
+            // LONG*) — so check emptiness instead of calling.
+            Crumb($"IPicture.GetType('{name}')");
+            var hr = picture.GetType(out var pictureType);
+            if (hr < 0 || pictureType == 0) return null;
+            Crumb($"IPicture.GetHandle('{name}')");
+            hr = picture.GetHandle(out var handle);
+            if (hr < 0 || handle == IntPtr.Zero) return null;
+
+            hr = CreateStreamOnHGlobal(IntPtr.Zero, true,
+                out var streamObject);
+            if (hr < 0 || streamObject is null) return null;
+            try
+            {
+                Crumb($"IPicture.SaveAsFile('{name}')");
+                hr = picture.SaveAsFile(streamObject, true,
+                    out var size);
+                if (hr < 0 || size <= 0) return null;
+                streamObject.Seek(0, 0, out _);
+                return StreamRead(streamObject, size);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(streamObject);
+            }
+        }
+        catch (AccessViolationException ex)
+        {
+            _pictureCapturePoisoned = true;
+            PersistLog(
+                $"IPicture capture of '{name}' faulted " +
+                "(AccessViolation); picture capture disabled " +
+                "for this control: " +
+                ex.Message.Split('\n')[0]);
+            return null;
         }
         finally
         {
-            Marshal.ReleaseComObject(streamObject);
             if (Marshal.IsComObject(value))
                 Marshal.ReleaseComObject(value);
         }
