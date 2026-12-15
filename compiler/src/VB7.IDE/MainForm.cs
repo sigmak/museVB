@@ -512,6 +512,7 @@ internal sealed class MainForm : Form
             Item("Save", (_, _) => SaveCurrent(), "Ctrl+S"),
             Item("Save All", (_, _) => SaveAll(), "Ctrl+Shift+S"),
             new ToolStripSeparator(),
+            Item("Close Project", (_, _) => CloseProject()),
             Item("Exit", (_, _) => Close()),
         });
 
@@ -722,6 +723,26 @@ internal sealed class MainForm : Form
             OpenDocument(first, design: first.Designer is not null);
         SetStatus(session.ProjectPath);
         _ = RefreshGitStatusAsync();
+    }
+
+    /// <summary>File > Close Project: confirm unsaved changes
+    /// (Save All / discard / cancel, same as open/new/exit),
+    /// then return to the empty IDE — views closed, explorer
+    /// and title cleared, recent list kept for reopening.</summary>
+    private void CloseProject()
+    {
+        if (_project is null) return;
+        if (!ConfirmDiscardIfDirty()) return;
+        _project.Changed -= RefreshAll;
+        CloseAllViews();
+        _project = null;
+        _explorerSignature = "";
+        _ocxRelaunchOfferedFor = null;
+        _gitRepo = GitRepoStatus.NotARepository;
+        _gitStatus.Text = "";
+        _errors.Items.Clear();
+        RefreshAll();
+        SetStatus("Project closed.");
     }
 
     private void NewProject()
