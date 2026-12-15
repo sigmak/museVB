@@ -99,8 +99,51 @@ public sealed record OcxPropertySnapshot(
     // stored .frx blob instead.
     bool BlobSkipped = false);
 
+/// <summary>Designer exit/close persisted-state capture policy
+/// (2026-12-15): the designer NEVER calls an in-process
+/// IPersistStream/IPersistStorage/IPersistFile Save on the
+/// exit path. F1Book's stream Save faults with
+/// ExecutionEngineException (uncatchable native fault) even
+/// after UIDeactivate, via the raw OleSaveToStream path, so
+/// probing it kills the IDE. Exit capture is property-bag
+/// only; scalar sync and live-host preservation carry the
+/// rest. Tradeoff: state only a stream/storage/file blob
+/// carries (sheet cell data a bag drops as object values)
+/// is not persisted to .frx — it survives in-session in the
+/// live host, and the dropped entry names are logged, but
+/// save/reopen may lose it. That is accepted over an IDE
+/// crash on every Esc exit.</summary>
+public enum OcxExitCapture
+{
+    /// <summary>Bag has at least one representable entry:
+    /// store it, even when some object values were dropped
+    /// (incomplete bag beats no capture + crash).</summary>
+    UsePropertyBag,
+    /// <summary>No bag (unsupported, refused, or empty):
+    /// skip blob capture, keep the stored blob untouched,
+    /// rely on scalar sync + live host.</summary>
+    SkipNoBag,
+    /// <summary>Bag existed but every entry was an
+    /// unrepresentable object value: storing the empty bag
+    /// would erase the stored state, so skip like no bag.</summary>
+    SkipAllDropped,
+}
+
 public static class OcxPropertySync
 {
+    /// <summary>Pure exit-capture decision (see
+    /// <see cref="OcxExitCapture"/>). There is deliberately
+    /// no "fall back to stream Save" outcome.</summary>
+    public static OcxExitCapture DecideExitCapture(
+        bool hasBag, int bagEntries, int droppedEntries)
+    {
+        if (!hasBag || bagEntries <= 0)
+            return OcxExitCapture.SkipNoBag;
+        if (droppedEntries >= bagEntries)
+            return OcxExitCapture.SkipAllDropped;
+        return OcxExitCapture.UsePropertyBag;
+    }
+
     /// <summary>Runtime/volatile members that must never be
     /// persisted to .frm/.frx or read-back-synced, whatever the
     /// type library flags say: window handles, current-cell /
@@ -515,14 +558,15 @@ public static class OcxPropertySync
                 {
                     diagnostics.Add(
                         $"{control.Name}.OleObjectBlob: capture " +
-                        "produced no state (storage/stream/bag/" +
-                        "file all unavailable or empty); stored " +
-                        "blob left alone, live host preserved " +
-                        "in-session");
+                        "produced no state (no usable property " +
+                        "bag; stream/storage/file Save is not " +
+                        "called on the designer exit path — " +
+                        "F1Book faults there, 2026-12-15); " +
+                        "stored blob left alone, scalar sync " +
+                        "and live host preserved in-session");
                     skipped.Add(("OleObjectBlob",
-                        "control has no IPersistStorage/" +
-                        "IPersistStream/IPersistPropertyBag/" +
-                        "IPersistFile state"));
+                        "no usable IPersistPropertyBag state " +
+                        "(designer exit capture is bag-only)"));
                 }
             }
             catch (Exception ex)
