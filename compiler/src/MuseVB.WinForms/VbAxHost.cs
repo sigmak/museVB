@@ -425,6 +425,16 @@ public class VbAxHost : AxHost, IVbControl
     // state is the prime suspect for Save faulting later.
     private bool _queueReady;
     private bool _flushingQueue;
+    // Sheet-cell state applied before the host handle existed
+    // (designer reopen: CreateVisual queues the blob,
+    // EndInitOcx flushes it while the canvas is still
+    // unparented from the form). In-place activation on
+    // handle creation can re-initialize the workbook and
+    // wipe dispatch-applied cells (2026-12-16: capture
+    // 112 bytes, reopen reset, no restore line visible),
+    // so the cells are replayed once more from
+    // OnHandleCreated, after AxHost's own transition.
+    private SheetCellBlob? _sheetCellsPreHandle;
     private readonly List<QueuedOcxAction> _queue = new();
     // Site contract state (see audit at top): our property-notify
     // + advise sinks, freeze/suppress pairing, design site.
@@ -1187,6 +1197,19 @@ public class VbAxHost : AxHost, IVbControl
                 _ocxCreated = true;
                 _queueReady = true;
                 FlushQueue();
+                // Cells applied pre-handle may have been
+                // wiped by in-place activation above; replay
+                // them now that the OCX window exists.
+                if (_sheetCellsPreHandle is { } cells)
+                {
+                    _sheetCellsPreHandle = null;
+                    var failures = new List<string>();
+                    if (!TryLoadSheetCells(cells, failures))
+                        PersistLog(
+                            "sheet-cell restore after handle " +
+                            "creation failed: " +
+                            string.Join("; ", failures));
+                }
             }
         }
         catch (Exception ex)
@@ -3426,6 +3449,8 @@ public class VbAxHost : AxHost, IVbControl
         // replay captured cells by dispatch.
         if (OleObjectBlob.UnwrapSheetCells(blob) is { } cells)
         {
+            if (!IsHandleCreated)
+                _sheetCellsPreHandle = cells;
             if (TryLoadSheetCells(cells, failures))
                 return;
             throw LoadFailure(failures);
@@ -4612,8 +4637,23 @@ public class VbAxHost : AxHost, IVbControl
     private bool TryLoadSheetCells(SheetCellBlob state,
         List<string> failures)
     {
+        // A sheet OCX in design mode (ambient UserMode=
+        // False) refuses cell input — that is exactly why
+        // internal edit flips UserMode on entry
+        // (2026-12-15). EntryRC puts during designer
+        // reopen therefore did not stick even though no
+        // exception surfaced. Flip UserMode for the replay
+        // only, then restore the design ambient.
+        var restoreUserMode = _isDesignerHost &&
+                              !_ambientUserMode;
         try
         {
+            if (restoreUserMode)
+            {
+                Crumb("AmbientUserMode=true " +
+                      "[sheet-cell restore]");
+                AmbientUserMode = true;
+            }
             Crumb(
                 $"sheet-cell restore begin " +
                 $"({state.Entries.Count} cell(s), " +
@@ -4736,6 +4776,11 @@ public class VbAxHost : AxHost, IVbControl
             failures.Add("sheet-cell restore: " +
                          ex.Message.Split('\n')[0]);
             return false;
+        }
+        finally
+        {
+            if (restoreUserMode)
+                RestoreDesignAmbientUserMode();
         }
     }
 
