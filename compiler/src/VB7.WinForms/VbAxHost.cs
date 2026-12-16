@@ -4155,9 +4155,17 @@ public class VbAxHost : AxHost, IVbControl
     /// F1Book: its property bag does not, and every
     /// in-process IPersistStream Save form faults with
     /// uncatchable ExecutionEngineException (2026-12-15).
-    /// Each attempt calls the method with a temp file path;
-    /// the first attempt that leaves a non-empty file wins
-    /// and its bytes + restore recipe become the .frx
+    /// Each attempt calls the method with a temp file path
+    /// (carrying the attempt's extension — F1Book Write
+    /// silently writes nothing when the extension does not
+    /// match its FileType, 2026-12-16); every produced file
+    /// is scored (VendorStateScoring.Score) and
+    /// the best wins, stopping early on a strong workbook
+    /// payload. First-non-empty-wins let F1Book's 8-22 byte
+    /// tabbed-text current-sheet export beat the workbook
+    /// formats, and restoring it put sheet2's input into
+    /// sheet1. The winning bytes + restore recipe become
+    /// the .frx
     /// OleObjectBlob (OleObjectBlob.WrapVendorState).
     /// Failures are logged per attempt and return null —
     /// never throw into the designer exit path.</summary>
@@ -4172,6 +4180,8 @@ public class VbAxHost : AxHost, IVbControl
                 $"vendor capture candidate: " +
                 $"{candidate.SaveMethod}/{candidate.LoadMethod} " +
                 $"({candidate.SaveAttempts.Count} attempt(s))");
+            (double Score, byte[] Payload, string FileName,
+                IReadOnlyList<VendorArg> Attempt)? best = null;
             foreach (var attempt in candidate.SaveAttempts)
             {
                 var dir = Path.Combine(Path.GetTempPath(),
@@ -4180,10 +4190,12 @@ public class VbAxHost : AxHost, IVbControl
                 try
                 {
                     Directory.CreateDirectory(dir);
-                    // No extension: some controls append their
-                    // own (.vts/.ss8); whatever file appears is
-                    // the state, and its name is stored so
-                    // restore recreates it exactly.
+                    // Base name only: the attempt's FilePath
+                    // arg appends its extension (.vts/.xls/
+                    // ...) in ToObject. Controls that append
+                    // their own extension still work — whatever
+                    // file appears is the state, and its name
+                    // is stored so restore recreates it exactly.
                     var path = Path.Combine(dir, "state");
                     var args = attempt
                         .Select(a => a.ToObject(path)).ToArray();
@@ -4234,21 +4246,29 @@ public class VbAxHost : AxHost, IVbControl
                                 f => $"{f.Name} {f.Length}B"))));
                     if (files.Count == 0) continue;
                     if (result is bool ok && !ok) continue;
-                    var payload = File.ReadAllBytes(
-                        files[0].FullName);
-                    var blob = OleObjectBlob.WrapVendorState(
-                        new VendorStateBlob(
-                            candidate.SaveMethod,
-                            candidate.LoadMethod,
-                            files[0].Name,
-                            candidate.LoadAttempts, payload));
-                    PersistLog(
-                        $"vendor capture via " +
-                        $"{candidate.SaveMethod} succeeded: " +
-                        OleObjectBlob.Fingerprint(payload) +
-                        $" ({files[0].Name}); restore via " +
-                        candidate.LoadMethod);
-                    return blob;
+                    // Score every produced file; do not take
+                    // the first non-empty one (tiny text
+                    // export vs workbook, see above).
+                    foreach (var file in files)
+                    {
+                        var payload = File.ReadAllBytes(
+                            file.FullName);
+                        var score =
+                            VendorStateScoring.Score(
+                                payload, file.Name);
+                        PersistLog(
+                            $"vendor {candidate.SaveMethod}" +
+                            $"({described}) produced " +
+                            $"{file.Name} {payload.Length}B " +
+                            $"score {score:0}");
+                        if (best is null || score > best.Value.Score)
+                            best = (score, payload, file.Name,
+                                attempt);
+                    }
+                    if (best is { } strong &&
+                        VendorStateScoring.IsStrong(
+                            strong.Payload, strong.FileName))
+                        break;
                 }
                 catch (Exception ex)
                     when (ex is not OutOfMemoryException)
@@ -4268,9 +4288,61 @@ public class VbAxHost : AxHost, IVbControl
                     }
                 }
             }
+            if (best is { } winner)
+            {
+                var blob = OleObjectBlob.WrapVendorState(
+                    new VendorStateBlob(
+                        candidate.SaveMethod,
+                        candidate.LoadMethod,
+                        winner.FileName,
+                        RestoreAttempts(candidate,
+                            winner.Attempt, winner.FileName),
+                        winner.Payload));
+                PersistLog(
+                    $"vendor capture via " +
+                    $"{candidate.SaveMethod} succeeded: " +
+                    OleObjectBlob.Fingerprint(winner.Payload) +
+                    $" ({winner.FileName}, score " +
+                    $"{winner.Score:0}); restore via " +
+                    candidate.LoadMethod);
+                return blob;
+            }
         }
         PersistLog("vendor capture: no candidate produced state");
         return null;
+    }
+
+    /// <summary>Load attempts for the winning capture,
+    /// best first. The attempt whose guessed Type/Format
+    /// value matches the winning save attempt goes first,
+    /// with the captured file's extension on its path:
+    /// restoring F1Book's text export with Read type 1
+    /// "succeeded" and loaded it into the current sheet
+    /// (sheet2's input landed in sheet1, 2026-12-16), so
+    /// restore must ask for the format that was actually
+    /// written, not the first guess. Remaining attempts
+    /// stay as fallbacks for a load that throws/returns
+    /// False.</summary>
+    private static IReadOnlyList<IReadOnlyList<VendorArg>>
+        RestoreAttempts(VendorCaptureCandidate candidate,
+            IReadOnlyList<VendorArg> winningSaveAttempt,
+            string capturedFileName)
+    {
+        var extension = Path.GetExtension(capturedFileName);
+        var winningInts = winningSaveAttempt
+            .Where(a => a.Kind == VendorArg.IntKind)
+            .Select(a => a.IntValue).ToHashSet();
+        return candidate.LoadAttempts
+            .Select((attempt, index) => (attempt, index))
+            .OrderByDescending(x => x.attempt.Any(a =>
+                a.Kind == VendorArg.IntKind &&
+                winningInts.Contains(a.IntValue)))
+            .ThenBy(x => x.index)
+            .Select(x => (IReadOnlyList<VendorArg>)x.attempt
+                .Select(a => a.WithExtension(
+                    extension.Length > 0 ? extension : null))
+                .ToList())
+            .ToList();
     }
 
     /// <summary>Restore vendor save-to-file state: write the

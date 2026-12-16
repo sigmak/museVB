@@ -54,8 +54,27 @@ public sealed record VendorArg(
     /// VT_BYREF|VT_BSTR, or the control reads a BSTR
     /// pointer as a VARIANT struct.</summary>
     public static VendorArg FilePath(bool byRef = false,
-        int vtHint = 8) =>
-        new(FilePathKind, VtHint: vtHint, ByRef: byRef);
+        int vtHint = 8, string? extension = null) =>
+        new(FilePathKind, TextValue: extension,
+            VtHint: vtHint, ByRef: byRef);
+
+    /// <summary>File extension this attempt's temp path must
+    /// carry (".vts", ".xls", ...), or null. Some controls
+    /// (F1Book Write, 2026-12-16) silently write nothing
+    /// when the filename extension does not match the
+    /// FileType argument: type 1/2 with an extensionless
+    /// path produced no file at all, and only the tabbed-
+    /// text type 3 wrote a tiny current-sheet file, which
+    /// then restored into the wrong sheet. The extension
+    /// rides in TextValue, already a serialized blob field,
+    /// so old blobs (empty) read back unchanged.</summary>
+    public string? Extension =>
+        Kind == FilePathKind && !string.IsNullOrEmpty(TextValue)
+            ? TextValue : null;
+
+    public VendorArg WithExtension(string? extension) =>
+        Kind == FilePathKind
+            ? this with { TextValue = extension } : this;
     public static VendorArg Int(long value, int vtHint = 3,
         bool byRef = false) =>
         new(IntKind, value, VtHint: vtHint, ByRef: byRef);
@@ -98,7 +117,10 @@ public sealed record VendorArg(
     /// the parameter's VARTYPE.</summary>
     public object? ToObject(string filePath) => Kind switch
     {
-        FilePathKind => filePath,
+        FilePathKind => Extension is { } ext &&
+            !filePath.EndsWith(ext,
+                StringComparison.OrdinalIgnoreCase)
+            ? filePath + ext : filePath,
         BoolKind => BoolValue,
         TextKind => TextValue ?? "",
         NothingKind => null,
@@ -124,7 +146,7 @@ public sealed record VendorArg(
     public string Describe() =>
         (Kind switch
         {
-            FilePathKind => "<file>",
+            FilePathKind => "<file" + (Extension ?? "") + ">",
             BoolKind => BoolValue ? "True" : "False",
             TextKind => "\"" + (TextValue ?? "") + "\"",
             NothingKind => "Nothing",
@@ -155,3 +177,63 @@ public sealed record VendorStateBlob(
     string SaveMethod, string LoadMethod, string FileName,
     IReadOnlyList<IReadOnlyList<VendorArg>> LoadAttempts,
     byte[] Payload);
+
+/// <summary>Scoring for captured vendor files. Lives with
+/// the descriptors in VB7.Runtime because the host
+/// (VB7.WinForms) must score without referencing the
+/// compiler, and discovery/tests share the same rule.</summary>
+public static class VendorStateScoring
+{
+    /// <summary>How much a captured vendor file looks like
+    /// full document state rather than a partial export.
+    /// The host tries every attempt (until a strong result)
+    /// and keeps the best score: F1Book's tabbed-text type
+    /// produced an 8-22 byte current-sheet file that won
+    /// by being first, while the workbook types produced
+    /// nothing extensionless. OLE compound (Excel .xls /
+    /// fpSpread) and ZIP (.xlsx) magics are decisive;
+    /// workbook extensions and binary content outrank
+    /// text; size breaks ties logarithmically so a larger
+    /// export of the same kind wins without a huge text
+    /// dump beating a compact workbook.</summary>
+    public static double Score(byte[] payload,
+        string fileName)
+    {
+        if (payload.Length == 0) return double.NegativeInfinity;
+        var score = Math.Log2(payload.Length + 1) * 10;
+        if (payload.Length >= 8 &&
+            payload.AsSpan(0, 8).SequenceEqual(new byte[]
+                { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }))
+            score += 1000;
+        else if (payload.Length >= 4 &&
+                 payload[0] == (byte)'P' &&
+                 payload[1] == (byte)'K' &&
+                 payload[2] == 3 && payload[3] == 4)
+            score += 900;
+        var ext = System.IO.Path.GetExtension(fileName)
+            .ToLowerInvariant();
+        score += ext switch
+        {
+            ".vts" or ".xls" or ".xlsx" or ".ss8" or ".ss7"
+                or ".bin" or ".dat" => 400,
+            ".txt" or ".htm" or ".html" or ".csv" => -200,
+            _ => 0,
+        };
+        var sample = payload.Take(4096).ToList();
+        var binary = sample.Count(b =>
+            b == 0 || (b < 9) || (b > 13 && b < 32));
+        var binaryRatio = (double)binary / sample.Count;
+        score += binaryRatio * 300;
+        if (payload.Length < 64 && binaryRatio < 0.05)
+            score -= 300; // tiny text: one cell/sheet export
+        return score;
+    }
+
+    /// <summary>Strong enough to stop trying further
+    /// attempts: a real workbook/container payload, not a
+    /// partial text export.</summary>
+    public static bool IsStrong(byte[] payload,
+        string fileName) =>
+        Score(payload, fileName) >= 700 &&
+        payload.Length >= 64;
+}

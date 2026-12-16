@@ -1115,16 +1115,103 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            found[0].SaveAttempts[0][1].IntValue == 1 &&
            found[0].SaveAttempts[0][1].ToObject("x") is short,
         "FileType guessed 1 first, marshaled as VT_I2 short");
-    Assert(found[0].LoadAttempts.Count == 4 &&
+    // 2026-12-16 user log: Write(extensionless, 1/2) wrote
+    // NO file, Write(..., 3) wrote an 8-22B tabbed-text
+    // current-sheet file that restored into the wrong
+    // sheet. Type value and filename extension now vary
+    // together, workbook pairings first, wider range.
+    Assert(found[0].SaveAttempts[0][0].Extension == ".vts" &&
+           found[0].SaveAttempts[0][0]
+               .ToObject("state") as string == "state.vts" &&
+           found[0].SaveAttempts[1][1].IntValue == 2 &&
+           found[0].SaveAttempts[1][0].Extension == ".xls" &&
+           found[0].SaveAttempts.Any(a =>
+               a[1].IntValue == 3 &&
+               a[0].Extension == ".txt") &&
+           found[0].SaveAttempts.Any(a =>
+               a[1].IntValue == 12) &&
+           found[0].SaveAttempts.Any(a =>
+               a[1].IntValue == 1 &&
+               a[0].Extension is null) &&
+           found[0].SaveAttempts
+               .Select(a => a[1].IntValue)
+               .Take(2).SequenceEqual(new long[] { 1, 2 }),
+        "FileType/extension paired: 1/.vts, 2/.xls, " +
+        "3/.txt, wider range, extensionless fallback");
+    Assert(found[0].LoadAttempts.Count > 4 &&
            found[0].LoadAttempts[0][1].IntValue == 1 &&
+           found[0].LoadAttempts[0][0].Extension == ".vts" &&
            found[0].LoadAttempts[0][1].ByRef &&
            found[0].LoadAttempts[0][1].DispatchHint ==
                (2 | 0x4000) &&
            found[0].LoadAttempts[0][1].ToObject("x") is short &&
-           found[0].LoadAttempts.All(a => a[1].ByRef) &&
-           found[0].LoadAttempts.Select(a => a[1].IntValue)
-               .SequenceEqual(new long[] { 1, 0, 2, 3 }),
-        "ByRef pFileType filled 1/0/2/3, VT_BYREF|VT_I2 hint");
+           found[0].LoadAttempts.All(a => a[1].ByRef),
+        "ByRef pFileType filled, VT_BYREF|VT_I2 hint, " +
+        "extension paired");
+    // Scoring: the tiny text export must never beat a
+    // workbook payload, however early it was produced.
+    var tinyText = System.Text.Encoding.ASCII.GetBytes(
+        "sheet2-input\t\r\n");
+    var workbook = new byte[512];
+    workbook[0] = 0xD0; workbook[1] = 0xCF;
+    workbook[2] = 0x11; workbook[3] = 0xE0;
+    workbook[4] = 0xA1; workbook[5] = 0xB1;
+    workbook[6] = 0x1A; workbook[7] = 0xE1;
+    Assert(VendorStateScoring.Score(workbook, "state.xls") >
+               VendorStateScoring.Score(tinyText, "state") &&
+           VendorStateScoring.IsStrong(workbook, "state.xls") &&
+           !VendorStateScoring.IsStrong(tinyText, "state.txt") &&
+           VendorStateScoring.Score(
+               new byte[256], "state.vts") >
+               VendorStateScoring.Score(tinyText, "state.txt"),
+        "workbook payload outscores tiny text export");
+    // Library-named values beat guessing: enum-typed
+    // FileType uses the enum members, workbook first.
+    var enumLib = new AxTypeLibrary("TTF160",
+        CoClasses: new[]
+        {
+            new AxCoClass("F1Book", Guid.NewGuid(),
+                Methods: new[]
+                {
+                    new AxMethod("Write", 100, AxType.Long,
+                        new[]
+                        {
+                            new AxParameter("FileName",
+                                AxType.String),
+                            new AxParameter("FileType",
+                                new AxType(AxVarType.Short,
+                                    EnumName: "F1FileType")),
+                        }),
+                    new AxMethod("Read", 101, AxType.Long,
+                        new[]
+                        {
+                            new AxParameter("pFileName",
+                                AxType.String),
+                            new AxParameter("pFileType",
+                                new AxType(AxVarType.Short,
+                                    ByRef: true,
+                                    EnumName: "F1FileType")),
+                        }),
+                }),
+        },
+        Enums: new[]
+        {
+            new AxEnum("F1FileType", new[]
+            {
+                new AxEnumMember("F1FileTabbedText", 3),
+                new AxEnumMember("F1FileExcel", 2),
+                new AxEnumMember("F1FileFormulaOne", 1),
+            }),
+        });
+    var enumFound = VendorStateDiscovery.Discover(
+        enumLib, enumLib.Classes[0], out _);
+    Assert(enumFound.Count == 1 &&
+           enumFound[0].SaveAttempts
+               .Select(a => a[1].IntValue).Take(3)
+               .SequenceEqual(new long[] { 1, 2, 3 }) &&
+           enumFound[0].SaveAttempts[0][0].Extension ==
+               ".vts",
+        "enum FileType values used, workbook first");
 
     // ByRef scalars generally: filename string, boolean and
     // a defaulted numeric all fill + read back; only
