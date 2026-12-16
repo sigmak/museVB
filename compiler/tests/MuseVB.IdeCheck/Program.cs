@@ -3635,6 +3635,76 @@ Check("ocx: same-bitness helper uses matching dotnet host", () =>
         "bare dotnet only as last resort");
 });
 
+Check("ocx: isolated Save helper protocol + blocklist", () =>
+{
+    // Request round-trip: blobs + scalars survive JSON exactly.
+    var request = new OcxSaveRequest(
+        "{B0475003-7740-11D1-BDC3-0020AF9F8E6E}",
+        "TTF160.F1Book", "F1Book1", @"C:\Windows\SysWOW64\TTF16.OCX",
+        32,
+        new byte[] { 1, 2, 3 }, new byte[] { 4, 5 }, null,
+        new[]
+        {
+            new OcxSaveScalar("Sheet", 106, "number", Number: 2),
+            new OcxSaveScalar("Title", 94, "string", Text: "책"),
+            new OcxSaveScalar("ShowTabs", 109, "bool", Bool: true),
+        });
+    Assert(OcxSaveHelperProtocol.TryParseRequest(
+               OcxSaveHelperProtocol.SerializeRequest(request),
+               out var parsed, out _) && parsed is not null,
+        "save-helper request parses");
+    Assert(parsed!.Clsid == request.Clsid &&
+           parsed.StoredBlob!.SequenceEqual(request.StoredBlob!) &&
+           parsed.VendorBlob!.SequenceEqual(request.VendorBlob!) &&
+           parsed.BagBlob is null &&
+           parsed.Scalars.Count == 3 &&
+           parsed.Scalars[1].Text == "책" &&
+           parsed.Scalars[2].Bool,
+        "save-helper request round-trips blobs + scalars");
+    Assert(!OcxSaveHelperProtocol.TryParseRequest(
+               "{\"clsid\":\"not-a-guid\"}", out _, out _),
+        "non-GUID CLSID request rejected");
+    // Result parse: last JSON line wins; no line = crash.
+    Assert(OcxSaveHelperProtocol.TryParseResult(
+               "diagnostic line\n" +
+               OcxSaveHelperProtocol.SerializeResult(true, null, 42),
+               out var ok, out _, out var bytes) && ok && bytes == 42,
+        "save-helper success result parses");
+    Assert(!OcxSaveHelperProtocol.TryParseResult(
+               "", out _, out _, out _),
+        "empty stdout = helper crash signature");
+    Assert(OcxSaveHelperProtocol.TryParseResult(
+               OcxSaveHelperProtocol.SerializeResult(
+                   false, "Save refused", 0),
+               out var refused, out var refusal, out _) &&
+           !refused && refusal == "Save refused",
+        "clean Save refusal parses (not a crash)");
+    // Blocklist: crash/hang CLSIDs are not retried.
+    var lines = new[]
+    {
+        OcxSaveHelperBlocklist.FormatLine(
+            "b0475003-7740-11d1-bdc3-0020af9f8e6e",
+            "helper crashed in Save (exit -1)"),
+    };
+    Assert(OcxSaveHelperBlocklist.Contains(lines,
+               "{B0475003-7740-11D1-BDC3-0020AF9F8E6E}"),
+        "blocklist matches CLSID across formats");
+    Assert(OcxSaveHelperBlocklist.ReasonFor(lines,
+               "{B0475003-7740-11D1-BDC3-0020AF9F8E6E}")!
+               .Contains("crashed"),
+        "blocklist keeps the crash reason");
+    Assert(!OcxSaveHelperBlocklist.Contains(lines,
+               "{11111111-1111-1111-1111-111111111111}"),
+        "other controls are not blocked");
+    // Client never throws and never falls back in-process:
+    // on this headless host it must fail with a reason.
+    if (!OperatingSystem.IsWindows())
+        Assert(!OcxSaveHelperClient.TrySave(request,
+                   out var blob, out var error) &&
+               blob is null && error is not null,
+            "save helper client fails cleanly off Windows");
+});
+
 Check("ocx: model load failure surfaces as diagnostic", () =>
 {
     // The placeholder reason must carry WHY the model is missing;
