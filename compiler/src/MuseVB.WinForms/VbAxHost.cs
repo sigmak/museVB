@@ -3369,8 +3369,36 @@ public class VbAxHost : AxHost, IVbControl
         {
             ApplyLicenseKey();
             var compound = OleObjectBlob.CompoundPayload(blob);
+            // Candidate choice matters here and only here:
+            // AxHost depersist swallows Load failures
+            // (Debug.WriteLine only), so feeding it the
+            // wrong slice resets the control silently —
+            // a genuine VB6 project opening with its OCX
+            // state reset (2026-12-16). Candidates()[0]
+            // is the length-prefix-stripped payload only
+            // when the DWORD exactly accounts for the
+            // slice; when the .frx slice runs past the
+            // entry (unreferenced gap before the next
+            // referenced offset) Candidates()[0] was the
+            // slice WITH its length prefix and the
+            // declared-size payload came last. Prefer
+            // the declared-size payload in that case,
+            // and log the arithmetic so the Output log
+            // shows exactly what was handed to AxHost.
+            var declared = blob.Length > 4
+                ? BitConverter.ToUInt32(blob, 0) : 0;
             var payload = compound ??
-                OleObjectBlob.Candidates(blob)[0];
+                (declared > 0 &&
+                 declared < blob.Length - 4
+                    ? blob[4..(4 + (int)declared)]
+                    : OleObjectBlob.Candidates(blob)[0]);
+            PersistLog(
+                $"OcxState-before-create: slice " +
+                $"{blob.Length} bytes, declared " +
+                $"{declared}, payload {payload.Length} " +
+                "bytes, " +
+                (compound is null
+                    ? "streaminit" : "storage"));
             // Stream state in .frx is Save data alone (VB6
             // OleObjectBlob / our capture strips the CLSID
             // OleSaveToStream wrote); IPersistStreamInit.Load
@@ -4458,6 +4486,93 @@ public class VbAxHost : AxHost, IVbControl
         }
     }
 
+    // Sheet selection must be verified, never assumed
+    // (2026-12-16: sheet1/sheet2 contents swapped on
+    // reopen, with sheet-name dialogs). If SetMember
+    // ("Sheet", n) does not stick — design-mode refusal,
+    // a different index base, a control that clamps —
+    // capturing/applying anyway reads/writes the WRONG
+    // sheet and the swap looks like an ordering bug.
+    private bool SelectSheetVerified(int sheet)
+    {
+        SetMember("Sheet", sheet);
+        return SheetInt(GetMember("Sheet"), -1) == sheet;
+    }
+
+    // Current sheet's name without assuming SheetName's
+    // index base: the plain (no-index) get answers for
+    // the SELECTED sheet on controls that support it;
+    // only when that fails/empties do we fall back to
+    // the indexed get. Capture previously read
+    // SheetName(sheet) blind — if that index is 0-based
+    // the stored names shift by one, restore then
+    // renames sheet1 to sheet2's name (duplicate-name
+    // dialog from the control) and contents appear
+    // swapped under their tab names.
+    private string CurrentSheetName(int sheet, bool hasSheetName)
+    {
+        if (!hasSheetName) return "";
+        try
+        {
+            if (GetMember("SheetName") is string plain &&
+                plain.Length > 0)
+                return plain;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            // Indexed-only SheetName: fall through.
+        }
+        try
+        {
+            return GetMember("SheetName", sheet)
+                as string ?? "";
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                $"sheet-cell: SheetName({sheet}) read " +
+                "failed (" +
+                ex.Message.Split('\n')[0] + ")");
+            return "";
+        }
+    }
+
+    // Rename the SELECTED sheet, plain put first (no
+    // index-base assumption), indexed put as fallback.
+    // Callers skip no-op renames and route through
+    // temporary names, so the control never sees a
+    // duplicate sheet name — that duplicate is what
+    // popped its sheet-name dialog on reopen.
+    private bool RenameSelectedSheet(int sheet, string name)
+    {
+        try
+        {
+            SetMember("SheetName", name);
+            return true;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            try
+            {
+                SetMember("SheetName",
+                    new object?[] { sheet }, name);
+                return true;
+            }
+            catch (Exception ex2)
+                when (ex2 is not OutOfMemoryException)
+            {
+                PersistLog(
+                    $"sheet-cell restore: rename sheet " +
+                    $"{sheet} to '{name}' refused (" +
+                    ex2.Message.Split('\n')[0] + ")");
+                return false;
+            }
+        }
+    }
+
     /// <summary>Capture non-empty sheet cells by dispatch.
     /// Null (logged) when the control has no sheet-cell
     /// surface or the scan fails partway — a partial cell
@@ -4514,11 +4629,23 @@ public class VbAxHost : AxHost, IVbControl
             {
                 for (var sheet = 1; sheet <= numSheets; sheet++)
                 {
-                    SetMember("Sheet", sheet);
-                    names.Add(hasSheetName
-                        ? GetMember("SheetName", sheet)
-                            as string ?? ""
-                        : "");
+                    if (!SelectSheetVerified(sheet))
+                    {
+                        // Reading cells now would label
+                        // another sheet's contents as this
+                        // sheet's — the swap symptom.
+                        // Refuse the whole capture; stored
+                        // state stays untouched.
+                        PersistLog(
+                            "sheet-cell capture: Sheet=" +
+                            $"{sheet} did not stick (read " +
+                            "back " +
+                            $"{SheetInt(GetMember("Sheet"), -1)}" +
+                            "); capture refused");
+                        return null;
+                    }
+                    names.Add(CurrentSheetName(
+                        sheet, hasSheetName));
                     var lastRow = SheetInt(GetMember("LastRow"));
                     var lastCol = SheetInt(GetMember("LastCol"));
                     // LastRow/LastCol can report the formatted
@@ -4593,7 +4720,8 @@ public class VbAxHost : AxHost, IVbControl
             PersistLog(
                 $"sheet-cell capture: {entries.Count} " +
                 $"non-empty cell(s) across {numSheets} " +
-                $"sheet(s), {scanned} scanned");
+                $"sheet(s) [{string.Join(", ", names)}], " +
+                $"{scanned} scanned");
             return new SheetCellBlob(numSheets, originalSheet,
                 names, entries);
         }
@@ -4681,32 +4809,76 @@ public class VbAxHost : AxHost, IVbControl
                             "); applying to existing sheets");
                     }
                 }
-                for (var i = 0; i < state.SheetNames.Count; i++)
+                // Names, in sheet order, dialog-free:
+                // read current names first, skip sheets
+                // already correctly named (the pre-handle
+                // restore + OnHandleCreated replay runs
+                // this twice; a no-op rename must not
+                // re-trigger the control's sheet-name
+                // dialog), and route real renames through
+                // temporary names so a name swap never
+                // presents a duplicate to the control.
+                var hasSheetName =
+                    TryGetDispId("SheetName", out _);
+                var sheetCount = Math.Max(state.NumSheets,
+                    SheetInt(GetMember("NumSheets"), 1));
+                var currentNames = new List<string>();
+                for (var i = 1; i <= sheetCount; i++)
+                    currentNames.Add(
+                        SelectSheetVerified(i)
+                            ? CurrentSheetName(i, hasSheetName)
+                            : "");
+                var renames = new List<(int Sheet, string Name)>();
+                for (var i = 0;
+                     i < state.SheetNames.Count &&
+                     i < sheetCount; i++)
                 {
-                    if (state.SheetNames[i].Length == 0) continue;
-                    try
-                    {
-                        SetMember("SheetName",
-                            new object?[] { i + 1 },
-                            state.SheetNames[i]);
-                    }
-                    catch (Exception ex)
-                        when (ex is not OutOfMemoryException)
-                    {
-                        PersistLog(
-                            "sheet-cell restore: SheetName(" +
-                            $"{i + 1}) refused (" +
-                            ex.Message.Split('\n')[0] + ")");
-                    }
+                    var target = state.SheetNames[i];
+                    if (target.Length == 0 ||
+                        string.Equals(target, currentNames[i],
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    renames.Add((i + 1, target));
                 }
+                if (renames.Count > 0)
+                    PersistLog(
+                        "sheet-cell restore: sheets [" +
+                        string.Join(", ", currentNames) +
+                        "] -> [" +
+                        string.Join(", ", state.SheetNames) +
+                        "]");
+                foreach (var (sheet, _) in renames)
+                    if (SelectSheetVerified(sheet))
+                        RenameSelectedSheet(sheet,
+                            $"MuseVBTemp{sheet}_" +
+                            Guid.NewGuid().ToString("N")[..8]);
+                foreach (var (sheet, name) in renames)
+                    if (SelectSheetVerified(sheet))
+                        RenameSelectedSheet(sheet, name);
                 var activeSheet = 0;
-                foreach (var entry in state.Entries)
+                // Sheet order, then row/col: entries are
+                // captured in that order, sort defensively
+                // so a hand-edited/older blob cannot apply
+                // sheet2 cells while sheet1 is selected
+                // through a stale activeSheet shortcut.
+                foreach (var entry in state.Entries
+                             .OrderBy(e => e.Sheet)
+                             .ThenBy(e => e.Row)
+                             .ThenBy(e => e.Col))
                 {
                     try
                     {
                         if (entry.Sheet != activeSheet)
                         {
-                            SetMember("Sheet", entry.Sheet);
+                            if (!SelectSheetVerified(
+                                    entry.Sheet))
+                                throw new
+                                    InvalidOperationException(
+                                        "Sheet=" +
+                                        $"{entry.Sheet} did not " +
+                                        "stick; cells not " +
+                                        "applied to the wrong " +
+                                        "sheet");
                             activeSheet = entry.Sheet;
                         }
                         var member = entry.Kind switch
