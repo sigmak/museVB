@@ -752,3 +752,8 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] Write/Read·SaveToFile/LoadFromFile이 아닌 쌍(WriteFile/ReadFile, SaveData/LoadData, SaveState/LoadState·RestoreState, SaveGrid/LoadGrid 등)을 가진 OCX가 있으면 내부 편집 → Save All → Close → 재열람 유지. Output persist capture 줄에 vendor 후보 쌍과 성공 줄이 찍힌다.
 - [ ] 파일명 파라미터가 Variant이거나 문자열 파라미터가 하나뿐인 OCX, 반환값이 String인 OCX, 같은 이름 오버로드가 여럿인 OCX, Optional 개체/배열/ParamArray 파라미터가 있는 OCX에서 vendor discovery 거부 줄 없이 캡처·복원이 된다. 거부되면 그 줄을 그대로 알려줄 것.
 - [ ] 맨 Save/Load 쌍만 있는 OCX는 의도적으로 벤더 캡처를 하지 않는다(부분 저장이 property bag을 선점할 위험). 그런 OCX에서 내부 편집이 유지되지 않으면 Output의 vendor discovery 줄(Save/Load 이름 포함)을 알려줄 것 — 근거를 보고 쌍 추가를 판단한다.
+
+## F1Book FileType/확장자 + 라이브 재로드 (2026-12-16, 로컬 수정·미푸시)
+- [ ] F1Book sheet1 셀 입력 → sheet2 셀 입력 → Esc: sheet2 입력이 그대로 있고 sheet1 1,1에 sheet2 내용이 들어가지 않는다. Save All → Close Project → 다시 열기에서도 두 시트 모두 유지.
+- [ ] Output persist capture 줄에 vendor Write(<file.vts>, 1) 또는 Write(<file.xls>, 2)가 파일을 만들고 score 줄과 함께 성공으로 찍힌다(타입 3의 8-22B 텍스트 파일이 채택되지 않는다). 둘 다 파일이 안 생기면 시도별 줄 전체를 알려줄 것.
+- [ ] Esc 직후 "live host preserved across rebuild ... captured from this live host, no blob reload" 줄이 찍히고 restore 줄이 따라오지 않는다.

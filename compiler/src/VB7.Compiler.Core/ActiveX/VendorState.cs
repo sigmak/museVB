@@ -59,6 +59,24 @@ namespace VB7.Compiler.ActiveX;
 // Required object/array parameters still reject: inventing
 // a required value could make a lossy save "succeed" and
 // preempt the property bag.
+//
+// FileType/extension pairing (2026-12-16, user log): F1Book
+// Write(<extensionless>, 1) and Write(..., 2) produced NO
+// file, Write(..., 3) produced an 8-22 byte file — the
+// tabbed-text format, current sheet only — and restoring
+// it put sheet2's input into sheet1. Formula One's formats
+// are .vts (native workbook), .xls (Excel), .txt (tabbed
+// text, then values-only), .htm (HTML, then data-only);
+// the control apparently refuses (silently) when the
+// filename extension does not match the FileType. So a
+// guessed Type/Format parameter now varies TOGETHER with
+// the temp filename extension, over a wider value range,
+// workbook-shaped pairings first, and the host scores
+// every produced file instead of taking the first
+// non-empty one (a tiny text export must never win over
+// a workbook). When the type library itself names the
+// values (enum-typed parameter, or FileType/FileFormat
+// constants), those values are used instead of guessing.
 // ---------------------------------------------------------------------
 
 public static class VendorStateDiscovery
@@ -94,6 +112,14 @@ public static class VendorStateDiscovery
     public static IReadOnlyList<VendorCaptureCandidate> Discover(
         AxCoClass coclass) => Discover(coclass, out _);
 
+    /// <summary>Discover with the type library available, so
+    /// a Type/Format parameter's values can come from the
+    /// library's own enum/constants instead of guessing.</summary>
+    public static IReadOnlyList<VendorCaptureCandidate> Discover(
+        AxTypeLibrary library, AxCoClass coclass,
+        out IReadOnlyList<string> diagnostics) =>
+        Discover(coclass, out diagnostics, library);
+
     /// <summary>Discover plus a human-readable verdict per
     /// known pair that is present-but-rejected or half-present,
     /// for the Output log: internal-edit persistence was lost
@@ -101,7 +127,12 @@ public static class VendorStateDiscovery
     /// whether the pair was missing, rejected for its
     /// signature, or captured but not restored.</summary>
     public static IReadOnlyList<VendorCaptureCandidate> Discover(
-        AxCoClass coclass, out IReadOnlyList<string> diagnostics)
+        AxCoClass coclass, out IReadOnlyList<string> diagnostics) =>
+        Discover(coclass, out diagnostics, null);
+
+    private static IReadOnlyList<VendorCaptureCandidate> Discover(
+        AxCoClass coclass, out IReadOnlyList<string> diagnostics,
+        AxTypeLibrary? library)
     {
         var result = new List<VendorCaptureCandidate>();
         var notes = new List<string>();
@@ -128,8 +159,8 @@ public static class VendorStateDiscovery
                     "exists; a lone method cannot round-trip");
                 continue;
             }
-            var (save, saveAttempts, saveWhy) = PickUsable(saves);
-            var (load, loadAttempts, loadWhy) = PickUsable(loads);
+            var (save, saveAttempts, saveWhy) = PickUsable(saves, library);
+            var (load, loadAttempts, loadWhy) = PickUsable(loads, library);
             if (save is null || load is null)
             {
                 notes.Add(
@@ -175,12 +206,14 @@ public static class VendorStateDiscovery
     /// a later one was chosen (for the Output log).</summary>
     private static (AxMethod? Method,
         IReadOnlyList<IReadOnlyList<VendorArg>>? Attempts,
-        string? Note) PickUsable(IReadOnlyList<AxMethod> overloads)
+        string? Note) PickUsable(IReadOnlyList<AxMethod> overloads,
+        AxTypeLibrary? library = null)
     {
         var rejections = new List<string>();
         for (var i = 0; i < overloads.Count; i++)
         {
-            var attempts = Attempts(overloads[i], out var why);
+            var attempts = Attempts(overloads[i], out var why,
+                library);
             if (attempts is not null)
                 return (overloads[i], attempts,
                     rejections.Count == 0 ? null
@@ -209,7 +242,8 @@ public static class VendorStateDiscovery
         Attempts(AxMethod method) => Attempts(method, out _);
 
     internal static IReadOnlyList<IReadOnlyList<VendorArg>>?
-        Attempts(AxMethod method, out string? rejection)
+        Attempts(AxMethod method, out string? rejection,
+            AxTypeLibrary? library = null)
     {
         rejection = null;
         // String/Variant returns are ignored by capture and
@@ -240,6 +274,7 @@ public static class VendorStateDiscovery
         // Per-parameter candidate values; first attempt =
         // first value of every parameter.
         var choices = new List<IReadOnlyList<VendorArg>>();
+        var guessedTypeIndex = -1;
         for (var i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
@@ -275,22 +310,90 @@ public static class VendorStateDiscovery
                 choices.Add(new[] { FromDefault(p) });
                 continue;
             }
-            choices.Add(FillChoices(p));
+            if (IsTypeParameter(p.Name) &&
+                p.Type.Kind is not (AxVarType.Boolean or
+                    AxVarType.String or AxVarType.Single or
+                    AxVarType.Double or AxVarType.Date or
+                    AxVarType.Currency or AxVarType.Decimal or
+                    AxVarType.Null))
+                guessedTypeIndex = i;
+            choices.Add(FillChoices(p, library));
         }
 
-        var attempts = new List<IReadOnlyList<VendorArg>>
-            { choices.Select(c => c[0]).ToList() };
-        // Vary one guessed parameter at a time (never the full
-        // cartesian product): FileType is the only realistic
-        // guess, and each extra attempt is a live COM call.
-        for (var i = 0; i < choices.Count && attempts.Count < 8; i++)
-            for (var j = 1; j < choices[i].Count &&
-                            attempts.Count < 8; j++)
+        var attempts = new List<IReadOnlyList<VendorArg>>();
+        void AddAttempt(List<VendorArg> attempt)
+        {
+            if (attempts.Count >= 24) return;
+            var key = string.Join("|", attempt.Select(a =>
+                a.Kind + ":" + a.IntValue + ":" +
+                (a.TextValue ?? "") + ":" + a.BoolValue));
+            if (attempts.Any(existing => string.Join("|",
+                    existing.Select(a => a.Kind + ":" +
+                        a.IntValue + ":" + (a.TextValue ?? "") +
+                        ":" + a.BoolValue)) == key))
+                return;
+            attempts.Add(attempt);
+        }
+        List<VendorArg> Base() =>
+            choices.Select(c => c[0]).ToList();
+        if (guessedTypeIndex >= 0)
+        {
+            // Type value and filename extension vary
+            // together (F1Book silently writes nothing on a
+            // mismatch). Workbook pairings first — the
+            // host scores results and stops early on a
+            // strong workbook payload, so the text/HTML
+            // pairings at the end are only reached when
+            // nothing workbook-shaped produced a file.
+            foreach (var choice in choices[guessedTypeIndex])
             {
-                var attempt = choices.Select(c => c[0]).ToList();
-                attempt[i] = choices[i][j];
-                attempts.Add(attempt);
+                var attempt = Base();
+                attempt[guessedTypeIndex] = choice;
+                attempt[fileIndex] = attempt[fileIndex]
+                    .WithExtension(ExtensionForTypeValue(
+                        choice.IntValue));
+                AddAttempt(attempt);
             }
+            // Cross pairings for the two likeliest workbook
+            // values, in case the mapping is swapped, plus
+            // extensionless (the pre-2026-12-16 shape, which
+            // some controls prefer).
+            foreach (var (value, ext) in new[]
+            {
+                (1L, ".xls"), (2L, ".vts"),
+                (1L, (string?)null), (2L, (string?)null),
+            })
+            {
+                var match = choices[guessedTypeIndex]
+                    .FirstOrDefault(c => c.IntValue == value);
+                if (match is null) continue;
+                var attempt = Base();
+                attempt[guessedTypeIndex] = match;
+                attempt[fileIndex] = attempt[fileIndex]
+                    .WithExtension(ext);
+                AddAttempt(attempt);
+            }
+        }
+        else
+            AddAttempt(Base());
+        // Vary one other guessed parameter at a time (never
+        // the full cartesian product).
+        for (var i = 0; i < choices.Count &&
+                        attempts.Count < 24; i++)
+        {
+            if (i == guessedTypeIndex) continue;
+            for (var j = 1; j < choices[i].Count &&
+                            attempts.Count < 24; j++)
+            {
+                var attempt = Base();
+                attempt[i] = choices[i][j];
+                if (guessedTypeIndex >= 0)
+                    attempt[fileIndex] = attempt[fileIndex]
+                        .WithExtension(ExtensionForTypeValue(
+                            attempt[guessedTypeIndex].IntValue));
+                AddAttempt(attempt);
+            }
+        }
         return attempts;
     }
 
@@ -401,7 +504,8 @@ public static class VendorStateDiscovery
     /// marshals the exact shape (Date/Currency/Decimal as
     /// real zero, Null as Nothing/VT_NULL).</summary>
     private static IReadOnlyList<VendorArg> FillChoices(
-        AxParameter p) => p.Type.Kind switch
+        AxParameter p, AxTypeLibrary? library = null) =>
+        p.Type.Kind switch
     {
         AxVarType.Boolean => new[]
             { VendorArg.Bool(false, p.Type.ByRef) },
@@ -415,13 +519,8 @@ public static class VendorStateDiscovery
         AxVarType.Null => new[]
             { VendorArg.Nothing((int)AxVarType.Null,
                 p.Type.ByRef) },
-        _ when IsTypeParameter(p.Name) => new[]
-        {
-            VendorArg.Int(1, (int)p.Type.Kind, p.Type.ByRef),
-            VendorArg.Int(0, (int)p.Type.Kind, p.Type.ByRef),
-            VendorArg.Int(2, (int)p.Type.Kind, p.Type.ByRef),
-            VendorArg.Int(3, (int)p.Type.Kind, p.Type.ByRef),
-        },
+        _ when IsTypeParameter(p.Name) =>
+            TypeChoices(p, library),
         _ => new[]
             { VendorArg.Int(0, (int)p.Type.Kind,
                 p.Type.ByRef) },
@@ -486,6 +585,91 @@ public static class VendorStateDiscovery
         {
             return FillChoices(p)[0];
         }
+    }
+
+
+    /// <summary>Filename extension paired with a guessed
+    /// Type/Format value. Formula One's format order
+    /// (.vts native workbook, .xls Excel, .txt tabbed text,
+    /// .txt values-only, .htm HTML, .htm data-only) is the
+    /// only documented mapping we have; values beyond it
+    /// alternate the two workbook extensions. This is a
+    /// pairing guess, not a claim about any one control:
+    /// cross pairings and result scoring cover a swapped
+    /// or different mapping.</summary>
+    internal static string ExtensionForTypeValue(long value) =>
+        value switch
+        {
+            1 => ".vts",
+            2 => ".xls",
+            3 or 4 => ".txt",
+            5 or 6 => ".htm",
+            _ => value % 2 == 1 ? ".vts" : ".xls",
+        };
+
+    /// <summary>Values for a guessed Type/Format parameter.
+    /// The type library's own names win: an enum-typed
+    /// parameter's members, or FileType/FileFormat
+    /// constants, ordered workbook-first by name. Otherwise
+    /// a wider guess range than the original 1/0/2/3 —
+    /// F1Book's workbook formats produced no file at all
+    /// extensionless, so the range was never actually
+    /// probed — ordered so workbook-shaped values (and
+    /// their extensions) are tried before text/HTML ones.
+    /// 0 last: F1Book rejects it outright.</summary>
+    private static IReadOnlyList<VendorArg> TypeChoices(
+        AxParameter p, AxTypeLibrary? library)
+    {
+        VendorArg Arg(long v) =>
+            VendorArg.Int(v, (int)p.Type.Kind, p.Type.ByRef);
+        if (library is not null)
+        {
+            var named = new List<(string Name, long Value)>();
+            if (library.FindEnum(p.Type.EnumName) is { } enumDef)
+                named.AddRange(enumDef.MemberList.Select(m =>
+                    (m.Name, (long)m.Value)));
+            else
+                named.AddRange(library.AllConstants
+                    .Where(c => c.Value is int or long or short
+                        or byte &&
+                        (c.Name.Contains("FileType",
+                             StringComparison.OrdinalIgnoreCase) ||
+                         c.Name.Contains("FileFormat",
+                             StringComparison.OrdinalIgnoreCase) ||
+                         (c.OwnerName?.Contains("FileType",
+                              StringComparison.OrdinalIgnoreCase)
+                          ?? false) ||
+                         (c.OwnerName?.Contains("FileFormat",
+                              StringComparison.OrdinalIgnoreCase)
+                          ?? false)))
+                    .Select(c => (c.Name,
+                        Convert.ToInt64(c.Value))));
+            if (named.Count > 0)
+                return named
+                    .GroupBy(n => n.Value)
+                    .Select(g => g.First())
+                    .OrderBy(n => FormatNameScore(n.Name))
+                    .Select(n => Arg(n.Value))
+                    .ToList();
+        }
+        return new long[]
+            { 1, 2, 7, 8, 9, 10, 11, 12, 3, 4, 5, 6, 0 }
+            .Select(Arg).ToList();
+    }
+
+    /// <summary>Workbook formats before text/HTML ones when
+    /// ordering named format values.</summary>
+    private static int FormatNameScore(string name)
+    {
+        var n = name.ToLowerInvariant();
+        if (n.Contains("vts") || n.Contains("formulaone") ||
+            n.Contains("formula_one") || n.Contains("native") ||
+            n.Contains("workbook")) return 0;
+        if (n.Contains("excel") || n.Contains("xls")) return 1;
+        if (n.Contains("text") || n.Contains("txt") ||
+            n.Contains("tab")) return 3;
+        if (n.Contains("html") || n.Contains("htm")) return 4;
+        return 2;
     }
 
     private static bool IsFilePathParameter(string name) =>
