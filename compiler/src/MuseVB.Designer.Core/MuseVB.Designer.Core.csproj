@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Headless designer core: plain net10.0, NO WinForms dependency.
+         The WinForms designer UI (MuseVB.Designer) is a thin shell over
+         this; tests run it on Linux. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.Designer.Core</AssemblyName>
+    <RootNamespace>MuseVB.Designer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Compiler.Core\MuseVB.Compiler.Core.csproj" />
+  </ItemGroup>
+</Project>

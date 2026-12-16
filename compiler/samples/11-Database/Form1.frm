@@ -41,7 +41,7 @@ Begin VB.Form Form1
       Top             =   4560
       Width           =   7960
    End
-   Begin VB7.AdoConnection Connection1
+   Begin MuseVB.AdoConnection Connection1
       ConnectionString=   "Provider=SQLOLEDB;Data Source=.;Initial Catalog=pubs;Integrated Security=SSPI"
       ConnectionTimeout=   15
       CursorLocation  =   3  'adUseClient
@@ -49,7 +49,7 @@ Begin VB.Form Form1
       Provider        =   "SQLOLEDB"
       Top             =   4920
    End
-   Begin VB7.AdoRecordset Recordset1
+   Begin MuseVB.AdoRecordset Recordset1
       ActiveConnection=   "Connection1"
       CursorLocation  =   3  'adUseClient
       CursorType      =   3  'adOpenStatic

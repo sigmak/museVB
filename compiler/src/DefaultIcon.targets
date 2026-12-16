@@ -1,11 +1,11 @@
 <Project>
   <!--
-    VB7 default icon for the IDE/designer exe (ApplicationIcon).
+    MuseVB default icon for the IDE/designer exe (ApplicationIcon).
 
-    The icon bytes are NOT a binary vb7.ico in the repo: the repo
+    The icon bytes are NOT a binary musevb.ico in the repo: the repo
     is pushed through a UTF-8-only snapshot tool that cannot carry
     binary files. The single source of truth is the base64 block
-    in VB7.Compiler.Core/DefaultIcon.cs (the same bytes the
+    in MuseVB.Compiler.Core/DefaultIcon.cs (the same bytes the
     compiler stamps into produced exes and the shells use as
     their window icon at runtime). This target extracts that
     block at build time into the intermediate output folder and
@@ -13,13 +13,13 @@
     clone builds with the icon present and no .ico is checked in.
   -->
   <PropertyGroup>
-    <_Vb7DefaultIconSource>$(MSBuildThisFileDirectory)VB7.Compiler.Core\DefaultIcon.cs</_Vb7DefaultIconSource>
+    <_MuseVBDefaultIconSource>$(MSBuildThisFileDirectory)MuseVB.Compiler.Core\DefaultIcon.cs</_MuseVBDefaultIconSource>
     <!-- IntermediateOutputPath is not final when this file is
          imported, so name the obj folder explicitly. -->
-    <ApplicationIcon>$(MSBuildProjectDirectory)\obj\vb7-default.ico</ApplicationIcon>
+    <ApplicationIcon>$(MSBuildProjectDirectory)\obj\musevb-default.ico</ApplicationIcon>
   </PropertyGroup>
 
-  <UsingTask TaskName="Vb7WriteDefaultIcon"
+  <UsingTask TaskName="MuseVBWriteDefaultIcon"
              TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
@@ -35,7 +35,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
 
-public sealed class Vb7WriteDefaultIcon : Task
+public sealed class MuseVBWriteDefaultIcon : Task
 {
     public string SourceFile { get; set; }
     public string OutputFile { get; set; }
@@ -44,9 +44,9 @@ public sealed class Vb7WriteDefaultIcon : Task
     {
         var text = File.ReadAllText(SourceFile);
         var start = text.IndexOf(
-            "<vb7-default-icon-base64>", StringComparison.Ordinal);
+            "<musevb-default-icon-base64>", StringComparison.Ordinal);
         var end = text.IndexOf(
-            "</vb7-default-icon-base64>", StringComparison.Ordinal);
+            "</musevb-default-icon-base64>", StringComparison.Ordinal);
         if (start < 0 || end <= start)
         {
             Log.LogError(
@@ -80,11 +80,11 @@ public sealed class Vb7WriteDefaultIcon : Task
     </Task>
   </UsingTask>
 
-  <Target Name="GenerateVb7DefaultIcon"
+  <Target Name="GenerateMuseVBDefaultIcon"
           BeforeTargets="CoreCompile"
-          Inputs="$(_Vb7DefaultIconSource)"
+          Inputs="$(_MuseVBDefaultIconSource)"
           Outputs="$(ApplicationIcon)">
-    <Vb7WriteDefaultIcon SourceFile="$(_Vb7DefaultIconSource)"
+    <MuseVBWriteDefaultIcon SourceFile="$(_MuseVBDefaultIconSource)"
                          OutputFile="$(ApplicationIcon)" />
     <ItemGroup>
       <FileWrites Include="$(ApplicationIcon)" />

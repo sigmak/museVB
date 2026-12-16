@@ -1,4 +1,4 @@
-# VB7 Windows 검증 체크리스트 (v0.2.0)
+# MuseVB Windows 검증 체크리스트 (v0.2.0)
 
 Linux에서는 컴파일·크기·헤드리스 코어까지만 검증됐다. 아래는
 Windows 10/11에서 직접 확인해야 하는 항목을 한곳에 모은 것이다.
@@ -8,14 +8,14 @@ Windows 10/11에서 직접 확인해야 하는 항목을 한곳에 모은 것이
 
 - [ ] .NET 10 Desktop Runtime 설치 (IDE와 만든 프로그램 실행용)
 - [ ] (배포 옵션 single-file/self-contained를 쓸 때만) .NET 10 SDK 설치
-- [ ] 릴리스 zip `VB7-v0.2.0-win-x64.zip`을 풀거나, 저장소에서
+- [ ] 릴리스 zip `MuseVB-v0.2.0-win-x64.zip`을 풀거나, 저장소에서
       `compiler\package-release.ps1` 실행
-- [ ] Visual Studio 2026 Community에서 `compiler\VB7.slnx`가
+- [ ] Visual Studio 2026 Community에서 `compiler\MuseVB.slnx`가
       오류 없이 열리는지 (선택)
 
 ## IDE 첫 실행
 
-- [ ] `VB7.IDE.exe` 실행 → 시작 대화상자가 뜬다 (왼쪽 최근
+- [ ] `MuseVB.IDE.exe` 실행 → 시작 대화상자가 뜬다 (왼쪽 최근
       프로젝트, 오른쪽 새 프로젝트 만들기). 최근 프로젝트를
       클릭/더블클릭하면 바로 열리고, 파일이 없어진 항목은
       목록에서 사라져 있다. Enter로도 열리고 Delete로 목록에서
@@ -299,7 +299,7 @@ Windows 10/11에서 직접 확인해야 하는 항목을 한곳에 모은 것이
 Farpoint Spread 8.0)를 등록한다(regsvr32, 32비트 OCX는
 SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 설치한다. **32비트 OCX는 win-x86 IDE에서 쓴다**: 릴리스
-패키지의 `win-x86/VB7.IDE.exe`를 실행하거나, x64 IDE에서
+패키지의 `win-x86/MuseVB.IDE.exe`를 실행하거나, x64 IDE에서
 32비트 OCX 프로젝트를 열 때 뜨는 "win-x86 IDE로 다시 열까요?"
 안내에서 예를 누른다(소스 트리에서는 x86 IDE를 publish한 뒤
 같은 프로젝트로 다시 연다). 만든 exe는 win-x86이며 대상 PC에
@@ -433,7 +433,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       IPicture가 IDispatch 베이스 없이 선언돼 SaveAsFile이
       SelectPicture 슬롯을 호출하던 것과 EXCEPINFO 지연
       채움 포인터 읽기를 수정하고, 위험한 COM 호출 직전마다
-      `%LOCALAPPDATA%\VB7\ocx-breadcrumb.log`에 fsync로
+      `%LOCALAPPDATA%\MuseVB\ocx-breadcrumb.log`에 fsync로
       한 줄씩 남기게 함. 그래도 종료되면 그 파일의 마지막
       줄이 정확한 호출을 가리키므로 그 줄을 알려줄 것.
       2026-12-15: MSACAL.Calendar에서 같은
@@ -486,8 +486,8 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
       유지와 Output persist capture 줄의 vendor Write
       성공(바이트/파일명)을 재확인할 것)
 - [ ] **양쪽 비트수 IDE 빌드 + 런처 선택** (2026-12-14:
-      VS2026에서 VB7.IDE를 빌드하면 ide\win-x86 + ide\win-x64
-      IDE와 VB7.Launcher.exe가 함께 만들어진다. 32비트 OCX
+      VS2026에서 MuseVB.IDE를 빌드하면 ide\win-x86 + ide\win-x64
+      IDE와 MuseVB.Launcher.exe가 함께 만들어진다. 32비트 OCX
       프로젝트(F1Book/TTF16, fpSpread)를 런처로 열면 win-x86
       IDE가 바로 열리고(publish 대기 없음), 기존 컨트롤이
       placeholder가 아닌 실제 모습으로 표시되며 참조에
@@ -542,7 +542,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] 소스 트리에서 재시작을 누르면 진행 대화상자가 즉시 뜨고
       publish 로그가 실시간으로 흐른다(무반응 아님). 취소하면
       publish가 멈추고 취소 안내가 뜬다. 성공하면
-      `%LOCALAPPDATA%\VB7\ide-cache\win-x86`에 캐시되어
+      `%LOCALAPPDATA%\MuseVB\ide-cache\win-x86`에 캐시되어
       두 번째 클릭은 publish 없이 바로 x86 IDE가 열린다
 - [ ] 32비트 .NET 10 Desktop Runtime이 없으면 publish 전에
       설치 안내(다운로드 주소 포함)가 뜬다. publish가 실패하면
@@ -602,7 +602,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 
 ## 디자이너 단독 실행 (선택)
 
-- [ ] `VB7.Designer.exe`로 `.frm` 열기 → 편집 → 저장 →
+- [ ] `MuseVB.Designer.exe`로 `.frm` 열기 → 편집 → 저장 →
       파일이 VB6 형식으로 유지되는지
 - [ ] 디자이너 Compile(Ctrl+Shift+B)/Run(F5)
 
@@ -621,7 +621,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 
 ## 프로그램/폼 아이콘
 
-- [ ] 아이콘을 설정하지 않고 Make → 탐색기/작업 표시줄에 VB7
+- [ ] 아이콘을 설정하지 않고 Make → 탐색기/작업 표시줄에 MuseVB
       기본 아이콘(파란 V7)이 보인다 (빈/일반 아이콘 아님)
 - [ ] 프로젝트 속성 → Icon Browse…로 .ico 선택 → 미리보기
       표시, 프로젝트 폴더에 파일 복사, Make 후 exe 아이콘이
@@ -634,7 +634,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] 아이콘 파일을 지우고 Make → 어떤 파일이 없는지 알려주는
       오류가 나오고 잘못된 exe가 만들어지지 않는다
 - [ ] 아이콘이 아닌 파일을 고르면 거부 메시지가 나온다
-- [ ] VB7.IDE.exe 자체 아이콘이 탐색기/작업 표시줄/창 제목줄에
+- [ ] MuseVB.IDE.exe 자체 아이콘이 탐색기/작업 표시줄/창 제목줄에
       기본 아이콘으로 보인다
 - [ ] single-file/self-contained로 Make한 exe도 같은 아이콘이다
 
@@ -767,3 +767,4 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 
 ## 벤더 Write 타입 5 사망 수정 (2026-12-16, 로컬 수정·미푸시)
 - [ ] F1Book sheet2 편집 → Esc: IDE가 죽지 않는다. Output 시도 줄은 최대 1/.vts, 2/.xls, 3/.txt, 4/.txt까지만이고 타입 5 이상 줄이 없다. 파일이 생긴 시도에서 바로 멈춘다.
+- [ ] F1Book 내부 편집 종료: vendor Write 시도가 타입라이브러리 이름 워크북 상수 하나로만 찍히고(추측 1~4 연속 시도 없음), 파일이 안 생기면 property bag 폴백 로그로 끝나며 IDE가 죽지 않는다.

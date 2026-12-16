@@ -4,12 +4,12 @@ VB6-style ADO against MS-SQL, no reference needed. This sample
 uses the Data toolbox components placed on the form at design
 time (component tray, below the form in the designer):
 
-- `Connection1` (`VB7.AdoConnection`): `ConnectionString`,
+- `Connection1` (`MuseVB.AdoConnection`): `ConnectionString`,
   `Provider`, `ConnectionTimeout`, `CursorLocation` set in the
   Object Inspector (the connection-string builder edits
   `ConnectionString`). Code: `Connection1.Open`,
   `Connection1_ConnectComplete` event.
-- `Recordset1` (`VB7.AdoRecordset`): `Source` (the SELECT),
+- `Recordset1` (`MuseVB.AdoRecordset`): `Source` (the SELECT),
   `ActiveConnection = Connection1`, `CursorType = 3`
   (adOpenStatic), `LockType = 3` (adLockOptimistic) at design
   time. Code: `Recordset1.Open` (no arguments),
@@ -19,7 +19,7 @@ time (component tray, below the form in the designer):
 - `DataGrid1.DataSource = Recordset1` at design time: the grid
   binds automatically when the recordset opens (snapshot
   binding; grid edits do not write back).
-- `VB7.AdoCommand` (`CommandText` / `CommandType` /
+- `MuseVB.AdoCommand` (`CommandText` / `CommandType` /
   `ActiveConnection`) is in the same toolbox group; this sample
   does not place one.
 

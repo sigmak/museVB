@@ -8,7 +8,7 @@ End Function
 Public Sub Main()
     Dim i As Long
     For i = 1 To 3
-        Debug.Print Greet(" vb7 ") & " " & i
+        Debug.Print Greet(" musevb ") & " " & i
     Next
     MsgBox "완료"
 End Sub

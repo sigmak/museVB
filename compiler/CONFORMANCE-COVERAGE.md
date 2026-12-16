@@ -1,4 +1,4 @@
-# VB7 컴파일러 적합성 커버리지 감사
+# MuseVB 컴파일러 적합성 커버리지 감사
 
 기준일: 2026-12-14 (ERP 관용구 감사 Phase6 반영). 목적: "VB6 호환성은 실제 프로젝트를 열어보고 실패를
 보고받는 방식이 아니라, 로드맵대로 테스트 숫자로 증명한다"는 원칙의
@@ -15,7 +15,7 @@
   적혀 있지만 실행 행은 99개다.
 - 컴파일러 적합성 케이스: **320개** (Phase1~4 254 + ADO 9 + 하이브리드
   H1 15 + 콜론 구분자 등 6 + Phase6 ERP 관용구 감사 36),
-  `tests/VB7.Conformance/`에서 VB6 스니펫을 컴파일·실행해 출력 비교.
+  `tests/MuseVB.Conformance/`에서 VB6 스니펫을 컴파일·실행해 출력 비교.
 - **1:1 등가가 아니다.** 적합성 케이스 1개가 인터프리터 행 여러 개를
   묶는다 (예: `ImpBoolTable` 1케이스 = 인터프리터 9행, Phase3 전체
   58케이스에 `Debug.Print` 단언 330여 개, Phase4 88케이스도 행
@@ -125,7 +125,7 @@ Phase4 `RgbQbColorLoadPicture`로 헤드리스 검증했다. 폼 행의 컴파�
   VB6와 다름(서브루틴 구간을 건너뜀), 서브루틴 안 On Error/Resume
   및 ByRef 인자 캡처는 컴파일 오류, Resume 단위는 GoSub 문장,
   Erl 미추적, Binary/Random 문자열은 UTF-8(VB6 ANSI/CP949 파일과
-  바이트 호환 아님; VB7끼리는 왕복), Lock/Width/Beep/Stop/Load/
+  바이트 호환 아님; MuseVB끼리는 왕복), Lock/Width/Beep/Stop/Load/
   Date·Time 문장/AppActivate/SendKeys는 무동작, DoEvents는 0 반환,
   Clipboard는 헤드리스 인프로세스 저장소, SaveSetting은 인프로세스
   (레지스트리 아님), Declare `As Any` 쓰기 되돌림 없음·Variant/

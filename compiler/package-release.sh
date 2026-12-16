@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# VB7 release package (roadmap phase 5): build the IDE + vb7c +
+# MuseVB release package (roadmap phase 5): build the IDE + musevbc +
 # runtime for BOTH win-x64 and win-x86 (framework-dependent, the
 # default deployment form) and zip them with the 10 samples and
 # the docs. Both IDE builds ship because most legacy OCX are
 # 32-bit: designing with a real 32-bit OCX needs the win-x86 IDE,
-# everything else uses win-x64. VB7.Launcher.exe sits at the
+# everything else uses win-x64. MuseVB.Launcher.exe sits at the
 # package root: run it (no argument opens the 32-bit IDE first;
 # a .vbp argument picks the matching IDE), instead of guessing
 # which folder to open.
 #
 #   ./package-release.sh [version]     # default: 0.2.0
 #
-# Output: release/VB7-v<version>.zip containing VB7.Launcher.exe
+# Output: release/MuseVB-v<version>.zip containing MuseVB.Launcher.exe
 # plus win-x86/ and win-x64/ IDE folders. Needs the matching .NET 10 Desktop
 # Runtime on Windows (x86 runtime for the win-x86 IDE / made
 # 32-bit OCX programs); see DEPLOYMENT.md.
@@ -22,23 +22,23 @@ export PATH="$HOME/.dotnet:$PATH"
 export DOTNET_SYSTEM_NET_DISABLEIPV6=true
 
 VERSION="${1:-0.2.0}"
-NAME="VB7-v${VERSION}"
+NAME="MuseVB-v${VERSION}"
 STAGE="release/${NAME}"
 ZIP="release/${NAME}.zip"
 
 rm -rf "$STAGE" "$ZIP"
 mkdir -p "$STAGE"
 
-# IDE publish folders already contain vb7c.dll (+deps/
-# runtimeconfig), VB7.TypeLibHelper.dll, and VB7.Runtime.dll /
-# VB7.WinForms.dll next to the IDE exe.
-dotnet publish src/VB7.IDE -c Release -r win-x64 \
+# IDE publish folders already contain musevbc.dll (+deps/
+# runtimeconfig), MuseVB.TypeLibHelper.dll, and MuseVB.Runtime.dll /
+# MuseVB.WinForms.dll next to the IDE exe.
+dotnet publish src/MuseVB.IDE -c Release -r win-x64 \
     --self-contained false -o "$STAGE/win-x64"
-dotnet publish src/VB7.IDE -c Release -r win-x86 \
+dotnet publish src/MuseVB.IDE -c Release -r win-x86 \
     --self-contained false -o "$STAGE/win-x86"
 
 # Launcher at the package root (the entry point users run).
-dotnet publish src/VB7.Launcher -c Release -r win-x64 \
+dotnet publish src/MuseVB.Launcher -c Release -r win-x64 \
     --self-contained false -o "$STAGE"
 
 # Samples (the same 10 projects the conformance harness compiles).

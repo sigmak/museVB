@@ -1,17 +1,17 @@
-# VB7 release package (roadmap phase 5), Windows version of
-# package-release.sh: build the IDE + vb7c + runtime for BOTH
+# MuseVB release package (roadmap phase 5), Windows version of
+# package-release.sh: build the IDE + musevbc + runtime for BOTH
 # win-x64 and win-x86 (framework-dependent, the default
 # deployment form) and zip them with the 10 samples and the docs.
 # Both IDE builds ship because most legacy OCX are 32-bit:
 # designing with a real 32-bit OCX needs the win-x86 IDE,
-# everything else uses win-x64. VB7.Launcher.exe sits at the
+# everything else uses win-x64. MuseVB.Launcher.exe sits at the
 # package root: run it (no argument opens the 32-bit IDE first;
 # a .vbp argument picks the matching IDE), instead of guessing
 # which folder to open.
 #
 #   .\package-release.ps1 [-Version 0.2.0]
 #
-# Output: release\VB7-v<version>.zip containing VB7.Launcher.exe
+# Output: release\MuseVB-v<version>.zip containing MuseVB.Launcher.exe
 # plus win-x86\ and win-x64\ IDE folders. Needs the matching .NET 10 Desktop
 # Runtime on Windows (x86 runtime for the win-x86 IDE / made
 # 32-bit OCX programs); see DEPLOYMENT.md.
@@ -19,7 +19,7 @@ param([string]$Version = "0.2.0")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-$Name = "VB7-v$Version"
+$Name = "MuseVB-v$Version"
 $Stage = Join-Path "release" $Name
 $Zip = Join-Path "release" "$Name.zip"
 
@@ -27,18 +27,18 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 
-# IDE publish folders already contain vb7c.dll (+deps/
-# runtimeconfig), VB7.TypeLibHelper.dll, and VB7.Runtime.dll /
-# VB7.WinForms.dll next to the IDE exe.
-dotnet publish src/VB7.IDE -c Release -r win-x64 `
+# IDE publish folders already contain musevbc.dll (+deps/
+# runtimeconfig), MuseVB.TypeLibHelper.dll, and MuseVB.Runtime.dll /
+# MuseVB.WinForms.dll next to the IDE exe.
+dotnet publish src/MuseVB.IDE -c Release -r win-x64 `
     --self-contained false -o (Join-Path $Stage "win-x64")
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish win-x64 failed" }
-dotnet publish src/VB7.IDE -c Release -r win-x86 `
+dotnet publish src/MuseVB.IDE -c Release -r win-x86 `
     --self-contained false -o (Join-Path $Stage "win-x86")
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish win-x86 failed" }
 
 # Launcher at the package root (the entry point users run).
-dotnet publish src/VB7.Launcher -c Release -r win-x64 `
+dotnet publish src/MuseVB.Launcher -c Release -r win-x64 `
     --self-contained false -o $Stage
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish launcher failed" }
 
