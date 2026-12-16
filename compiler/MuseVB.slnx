@@ -5,6 +5,7 @@
     <Project Path="src/MuseVB.WinForms/MuseVB.WinForms.csproj" />
     <Project Path="src/musevbc/musevbc.csproj" />
     <Project Path="src/MuseVB.TypeLibHelper/MuseVB.TypeLibHelper.csproj" />
+    <Project Path="src/MuseVB.OcxSaveHelper/MuseVB.OcxSaveHelper.csproj" />
     <Project Path="src/MuseVB.Designer.Core/MuseVB.Designer.Core.csproj" />
     <Project Path="src/MuseVB.Designer.UI/MuseVB.Designer.UI.csproj" />
     <Project Path="src/MuseVB.Designer/MuseVB.Designer.csproj" />
