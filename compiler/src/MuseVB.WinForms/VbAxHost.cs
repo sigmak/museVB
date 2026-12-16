@@ -3404,6 +3404,7 @@ public class VbAxHost : AxHost, IVbControl
             // it keeps the queued manual load.
             if (OleObjectBlob.UnwrapFileState(blob) is null &&
                 OleObjectBlob.UnwrapVendorState(blob) is null &&
+                OleObjectBlob.UnwrapSheetCells(blob) is null &&
                 TrySetOcxStateBeforeCreate(blob))
                 return;
             _queue.Add(new QueuedOcxAction("blob", "", 0, null, 0,
@@ -3421,6 +3422,14 @@ public class VbAxHost : AxHost, IVbControl
             $"propertyBag={ocx is IPersistPropertyBag} " +
             $"file={ocx is IPersistFile}");
 
+        // MuseVB-tagged sheet-cell state (2026-12-16):
+        // replay captured cells by dispatch.
+        if (OleObjectBlob.UnwrapSheetCells(blob) is { } cells)
+        {
+            if (TryLoadSheetCells(cells, failures))
+                return;
+            throw LoadFailure(failures);
+        }
         // MuseVB-tagged vendor save-to-file state (F1Book
         // Write/Read, fpSpread SaveToFile/LoadFromFile):
         // restore through the control's own load method.
@@ -4389,6 +4398,345 @@ public class VbAxHost : AxHost, IVbControl
         }
         PersistLog("vendor capture: no candidate produced state");
         return null;
+    }
+
+    // ---- sheet-cell dispatch capture (2026-12-16) ------------------
+    // F1Book after the vendor rejection: Write/Read has no
+    // exact-token FileType constant (guessed Write types
+    // killed/hung the IDE), IPersistPropertyBag is not
+    // implemented, and the isolated Save helper is gated off
+    // because its input is incomplete — so nothing captured
+    // the cells and internal-edit changes reset on
+    // save/close/reopen (the symptom vendor capture had
+    // fixed before it was rejected). The cells themselves
+    // are ordinary dispatch state: indexed EntryRC/TextRC/
+    // NumberRC/FormulaRC properties (Formula One surface),
+    // with NumSheets/Sheet/LastRow/LastCol bounding the
+    // scan. Capture every non-empty cell; restore replays
+    // them. Formatting, objects and print setup are NOT
+    // carried — scalar .frm sync covers properties, and
+    // vendor/bag/helper capture still win when they run.
+
+    private static int SheetInt(object? value, int fallback = 0)
+    {
+        try
+        {
+            return value is IConvertible convertible &&
+                   value is not bool
+                ? Convert.ToInt32(convertible) : fallback;
+        }
+        catch (Exception ex) when (ex is FormatException or
+                                       OverflowException or
+                                       InvalidCastException)
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>Capture non-empty sheet cells by dispatch.
+    /// Null (logged) when the control has no sheet-cell
+    /// surface or the scan fails partway — a partial cell
+    /// set must never replace stored state. The live
+    /// sheet/cursor are restored afterwards.</summary>
+    public SheetCellBlob? TryCaptureSheetCells()
+    {
+        if (!_ocxCreated || _activationFailed) return null;
+        // Surface probe by name only (no invocation): a
+        // control without the sheet surface is not an error,
+        // capture simply does not apply.
+        string[] required =
+            { "NumSheets", "Sheet", "LastRow", "LastCol" };
+        foreach (var name in required)
+            if (!TryGetDispId(name, out _))
+            {
+                // Silent for non-sheet controls (this runs
+                // on every OCX exit); a sheet-like control
+                // missing part of the surface is logged.
+                if (name != "NumSheets")
+                    PersistLog(
+                        $"sheet-cell capture: no {name} " +
+                        "member; skipped");
+                return null;
+            }
+        var hasEntry = TryGetDispId("EntryRC", out _);
+        var hasFormula = TryGetDispId("FormulaRC", out _);
+        var hasText = TryGetDispId("TextRC", out _);
+        var hasNumber = TryGetDispId("NumberRC", out _);
+        if (!hasEntry && !hasFormula && !hasText && !hasNumber)
+        {
+            PersistLog(
+                "sheet-cell capture: no EntryRC/FormulaRC/" +
+                "TextRC/NumberRC member; skipped");
+            return null;
+        }
+        var hasSheetName = TryGetDispId("SheetName", out _);
+        var originalSheet = 0;
+        try
+        {
+            var numSheets = Math.Clamp(
+                SheetInt(GetMember("NumSheets"), 1), 1, 64);
+            originalSheet = Math.Clamp(
+                SheetInt(GetMember("Sheet"), 1), 1, numSheets);
+            Crumb(
+                $"sheet-cell capture begin ({numSheets} " +
+                $"sheet(s), EntryRC={hasEntry} " +
+                $"FormulaRC={hasFormula} TextRC={hasText} " +
+                $"NumberRC={hasNumber})");
+            var entries = new List<SheetCellEntry>();
+            var names = new List<string>();
+            long scanned = 0;
+            using (OcxBreadcrumb.SuppressMarks())
+            {
+                for (var sheet = 1; sheet <= numSheets; sheet++)
+                {
+                    SetMember("Sheet", sheet);
+                    names.Add(hasSheetName
+                        ? GetMember("SheetName", sheet)
+                            as string ?? ""
+                        : "");
+                    var lastRow = SheetInt(GetMember("LastRow"));
+                    var lastCol = SheetInt(GetMember("LastCol"));
+                    // LastRow/LastCol can report the formatted
+                    // extent, not the data extent. A scan past
+                    // the cap would stall exit for minutes;
+                    // refuse rather than capture partially.
+                    if (lastRow is < 0 or > 100_000 ||
+                        lastCol is < 0 or > 1_024 ||
+                        scanned + (long)lastRow * lastCol >
+                            250_000)
+                    {
+                        PersistLog(
+                            "sheet-cell capture: sheet " +
+                            $"{sheet} extent {lastRow}x" +
+                            $"{lastCol} exceeds the scan cap; " +
+                            "capture refused (partial cells " +
+                            "must not replace stored state)");
+                        return null;
+                    }
+                    for (var row = 1; row <= lastRow; row++)
+                    for (var col = 1; col <= lastCol; col++)
+                    {
+                        scanned++;
+                        if (hasEntry)
+                        {
+                            var entry = GetMember(
+                                "EntryRC", row, col) as string;
+                            if (!string.IsNullOrEmpty(entry))
+                                entries.Add(new SheetCellEntry(
+                                    sheet, row, col,
+                                    SheetCellEntry.EntryKind,
+                                    entry));
+                            continue;
+                        }
+                        var formula = hasFormula
+                            ? GetMember("FormulaRC", row, col)
+                                as string : null;
+                        if (!string.IsNullOrEmpty(formula))
+                        {
+                            entries.Add(new SheetCellEntry(
+                                sheet, row, col,
+                                SheetCellEntry.FormulaKind,
+                                formula));
+                            continue;
+                        }
+                        var text = hasText
+                            ? GetMember("TextRC", row, col)
+                                as string : null;
+                        if (!string.IsNullOrEmpty(text))
+                        {
+                            entries.Add(new SheetCellEntry(
+                                sheet, row, col,
+                                SheetCellEntry.TextKind, text));
+                            continue;
+                        }
+                        if (hasNumber &&
+                            GetMember("NumberRC", row, col)
+                                is IConvertible number &&
+                            number is not bool &&
+                            Convert.ToDouble(number) != 0)
+                            entries.Add(new SheetCellEntry(
+                                sheet, row, col,
+                                SheetCellEntry.NumberKind,
+                                RealValue:
+                                    Convert.ToDouble(number)));
+                    }
+                }
+            }
+            Crumb(
+                $"sheet-cell capture done ({entries.Count} " +
+                $"non-empty cell(s), {scanned} scanned)");
+            PersistLog(
+                $"sheet-cell capture: {entries.Count} " +
+                $"non-empty cell(s) across {numSheets} " +
+                $"sheet(s), {scanned} scanned");
+            return new SheetCellBlob(numSheets, originalSheet,
+                names, entries);
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                "sheet-cell capture failed (" +
+                ex.Message.Split('\n')[0] +
+                "); stored blob untouched");
+            return null;
+        }
+        finally
+        {
+            // Capture moved the active sheet; put it back so
+            // exit sync/rebuild see the sheet the user left.
+            if (originalSheet > 0)
+            {
+                try
+                {
+                    using (OcxBreadcrumb.SuppressMarks())
+                        SetMember("Sheet", originalSheet);
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    PersistLog(
+                        "sheet-cell capture: restoring " +
+                        $"Sheet={originalSheet} failed (" +
+                        ex.Message.Split('\n')[0] + ")");
+                }
+            }
+        }
+    }
+
+    /// <summary>Restore sheet-cell state by dispatch:
+    /// grow NumSheets when needed, replay names + cells,
+    /// land on the captured active sheet. Per-cell failures
+    /// are counted and logged; total failure (no cell
+    /// applied) reports through failures like other loads.</summary>
+    private bool TryLoadSheetCells(SheetCellBlob state,
+        List<string> failures)
+    {
+        try
+        {
+            Crumb(
+                $"sheet-cell restore begin " +
+                $"({state.Entries.Count} cell(s), " +
+                $"{state.NumSheets} sheet(s))");
+            var applied = 0;
+            var failed = 0;
+            string? firstFailure = null;
+            using (OcxBreadcrumb.SuppressMarks())
+            {
+                var current = Math.Max(1,
+                    SheetInt(GetMember("NumSheets"), 1));
+                if (current < state.NumSheets)
+                {
+                    try
+                    {
+                        SetMember("NumSheets", state.NumSheets);
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        PersistLog(
+                            "sheet-cell restore: NumSheets=" +
+                            $"{state.NumSheets} refused (" +
+                            ex.Message.Split('\n')[0] +
+                            "); applying to existing sheets");
+                    }
+                }
+                for (var i = 0; i < state.SheetNames.Count; i++)
+                {
+                    if (state.SheetNames[i].Length == 0) continue;
+                    try
+                    {
+                        SetMember("SheetName",
+                            new object?[] { i + 1 },
+                            state.SheetNames[i]);
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        PersistLog(
+                            "sheet-cell restore: SheetName(" +
+                            $"{i + 1}) refused (" +
+                            ex.Message.Split('\n')[0] + ")");
+                    }
+                }
+                var activeSheet = 0;
+                foreach (var entry in state.Entries)
+                {
+                    try
+                    {
+                        if (entry.Sheet != activeSheet)
+                        {
+                            SetMember("Sheet", entry.Sheet);
+                            activeSheet = entry.Sheet;
+                        }
+                        var member = entry.Kind switch
+                        {
+                            SheetCellEntry.FormulaKind =>
+                                "FormulaRC",
+                            SheetCellEntry.TextKind => "TextRC",
+                            SheetCellEntry.NumberKind =>
+                                "NumberRC",
+                            _ => "EntryRC",
+                        };
+                        object? value =
+                            entry.Kind ==
+                                SheetCellEntry.NumberKind
+                                ? entry.RealValue
+                                : entry.TextValue ?? "";
+                        SetMember(member,
+                            new object?[] { entry.Row, entry.Col },
+                            value);
+                        applied++;
+                    }
+                    catch (Exception ex)
+                        when (ex is not OutOfMemoryException)
+                    {
+                        failed++;
+                        firstFailure ??=
+                            $"sheet {entry.Sheet} " +
+                            $"R{entry.Row}C{entry.Col}: " +
+                            ex.Message.Split('\n')[0];
+                    }
+                }
+                try
+                {
+                    SetMember("Sheet",
+                        Math.Clamp(state.ActiveSheet, 1,
+                            Math.Max(1, state.NumSheets)));
+                }
+                catch (Exception ex)
+                    when (ex is not OutOfMemoryException)
+                {
+                    PersistLog(
+                        "sheet-cell restore: active Sheet=" +
+                        $"{state.ActiveSheet} refused (" +
+                        ex.Message.Split('\n')[0] + ")");
+                }
+            }
+            Crumb(
+                $"sheet-cell restore done ({applied} " +
+                $"applied, {failed} failed)");
+            PersistLog(
+                $"sheet-cell restore: {applied} cell(s) " +
+                $"applied, {failed} failed" +
+                (firstFailure is null
+                    ? "" : $"; first: {firstFailure}"));
+            if (applied == 0 && state.Entries.Count > 0)
+            {
+                failures.Add(
+                    "sheet-cell restore applied no cells (" +
+                    (firstFailure ?? "unknown") + ")");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            failures.Add("sheet-cell restore: " +
+                         ex.Message.Split('\n')[0]);
+            return false;
+        }
     }
 
     /// <summary>Restore vendor save-to-file state: write the

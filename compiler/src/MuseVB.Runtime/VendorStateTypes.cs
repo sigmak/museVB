@@ -323,3 +323,38 @@ public static class VendorRestore
             .ToList();
     }
 }
+
+/// <summary>One non-empty sheet cell captured by dispatch
+/// (2026-12-16): F1Book vendor Write/Read is rejected (no
+/// exact-token FileType constant; guessed types killed/hung
+/// the IDE), it has no IPersistPropertyBag, and the isolated
+/// Save helper never runs because its input is incomplete —
+/// so internal-edit cell changes reset on save/close/reopen
+/// again. The live control's cells ARE readable by dispatch
+/// (EntryRC/TextRC/NumberRC/FormulaRC indexed properties),
+/// so capture those directly. Kind: 0=Entry, 1=Formula,
+/// 2=Text, 3=Number (TextValue carries the string kinds,
+/// RealValue the number).</summary>
+public sealed record SheetCellEntry(
+    int Sheet, int Row, int Col, int Kind,
+    string? TextValue = null, double RealValue = 0)
+{
+    public const int EntryKind = 0;
+    public const int FormulaKind = 1;
+    public const int TextKind = 2;
+    public const int NumberKind = 3;
+}
+
+/// <summary>Sheet-cell state as stored in the .frx
+/// OleObjectBlob ('C' tag): sheet count, active sheet,
+/// optional sheet names (index 0 = sheet 1, "" = unknown),
+/// and every non-empty cell. Restore (designer reopen and
+/// generated runtime code, both via VbAxHost.LoadOcxBlob)
+/// replays the cells by dispatch; formatting/objects the
+/// dispatch surface cannot express are not carried — this
+/// is the fallback when vendor/bag/helper capture cannot
+/// run, not a replacement for them.</summary>
+public sealed record SheetCellBlob(
+    int NumSheets, int ActiveSheet,
+    IReadOnlyList<string> SheetNames,
+    IReadOnlyList<SheetCellEntry> Entries);
