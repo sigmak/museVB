@@ -96,4 +96,27 @@
     <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
           DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
+
+  <!-- OCX Save helper next to this exe: the control's
+       IPersistStream Save runs in a child process at the OCX's
+       bitness, never in-process (F1Book Save faults uncatchably
+       in the designer, 2026-12-15/16). -->
+  <Target Name="BuildOcxSaveHelper" BeforeTargets="Build">
+    <MSBuild Projects="..\MuseVB.OcxSaveHelper\MuseVB.OcxSaveHelper.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyOcxSaveHelper" AfterTargets="Build">
+    <Copy SourceFiles="..\MuseVB.OcxSaveHelper\bin\$(Configuration)\net10.0-windows\MuseVB.OcxSaveHelper.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.OcxSaveHelper\bin\$(Configuration)\net10.0-windows\MuseVB.OcxSaveHelper.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyOcxSaveHelperToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\MuseVB.OcxSaveHelper\bin\$(Configuration)\net10.0-windows\MuseVB.OcxSaveHelper.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.OcxSaveHelper\bin\$(Configuration)\net10.0-windows\MuseVB.OcxSaveHelper.runtimeconfig.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>
