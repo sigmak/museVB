@@ -391,3 +391,20 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   property bag 폴백으로 간다. 크래시 블랙리스트
   (begin/done 마커)도 포함돼 있어 죽은 시도는 반복되지
   않는다.
+- 후속 17(2026-12-16, 로컬 수정·미푸시): 후속 16의
+  이름 워크북 상수(값 5)로 Write(<file.vts>, 5)를
+  시도하자 IDE가 먹통이 됐다(사용자 breadcrumb).
+  Excel/FormulaOne/Native/Workbook 같은 넓은 포맷
+  단어는 안전한 워크북 값이라는 증거가 못 된다.
+  이제 Type/Format 값은 상수/enum 멤버 이름에 정확한
+  확장자 토큰 VTS/XLS/XLSX가 한 구간으로 들어 있을
+  때만(F1FileVTS, F1FileXLS 등) 그 확장자로 한 번
+  시도한다. 넓은 이름만 있거나, 타입라이브러리
+  기본값에 exact-token 이름이 없으면 벤더 쌍을
+  거부하고 property bag 폴백으로 간다. Type/Format
+  파라미터가 없는 쌍(fpSpread SaveToFile)은 그대로다.
+  Windows 재확인: F1Book 내부 편집 진입 후 변경 없이
+  Esc/바깥 클릭으로 빠져나와도 먹통이 아니고, Output에
+  vendor Write(<file.vts>, 5) 시도가 없으며, exact-token
+  상수가 없으면 거부 진단(exact VTS/XLS/XLSX) 뒤
+  property bag 폴백으로 끝나는지.
