@@ -357,7 +357,8 @@ internal static class AxTypeLibHelperClient
         return null;
     }
 
-    private static string? MatchingDotnetExe(AxBitness bitness)
+    // Internal: shared with OcxSaveHelperClient (same launch rules).
+    internal static string? MatchingDotnetExe(AxBitness bitness)
     {
         var programFiles = bitness == AxBitness.X86
             ? Environment.GetFolderPath(

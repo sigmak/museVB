@@ -408,3 +408,32 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   vendor Write(<file.vts>, 5) 시도가 없으며, exact-token
   상수가 없으면 거부 진단(exact VTS/XLS/XLSX) 뒤
   property bag 폴백으로 끝나는지.
+- 후속 18(2026-12-16, 로컬 수정·미푸시): 격리 Save
+  헬퍼. VB6/Delphi(네이티브 컨테이너)는 컨트롤 Save를
+  직접 호출하지만, 우리 .NET 디자이너에서는 F1Book의
+  모든 in-process Save 형태(stream, raw OleSaveToStream,
+  AxHost OcxState getter)가 uncatchable
+  ExecutionEngineException으로 죽었다(후속 3 등). 살아
+  있는 컨트롤은 다른 프로세스로 옮길 수 없으므로
+  (in-proc 서버 마샬링은 IDE 안에서 실행된다) 상태를
+  옮긴다: MuseVB.OcxSaveHelper(OCX와 같은 비트니스
+  자식 프로세스, TypeLibHelper와 같은 격리 패턴)가
+  VbAxHost/AxHost로 새 인스턴스를 호스팅하고, 디자이너가
+  캡처한 저장 blob + 벤더 파일 blob + property bag +
+  .frm 스칼라를 VB6 순서로 적용한 뒤 SaveOcxBlob을
+  그 프로세스에서 호출한다(30초 타임아웃, 크래시/먹통
+  CLSID는 %LOCALAPPDATA%\MuseVB\
+  ocx-save-helper-blocklist.txt에 기록해 재시도 금지).
+  성공하면 VB6가 썼을 canonical stream blob이 .frx에
+  들어가 재열람이 벤더 Read에 의존하지 않는다. 헬퍼가
+  죽으면 IDE는 살아남고 벤더/bag 캡처를 그대로 쓴다.
+  정직한 한계: 헬퍼 입력이 완전할 때만(벤더 blob
+  캡처 성공, 또는 완전한 bag) 헬퍼 blob을 채택한다.
+  벤더 쌍이 없고 bag이 객체 값을 버린 경우의 셀 편집은
+  헬퍼에 닿지 않으므로 기존 폴백(라이브 호스트 보존)이
+  그대로다. in-process Save 재도입은 여전히 금지.
+  Windows 재확인: F1Book 내부 편집 → Esc에서 IDE가
+  죽지 않고, Output에 "isolated Save helper produced
+  stream blob" 또는 실패 이유(crashed/timed
+  out/refused/blocked)가 찍히며, Save All → Close →
+  재열람에서 시트 상태가 유지되는지.

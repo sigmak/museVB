@@ -769,3 +769,4 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] F1Book sheet2 편집 → Esc: IDE가 죽지 않는다. Output 시도 줄은 최대 1/.vts, 2/.xls, 3/.txt, 4/.txt까지만이고 타입 5 이상 줄이 없다. 파일이 생긴 시도에서 바로 멈춘다.
 - [ ] F1Book 내부 편집 종료: vendor Write 시도가 타입라이브러리 이름 워크북 상수 하나로만 찍히고(추측 1~4 연속 시도 없음), 파일이 안 생기면 property bag 폴백 로그로 끝나며 IDE가 죽지 않는다.
 - [ ] F1Book 내부 편집 진입 → 변경 없이 Esc/바깥 클릭: IDE가 먹통이 되지 않는다. Output에 vendor Write(<file.vts>, 5) 시도가 없고, 이름에 exact VTS/XLS/XLSX 토큰이 있는 상수가 없으면 vendor discovery 거부 진단(exact VTS/XLS/XLSX token) 뒤 property bag 폴백으로 끝난다. exact-token 상수가 있으면 그 값 하나로만 Write가 찍힌다.
+- [ ] F1Book 내부 편집 → Esc: IDE가 죽지 않고 Output persist capture 줄에 "isolated Save helper" 결과가 찍힌다(성공 시 stream blob fingerprint, 실패 시 crashed/timed out/refused/blocked 이유). Save All → Close Project → 다시 열기에서 sheet1/sheet2 입력이 유지되고, 재열람 restore 줄이 vendor Read가 아닌 stream blob 경로인지 확인. 헬퍼가 죽은 경우 두 번째 Esc에서는 blocked 줄이 찍히고 30초 대기가 반복되지 않는지 확인.
