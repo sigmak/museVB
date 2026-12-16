@@ -350,8 +350,7 @@ public static class VendorStateDiscovery
                 var attempt = Base();
                 attempt[guessedTypeIndex] = choice;
                 attempt[fileIndex] = attempt[fileIndex]
-                    .WithExtension(ExtensionForTypeValue(
-                        choice.IntValue));
+                    .WithExtension(ExtensionForChoice(choice));
                 AddAttempt(attempt);
             }
             // Cross pairings for the two likeliest workbook
@@ -389,8 +388,8 @@ public static class VendorStateDiscovery
                 attempt[i] = choices[i][j];
                 if (guessedTypeIndex >= 0)
                     attempt[fileIndex] = attempt[fileIndex]
-                        .WithExtension(ExtensionForTypeValue(
-                            attempt[guessedTypeIndex].IntValue));
+                        .WithExtension(ExtensionForChoice(
+                            attempt[guessedTypeIndex]));
                 AddAttempt(attempt);
             }
         }
@@ -617,11 +616,53 @@ public static class VendorStateDiscovery
     /// probed — ordered so workbook-shaped values (and
     /// their extensions) are tried before text/HTML ones.
     /// 0 last: F1Book rejects it outright.</summary>
+    /// <summary>Extension paired with one type choice: the
+    /// extension the library's own format NAME implies
+    /// (carried in the int arg's otherwise-unused TextValue
+    /// by TypeChoices), else the numeric guess. Pairing by
+    /// number alone (2026-12-16 audit) misnamed every
+    /// attempt for a control whose enum values differ from
+    /// F1Book's (0=Excel, 1=Text, 2=Native would write the
+    /// text export as .vts) — and a control that refuses
+    /// extension/type mismatches, the exact F1Book
+    /// behavior, would then produce no file on any
+    /// attempt despite the library naming the formats.</summary>
+    private static string ExtensionForChoice(VendorArg choice) =>
+        !string.IsNullOrEmpty(choice.TextValue)
+            ? choice.TextValue
+            : ExtensionForTypeValue(choice.IntValue);
+
+    /// <summary>Extension a format name plainly implies, or
+    /// null when the name says nothing usable (the numeric
+    /// pairing then applies).</summary>
+    internal static string? ExtensionForFormatName(string name)
+    {
+        var n = name.ToLowerInvariant();
+        if (n.Contains("xlsx")) return ".xlsx";
+        if (n.Contains("excel") || n.Contains("xls"))
+            return ".xls";
+        if (n.Contains("html") || n.Contains("htm"))
+            return ".htm";
+        if (n.Contains("csv")) return ".csv";
+        if (n.Contains("text") || n.Contains("txt") ||
+            n.Contains("tab")) return ".txt";
+        if (n.Contains("vts") || n.Contains("formulaone") ||
+            n.Contains("formula_one") || n.Contains("native") ||
+            n.Contains("workbook")) return ".vts";
+        return null;
+    }
+
     private static IReadOnlyList<VendorArg> TypeChoices(
         AxParameter p, AxTypeLibrary? library)
     {
-        VendorArg Arg(long v) =>
-            VendorArg.Int(v, (int)p.Type.Kind, p.Type.ByRef);
+        VendorArg Arg(long v, string? name = null) =>
+            VendorArg.Int(v, (int)p.Type.Kind, p.Type.ByRef)
+                with
+            {
+                TextValue = name is null
+                    ? null
+                    : ExtensionForFormatName(name),
+            };
         if (library is not null)
         {
             var named = new List<(string Name, long Value)>();
@@ -645,16 +686,27 @@ public static class VendorStateDiscovery
                     .Select(c => (c.Name,
                         Convert.ToInt64(c.Value))));
             if (named.Count > 0)
-                return named
+            {
+                var choices = named
                     .GroupBy(n => n.Value)
                     .Select(g => g.First())
                     .OrderBy(n => FormatNameScore(n.Name))
-                    .Select(n => Arg(n.Value))
+                    .Select(n => Arg(n.Value, n.Name))
                     .ToList();
+                // HTML/CSV are one-way exports, not state:
+                // never call Write with them when any other
+                // format exists (F1Book died on its .htm
+                // attempt, 2026-12-16).
+                var nonExport = choices.Where(c =>
+                    c.TextValue is not (".htm" or ".html"
+                        or ".csv")).ToList();
+                return nonExport.Count > 0
+                    ? nonExport : choices;
+            }
         }
         return new long[]
-            { 1, 2, 7, 8, 9, 10, 11, 12, 3, 4, 5, 6, 0 }
-            .Select(Arg).ToList();
+            { 1, 2, 7, 8, 9, 10, 11, 12, 3, 4, 0 }
+            .Select(v => Arg(v)).ToList();
     }
 
     /// <summary>Workbook formats before text/HTML ones when
