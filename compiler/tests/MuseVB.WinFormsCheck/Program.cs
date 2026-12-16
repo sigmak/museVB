@@ -1537,6 +1537,40 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
     Assert(OleObjectBlob.UnwrapVendorState(
                blob[..^6]) is null,
         "truncated vendor blob rejected, not thrown");
+
+    // Sheet-cell dispatch state (2026-12-16): F1Book vendor
+    // rejected + no bag + helper gated off, so cells ride
+    // in a 'C'-tagged blob and replay by dispatch.
+    var cells = new SheetCellBlob(2, 2,
+        new[] { "Sheet1", "데이터" },
+        new[]
+        {
+            new SheetCellEntry(1, 1, 1,
+                SheetCellEntry.EntryKind, "제목"),
+            new SheetCellEntry(2, 3, 2,
+                SheetCellEntry.EntryKind, "=SUM(A1:A2)"),
+            new SheetCellEntry(2, 4, 2,
+                SheetCellEntry.NumberKind, RealValue: 42.5),
+        });
+    var cellBlob = OleObjectBlob.WrapSheetCells(cells);
+    var cellBack = OleObjectBlob.UnwrapSheetCells(cellBlob)!;
+    Assert(cellBack.NumSheets == 2 &&
+           cellBack.ActiveSheet == 2 &&
+           cellBack.SheetNames.SequenceEqual(cells.SheetNames) &&
+           cellBack.Entries.Count == 3 &&
+           cellBack.Entries[0].TextValue == "제목" &&
+           cellBack.Entries[1].Sheet == 2 &&
+           cellBack.Entries[1].TextValue == "=SUM(A1:A2)" &&
+           cellBack.Entries[2].Kind ==
+               SheetCellEntry.NumberKind &&
+           cellBack.Entries[2].RealValue == 42.5,
+        "sheet-cell blob round-trips sheets/names/cells");
+    Assert(OleObjectBlob.UnwrapSheetCells(blob) is null &&
+           OleObjectBlob.UnwrapVendorState(cellBlob) is null &&
+           OleObjectBlob.UnwrapSheetCells(cellBlob[..^3])
+               is null,
+        "cell/vendor tags do not cross-read; truncated " +
+        "cell blob rejected, not thrown");
 });
 
 Check("activex: vendor discovery generalization", () =>
