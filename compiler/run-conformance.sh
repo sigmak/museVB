@@ -14,26 +14,26 @@ cd "$(dirname "$0")"
 export PATH="$HOME/.dotnet:$PATH"
 export DOTNET_SYSTEM_NET_DISABLEIPV6=true
 
-# Guard: every project on disk must be in VB7.slnx, so the build
+# Guard: every project on disk must be in MuseVB.slnx, so the build
 # below really covers the whole tree. A project left out of the
-# solution (e.g. the standalone VB7.Designer lagging Designer.UI
+# solution (e.g. the standalone MuseVB.Designer lagging Designer.UI
 # changes) would silently go unbuilt here and break on Windows
 # with stale-reference errors like CS1061 (2026-12-14).
 disk_projects="$(find src tests -name '*.csproj' | sort)"
-slnx_projects="$(sed -n 's/.*Path="\([^"]*\.csproj\)".*/\1/p' VB7.slnx | sort)"
+slnx_projects="$(sed -n 's/.*Path="\([^"]*\.csproj\)".*/\1/p' MuseVB.slnx | sort)"
 if [ "$disk_projects" != "$slnx_projects" ]; then
-    echo "ERROR: VB7.slnx does not match projects on disk:" >&2
+    echo "ERROR: MuseVB.slnx does not match projects on disk:" >&2
     diff <(echo "$disk_projects") <(echo "$slnx_projects") >&2 || true
-    echo "(< on disk only, > in VB7.slnx only)" >&2
+    echo "(< on disk only, > in MuseVB.slnx only)" >&2
     exit 1
 fi
-echo "Solution guard: $(echo "$disk_projects" | wc -l) projects, all in VB7.slnx"
+echo "Solution guard: $(echo "$disk_projects" | wc -l) projects, all in MuseVB.slnx"
 
 # --no-incremental: rebuild every project from source so stale
 # obj/bin references cannot mask a broken cross-project reference.
-dotnet build VB7.slnx -c Release --no-incremental
-dotnet tests/VB7.Conformance/bin/Release/net10.0/VB7.Conformance.dll
-dotnet tests/VB7.Samples/bin/Release/net10.0/VB7.Samples.dll
-dotnet tests/VB7.WinFormsCheck/bin/Release/net10.0/VB7.WinFormsCheck.dll
-dotnet tests/VB7.DesignerCheck/bin/Release/net10.0/VB7.DesignerCheck.dll
-dotnet tests/VB7.IdeCheck/bin/Release/net10.0/VB7.IdeCheck.dll
+dotnet build MuseVB.slnx -c Release --no-incremental
+dotnet tests/MuseVB.Conformance/bin/Release/net10.0/MuseVB.Conformance.dll
+dotnet tests/MuseVB.Samples/bin/Release/net10.0/MuseVB.Samples.dll
+dotnet tests/MuseVB.WinFormsCheck/bin/Release/net10.0/MuseVB.WinFormsCheck.dll
+dotnet tests/MuseVB.DesignerCheck/bin/Release/net10.0/MuseVB.DesignerCheck.dll
+dotnet tests/MuseVB.IdeCheck/bin/Release/net10.0/MuseVB.IdeCheck.dll

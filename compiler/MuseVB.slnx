@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MuseVB.Compiler.Core/MuseVB.Compiler.Core.csproj" />
+    <Project Path="src/MuseVB.Runtime/MuseVB.Runtime.csproj" />
+    <Project Path="src/MuseVB.WinForms/MuseVB.WinForms.csproj" />
+    <Project Path="src/musevbc/musevbc.csproj" />
+    <Project Path="src/MuseVB.TypeLibHelper/MuseVB.TypeLibHelper.csproj" />
+    <Project Path="src/MuseVB.Designer.Core/MuseVB.Designer.Core.csproj" />
+    <Project Path="src/MuseVB.Designer.UI/MuseVB.Designer.UI.csproj" />
+    <Project Path="src/MuseVB.Designer/MuseVB.Designer.csproj" />
+    <Project Path="src/MuseVB.IDE.Core/MuseVB.IDE.Core.csproj" />
+    <Project Path="src/MuseVB.IDE/MuseVB.IDE.csproj" />
+    <Project Path="src/MuseVB.Launcher/MuseVB.Launcher.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MuseVB.Conformance/MuseVB.Conformance.csproj" />
+    <Project Path="tests/MuseVB.Samples/MuseVB.Samples.csproj" />
+    <Project Path="tests/MuseVB.WinFormsCheck/MuseVB.WinFormsCheck.csproj" />
+    <Project Path="tests/MuseVB.DesignerCheck/MuseVB.DesignerCheck.csproj" />
+    <Project Path="tests/MuseVB.IdeCheck/MuseVB.IdeCheck.csproj" />
+  </Folder>
+</Solution>

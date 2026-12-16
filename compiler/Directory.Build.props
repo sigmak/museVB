@@ -1,7 +1,7 @@
 <Project>
-  <!-- VB7 v0.2.0: the compiler-based tool (the interpreter fork was
+  <!-- MuseVB v0.2.0: the compiler-based tool (the interpreter fork was
        v0.1). AssemblyVersion stays 1.0.0.0 so app-local binding and
-       vb7c's generated deps.json never see a version change. -->
+       musevbc's generated deps.json never see a version change. -->
   <PropertyGroup>
     <Version>0.2.0</Version>
     <FileVersion>0.2.0.0</FileVersion>

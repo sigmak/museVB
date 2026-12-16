@@ -1,7 +1,7 @@
 VERSION 5.00
 Object = "{F9043C85-F6F2-101A-A3C9-08002B2F8F29}#1.2#0"; "COMDLG32.OCX"
 Begin VB.Form Form1
-   Caption         =   "CommonDialog (VB7 shim)"
+   Caption         =   "CommonDialog (MuseVB shim)"
    ClientHeight    =   3600
    ClientLeft      =   0
    ClientTop       =   0
@@ -53,7 +53,7 @@ End
 Attribute VB_Name = "Form1"
 Option Explicit
 
-' MSComDlg.CommonDialog is a VB7 built-in shim: the COMDLG32.OCX
+' MSComDlg.CommonDialog is a MuseVB built-in shim: the COMDLG32.OCX
 ' reference above is preserved for VB6 round-trip, but no OCX file,
 ' registration or 32-bit process is needed at runtime.
 
