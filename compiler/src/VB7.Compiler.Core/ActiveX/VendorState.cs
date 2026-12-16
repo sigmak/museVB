@@ -70,13 +70,12 @@ namespace VB7.Compiler.ActiveX;
 // the control apparently refuses (silently) when the
 // filename extension does not match the FileType. So a
 // guessed Type/Format parameter now varies TOGETHER with
-// the temp filename extension, over a wider value range,
-// workbook-shaped pairings first, and the host scores
-// every produced file instead of taking the first
-// non-empty one (a tiny text export must never win over
-// a workbook). When the type library itself names the
-// values (enum-typed parameter, or FileType/FileFormat
-// constants), those values are used instead of guessing.
+// the temp filename extension: only 1/.vts, 2/.xls,
+// 3/.txt and 4/.txt, in that order, and the host stops
+// at the first file produced. Values above 4 are never
+// guessed or taken from library names: the next Formula
+// One formats are HTML exports, and Write(<file.vts>, 5)
+// killed the IDE on Windows (2026-12-16 breadcrumb).
 // ---------------------------------------------------------------------
 
 public static class VendorStateDiscovery
@@ -234,8 +233,8 @@ public static class VendorStateDiscovery
     /// null when the signature is not safely callable with
     /// fill-in values. Attempts vary only parameters with no
     /// type-library default whose value we must guess (a
-    /// FileType/Format enum: 1, 0, 2, 3 — F1Book's native
-    /// format first; an optional object/array filled Nothing/
+    /// FileType/Format enum: 1, 2, 3, 4 only — F1Book's
+    /// native format first; an optional object/array filled Nothing/
     /// empty, then omitted); capped so a pathological
     /// signature cannot fan out.</summary>
     internal static IReadOnlyList<IReadOnlyList<VendorArg>>?
@@ -340,36 +339,16 @@ public static class VendorStateDiscovery
         {
             // Type value and filename extension vary
             // together (F1Book silently writes nothing on a
-            // mismatch). Workbook pairings first — the
-            // host scores results and stops early on a
-            // strong workbook payload, so the text/HTML
-            // pairings at the end are only reached when
-            // nothing workbook-shaped produced a file.
+            // mismatch), workbook pairings first. The host
+            // stops at the first file produced, so text
+            // pairings are reached only when neither
+            // workbook pairing wrote anything.
             foreach (var choice in choices[guessedTypeIndex])
             {
                 var attempt = Base();
                 attempt[guessedTypeIndex] = choice;
                 attempt[fileIndex] = attempt[fileIndex]
                     .WithExtension(ExtensionForChoice(choice));
-                AddAttempt(attempt);
-            }
-            // Cross pairings for the two likeliest workbook
-            // values, in case the mapping is swapped, plus
-            // extensionless (the pre-2026-12-16 shape, which
-            // some controls prefer).
-            foreach (var (value, ext) in new[]
-            {
-                (1L, ".xls"), (2L, ".vts"),
-                (1L, (string?)null), (2L, (string?)null),
-            })
-            {
-                var match = choices[guessedTypeIndex]
-                    .FirstOrDefault(c => c.IntValue == value);
-                if (match is null) continue;
-                var attempt = Base();
-                attempt[guessedTypeIndex] = match;
-                attempt[fileIndex] = attempt[fileIndex]
-                    .WithExtension(ext);
                 AddAttempt(attempt);
             }
         }
@@ -688,6 +667,7 @@ public static class VendorStateDiscovery
             if (named.Count > 0)
             {
                 var choices = named
+                    .Where(n => n.Value is >= 0 and <= 4)
                     .GroupBy(n => n.Value)
                     .Select(g => g.First())
                     .OrderBy(n => FormatNameScore(n.Name))
@@ -700,12 +680,13 @@ public static class VendorStateDiscovery
                 var nonExport = choices.Where(c =>
                     c.TextValue is not (".htm" or ".html"
                         or ".csv")).ToList();
-                return nonExport.Count > 0
-                    ? nonExport : choices;
+                if (nonExport.Count > 0) return nonExport;
+                if (choices.Count > 0) return choices;
+                // Every named value was above 4 / an export:
+                // fall through to the safe 1..4 guess.
             }
         }
-        return new long[]
-            { 1, 2, 7, 8, 9, 10, 11, 12, 3, 4, 0 }
+        return new long[] { 1, 2, 3, 4 }
             .Select(v => Arg(v)).ToList();
     }
 

@@ -19,6 +19,21 @@ namespace VB7.Compiler.ActiveX;
 // This file is linked into VB7.WinForms (internal there) like
 // ComBuffers, so the runtime host and the designer share the exact
 // same log file without made programs dragging in the compiler.
+//
+// Vendor save crash blacklist (2026-12-16): a vendor save-to-file
+// attempt (F1Book Write(<file.htm>, 5)) killed the IDE natively on
+// internal-edit exit. Removing that one attempt fixes F1Book, but
+// the next OCX can do the same with its own save method/args, and
+// per-OCX removal is whack-a-mole. So every vendor save attempt
+// writes a distinct begin marker before the call and a matching
+// done marker after it returns or throws a managed exception. A
+// native crash inside the call leaves begin-without-done in the
+// log; the next capture scan finds it and skips that exact
+// control+method+args attempt from then on. The first crash is
+// still possible — this only guarantees it never repeats.
+// Only the new marker format counts: old "vendor Write(...)"
+// Crumb lines have no done counterpart even for attempts that
+// succeeded for months, so they must never blacklist anything.
 // ---------------------------------------------------------------------
 
 #if VB7_LINKED_INTERNAL
@@ -70,13 +85,28 @@ static class OcxBreadcrumb
                     Directory.CreateDirectory(directory);
                 var truncate = File.Exists(path) &&
                     new FileInfo(path).Length > MaxBytes;
+                // Truncation must not erase the vendor-save
+                // blacklist: unmatched begin lines (a save
+                // attempt that killed a previous process) are
+                // carried into the fresh file, or that attempt
+                // would be retried — and could crash — once
+                // per rotation. Best-effort: if the old file
+                // cannot be read, truncate anyway.
+                var preserved = truncate
+                    ? UnmatchedVendorSaveBeginLines(path)
+                    : null;
                 using var stream = new FileStream(path,
                     truncate ? FileMode.Create : FileMode.Append,
                     FileAccess.Write, FileShare.ReadWrite);
                 using var writer = new StreamWriter(stream);
                 if (truncate)
+                {
                     writer.WriteLine(
                         "(breadcrumb log truncated at 4 MB)");
+                    if (preserved is not null)
+                        foreach (var kept in preserved)
+                            writer.WriteLine(kept);
+                }
                 writer.Write(line);
                 writer.Flush();
                 // fsync: the line must survive the process dying
@@ -89,6 +119,170 @@ static class OcxBreadcrumb
         {
             // Breadcrumbs are diagnostics; losing one must never
             // change the behavior of the call it was marking.
+        }
+    }
+
+    // ---- vendor save crash blacklist ---------------------------
+
+    private const string VendorSaveBeginMarker =
+        "vendor-save-begin v1 ";
+    private const string VendorSaveDoneMarker =
+        "vendor-save-done v1 ";
+
+    /// <summary>Canonical identity of one vendor save attempt:
+    /// control + method + described args, each field escaped so
+    /// spaces/'=' in the description cannot blur field borders.
+    /// A CLSID identity is normalized through Guid parsing, so
+    /// "{ABC...}", "abc..." and other spellings of the same
+    /// control share one key; a non-GUID identity (display-name
+    /// fallback) is used trimmed as-is.</summary>
+    public static string VendorSaveKey(string control,
+        string method, string describedArgs)
+    {
+        var identity = (control ?? "").Trim();
+        if (Guid.TryParse(identity, out var clsid))
+            identity = clsid.ToString("B");
+        return "control=" + Uri.EscapeDataString(identity) +
+               " method=" + Uri.EscapeDataString(method ?? "") +
+               " args=" +
+               Uri.EscapeDataString(describedArgs ?? "");
+    }
+
+    /// <summary>Begin marker for a vendor save attempt. Write
+    /// immediately before the dispatch call; if the process dies
+    /// inside it, this line is the evidence that blacklists the
+    /// attempt on the next launch.</summary>
+    public static void MarkVendorSaveBegin(string control,
+        string method, string describedArgs) =>
+        Mark(VendorSaveBeginMarker +
+             VendorSaveKey(control, method, describedArgs));
+
+    /// <summary>Done marker matching MarkVendorSaveBegin. Write
+    /// after the call returns AND after it throws a managed
+    /// exception — either way the attempt did not kill the
+    /// process and must not be blacklisted.</summary>
+    public static void MarkVendorSaveDone(string control,
+        string method, string describedArgs) =>
+        Mark(VendorSaveDoneMarker +
+             VendorSaveKey(control, method, describedArgs));
+
+    /// <summary>Keys of vendor save attempts that began but
+    /// never finished, from raw log lines. Counting, not mere
+    /// presence: begin+done+begin (crashed on the second run)
+    /// and begin+begin+done (one of two runs died) both leave
+    /// one unmatched begin. A done with no begin (its begin was
+    /// truncated away) matches nothing and is ignored, as is
+    /// every old-format line. Pure; never throws.</summary>
+    public static HashSet<string> UnmatchedVendorSaveBegins(
+        IEnumerable<string> lines)
+    {
+        var open = new Dictionary<string, int>(
+            StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            if (line is null) continue;
+            var begin = line.IndexOf(VendorSaveBeginMarker,
+                StringComparison.Ordinal);
+            if (begin >= 0)
+            {
+                var key = line[(begin +
+                    VendorSaveBeginMarker.Length)..].Trim();
+                if (key.Length > 0)
+                    open[key] = open.GetValueOrDefault(key) + 1;
+                continue;
+            }
+            var done = line.IndexOf(VendorSaveDoneMarker,
+                StringComparison.Ordinal);
+            if (done >= 0)
+            {
+                var key = line[(done +
+                    VendorSaveDoneMarker.Length)..].Trim();
+                if (open.TryGetValue(key, out var count))
+                {
+                    if (count <= 1) open.Remove(key);
+                    else open[key] = count - 1;
+                }
+            }
+        }
+        return new HashSet<string>(open.Keys,
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>Vendor save attempts a previous (or concurrent)
+    /// process died inside, per the current breadcrumb log.
+    /// Scanning must never throw into capture: any I/O problem
+    /// returns an empty set and capture proceeds as before.
+    /// Note a second IDE instance mid-capture also shows as
+    /// begin-without-done here, so this instance skips that one
+    /// attempt once; once its done lands, later captures are
+    /// unaffected. Skipping is the safe side.</summary>
+    public static HashSet<string> CrashedVendorSaveAttempts()
+    {
+        try
+        {
+            lock (Gate)
+            {
+                var path = FilePath;
+                if (!File.Exists(path))
+                    return new HashSet<string>(
+                        StringComparer.Ordinal);
+                using var stream = new FileStream(path,
+                    FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite);
+                using var reader = new StreamReader(stream);
+                var lines = new List<string>();
+                while (reader.ReadLine() is { } line)
+                    lines.Add(line);
+                return UnmatchedVendorSaveBegins(lines);
+            }
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>The verbatim unmatched-begin lines of the log
+    /// at <paramref name="path"/>, for truncation carry-over.
+    /// Caller holds Gate. Best-effort: null on any failure.</summary>
+    private static List<string>? UnmatchedVendorSaveBeginLines(
+        string path)
+    {
+        try
+        {
+            var lines = new List<string>();
+            using (var stream = new FileStream(path,
+                       FileMode.Open, FileAccess.Read,
+                       FileShare.ReadWrite))
+            using (var reader = new StreamReader(stream))
+                while (reader.ReadLine() is { } line)
+                    lines.Add(line);
+            var unmatched = UnmatchedVendorSaveBegins(lines);
+            if (unmatched.Count == 0) return null;
+            // Keep one begin line per unmatched key (the last
+            // one); extra begins already balanced by dones.
+            var kept = new List<string>();
+            var seen = new HashSet<string>(
+                StringComparer.Ordinal);
+            for (var i = lines.Count - 1; i >= 0; i--)
+            {
+                var begin = lines[i].IndexOf(
+                    VendorSaveBeginMarker,
+                    StringComparison.Ordinal);
+                if (begin < 0) continue;
+                var key = lines[i][(begin +
+                    VendorSaveBeginMarker.Length)..].Trim();
+                if (unmatched.Contains(key) && seen.Add(key))
+                    kept.Add(lines[i]);
+            }
+            kept.Reverse();
+            return kept;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 }
