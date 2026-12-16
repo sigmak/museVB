@@ -1259,6 +1259,324 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
         "truncated vendor blob rejected, not thrown");
 });
 
+Check("activex: vendor discovery generalization", () =>
+{
+    // 2026-12-16: after TTF160's ByRef pFileType rejection,
+    // the incidental-rejection shapes are generalized in
+    // one pass so the next OCX does not lose internal-edit
+    // state the same way. Each fixture below was rejected
+    // or mis-picked before.
+    AxCoClass Pair(string name, AxMethod save, AxMethod load) =>
+        new(name, Guid.NewGuid(), Methods: new[] { save, load });
+    AxParameter P(string name, AxVarType kind,
+        bool byRef = false, bool optional = false,
+        object? def = null, bool paramArray = false,
+        AxType? element = null) =>
+        new(name,
+            new AxType(kind, ByRef: byRef,
+                IsArray: element is not null || paramArray,
+                ElementType: element),
+            Optional: optional, DefaultValue: def,
+            HasDefault: def is not null,
+            IsParamArray: paramArray);
+
+    // SheetName before FileName: the file/path-named
+    // parameter wins, SheetName is filled "".
+    var sheetFirst = VendorStateDiscovery.Discover(Pair(
+        "SheetFirst",
+        new AxMethod("SaveToFile", 1, AxType.Boolean, new[]
+        {
+            P("SheetName", AxVarType.String),
+            P("FileName", AxVarType.String),
+        }),
+        new AxMethod("LoadFromFile", 2, AxType.Boolean, new[]
+        {
+            P("SheetName", AxVarType.String),
+            P("FileName", AxVarType.String),
+        })));
+    Assert(sheetFirst.Count == 1 &&
+           sheetFirst[0].SaveAttempts[0][0].Kind ==
+               VendorArg.TextKind &&
+           sheetFirst[0].SaveAttempts[0][1].Kind ==
+               VendorArg.FilePathKind &&
+           sheetFirst[0].LoadAttempts[0][1].Kind ==
+               VendorArg.FilePathKind,
+        "FileName preferred over earlier SheetName");
+
+    // "Profile" contains "file" but is not a filename.
+    var profile = VendorStateDiscovery.Discover(Pair(
+        "Profile",
+        new AxMethod("SaveToFile", 1, AxType.Boolean, new[]
+        {
+            P("Profile", AxVarType.String),
+            P("FileName", AxVarType.String),
+        }),
+        new AxMethod("LoadFromFile", 2, AxType.Boolean, new[]
+        {
+            P("FileName", AxVarType.String),
+        })));
+    Assert(profile.Count == 1 &&
+           profile[0].SaveAttempts[0][1].Kind ==
+               VendorArg.FilePathKind,
+        "Profile string is not mistaken for the filename");
+
+    // Lone string parameter, unnamed and not first, is the
+    // filename; FileType guesses still vary.
+    var loneString = VendorStateDiscovery.Discover(Pair(
+        "LoneString",
+        new AxMethod("Write", 1, AxType.Long, new[]
+        {
+            P("FileType", AxVarType.Short),
+            P("Target", AxVarType.String),
+        }),
+        new AxMethod("Read", 2, AxType.Long, new[]
+        {
+            P("Target", AxVarType.String),
+        })));
+    Assert(loneString.Count == 1 &&
+           loneString[0].SaveAttempts[0][0].IntValue == 1 &&
+           loneString[0].SaveAttempts[0][1].Kind ==
+               VendorArg.FilePathKind &&
+           loneString[0].LoadAttempts[0][0].Kind ==
+               VendorArg.FilePathKind,
+        "lone unnamed string parameter is the filename");
+
+    // Variant filename (new SaveData/LoadData pair): hint
+    // VT_VARIANT, ByRef load filename VT_BYREF|VT_VARIANT,
+    // and both survive the blob round-trip.
+    var variantFile = VendorStateDiscovery.Discover(Pair(
+        "VariantFile",
+        new AxMethod("SaveData", 1, AxType.Boolean, new[]
+        {
+            P("FileName", AxVarType.Variant),
+            P("Format", AxVarType.Long),
+        }),
+        new AxMethod("LoadData", 2, AxType.Boolean, new[]
+        {
+            P("pFileName", AxVarType.Variant, byRef: true),
+        })));
+    Assert(variantFile.Count == 1 &&
+           variantFile[0].SaveAttempts[0][0].Kind ==
+               VendorArg.FilePathKind &&
+           variantFile[0].SaveAttempts[0][0].DispatchHint ==
+               12 &&
+           variantFile[0].LoadAttempts[0][0].ByRef &&
+           variantFile[0].LoadAttempts[0][0].DispatchHint ==
+               (12 | 0x4000),
+        "Variant filename accepted with VT_VARIANT hint");
+    var variantBack = OleObjectBlob.UnwrapVendorState(
+        OleObjectBlob.WrapVendorState(new VendorStateBlob(
+            "SaveData", "LoadData", "state",
+            variantFile[0].LoadAttempts,
+            new byte[] { 9 })))!;
+    Assert(variantBack.LoadAttempts[0][0].DispatchHint ==
+               (12 | 0x4000),
+        "Variant filename hint round-trips through blob");
+
+    // String/Variant returns are ignored; object/array
+    // returns still reject.
+    var stringReturn = VendorStateDiscovery.Discover(Pair(
+        "StringReturn",
+        new AxMethod("Write", 1, AxType.String, new[]
+            { P("FileName", AxVarType.String) }),
+        new AxMethod("Read", 2, AxType.Variant, new[]
+            { P("FileName", AxVarType.String) })));
+    Assert(stringReturn.Count == 1,
+        "String/Variant save-load returns accepted");
+    var objectReturn = VendorStateDiscovery.Discover(Pair(
+        "ObjectReturn",
+        new AxMethod("Write", 1,
+            new AxType(AxVarType.Dispatch), new[]
+            { P("FileName", AxVarType.String) }),
+        new AxMethod("Read", 2, AxType.Long, new[]
+            { P("FileName", AxVarType.String) })),
+        out var objectReturnNotes);
+    Assert(objectReturn.Count == 0 &&
+           objectReturnNotes.Any(n =>
+               n.Contains("return type Dispatch")),
+        "object return still rejected: " +
+        string.Join(" | ", objectReturnNotes));
+
+    // Overloads: unusable first Write (required object
+    // parameter) must not hide the usable second one; its
+    // DispId is the one captured.
+    var overloads = new AxCoClass("Overloads",
+        Guid.NewGuid(), Methods: new[]
+        {
+            new AxMethod("Write", 10, AxType.Long, new[]
+            {
+                P("FileName", AxVarType.String),
+                P("Stream", AxVarType.Dispatch),
+            }),
+            new AxMethod("Write", 11, AxType.Long, new[]
+            {
+                P("FileName", AxVarType.String),
+            }),
+            new AxMethod("Read", 12, AxType.Long, new[]
+            {
+                P("FileName", AxVarType.String),
+            }),
+        });
+    var overloadFound = VendorStateDiscovery.Discover(
+        overloads, out var overloadNotes);
+    Assert(overloadFound.Count == 1 &&
+           overloadFound[0].SaveDispId == 11 &&
+           overloadNotes.Any(n =>
+               n.Contains("using overload 2 of 2")),
+        "usable overload found past rejected first: " +
+        string.Join(" | ", overloadNotes));
+
+    // New exact pairs behind the established ones; bare
+    // Save/Load deliberately held (generic subset-save
+    // would preempt the property bag) but named in the
+    // diagnostic so it can be added on evidence.
+    foreach (var (saveName, loadName) in new[]
+    {
+        ("WriteFile", "ReadFile"),
+        ("SaveFile", "OpenFile"),
+        ("SaveState", "LoadState"),
+        ("SaveState", "RestoreState"),
+        ("SaveGrid", "LoadGrid"),
+    })
+    {
+        var pairFound = VendorStateDiscovery.Discover(Pair(
+            saveName,
+            new AxMethod(saveName, 1, AxType.Boolean, new[]
+                { P("FileName", AxVarType.String) }),
+            new AxMethod(loadName, 2, AxType.Boolean, new[]
+                { P("FileName", AxVarType.String) })));
+        Assert(pairFound.Count == 1 &&
+               pairFound[0].SaveMethod == saveName &&
+               pairFound[0].LoadMethod == loadName,
+            $"{saveName}/{loadName} pair discovered");
+    }
+    var bareSaveLoad = VendorStateDiscovery.Discover(Pair(
+        "BareSaveLoad",
+        new AxMethod("Save", 1, AxType.Boolean, new[]
+            { P("FileName", AxVarType.String) }),
+        new AxMethod("Load", 2, AxType.Boolean, new[]
+            { P("FileName", AxVarType.String) })),
+        out var bareNotes);
+    Assert(bareSaveLoad.Count == 0 &&
+           bareNotes.Any(n => n.Contains("Save") &&
+                              n.Contains("Load")),
+        "bare Save/Load held, named in diagnostic: " +
+        string.Join(" | ", bareNotes));
+
+    // Optional object/array/ParamArray parameters fill
+    // Nothing/empty-array with a Missing alternate attempt
+    // instead of rejecting the pair; the new arg kinds
+    // round-trip through the blob.
+    var optionalFills = VendorStateDiscovery.Discover(Pair(
+        "OptionalFills",
+        new AxMethod("SaveToFile", 1, AxType.Boolean, new[]
+        {
+            P("FileName", AxVarType.String),
+            P("Options", AxVarType.Dispatch, optional: true),
+            P("Blob", AxVarType.Byte, optional: true,
+                element: new AxType(AxVarType.Byte)),
+            P("Rest", AxVarType.Variant, paramArray: true,
+                element: AxType.Variant),
+        }),
+        new AxMethod("LoadFromFile", 2, AxType.Boolean, new[]
+        {
+            P("FileName", AxVarType.String),
+            P("Options", AxVarType.Dispatch, optional: true),
+        })));
+    Assert(optionalFills.Count == 1 &&
+           optionalFills[0].SaveAttempts[0]
+               .Select(a => a.Kind).SequenceEqual(new[]
+               {
+                   VendorArg.FilePathKind,
+                   VendorArg.NothingKind,
+                   VendorArg.EmptyArrayKind,
+                   VendorArg.EmptyArrayKind,
+               }) &&
+           optionalFills[0].SaveAttempts[0][1].DispatchHint ==
+               9 &&
+           optionalFills[0].SaveAttempts[0][2].DispatchHint ==
+               (0x2000 | 17) &&
+           optionalFills[0].SaveAttempts[0][3].DispatchHint ==
+               (0x2000 | 12) &&
+           optionalFills[0].SaveAttempts.Skip(1).Any(a =>
+               a.Any(arg => arg.Kind ==
+                   VendorArg.MissingKind)),
+        "optional object/array/ParamArray filled, " +
+        "Missing alternate offered");
+    var primary = optionalFills[0].SaveAttempts[0];
+    Assert(primary[1].ToObject("x") is null &&
+           primary[2].ToObject("x") is Array { Length: 0 } &&
+           optionalFills[0].SaveAttempts
+               .SelectMany(a => a)
+               .First(a => a.Kind == VendorArg.MissingKind)
+               .ToObject("x") ==
+               System.Reflection.Missing.Value,
+        "Nothing/empty-array/Missing marshal values");
+    var fillsBack = OleObjectBlob.UnwrapVendorState(
+        OleObjectBlob.WrapVendorState(new VendorStateBlob(
+            "SaveToFile", "LoadFromFile", "state",
+            optionalFills[0].LoadAttempts,
+            new byte[] { 7 })))!;
+    Assert(fillsBack.LoadAttempts[0][1].Kind ==
+               VendorArg.NothingKind &&
+           fillsBack.LoadAttempts[0][1].DispatchHint == 9,
+        "Nothing fill round-trips through blob");
+
+    // Required array still rejects (inventing it could
+    // make a lossy save preempt the property bag).
+    var requiredArray = VendorStateDiscovery.Discover(Pair(
+        "RequiredArray",
+        new AxMethod("SaveToFile", 1, AxType.Boolean, new[]
+        {
+            P("FileName", AxVarType.String),
+            P("Data", AxVarType.Byte,
+                element: new AxType(AxVarType.Byte)),
+        }),
+        new AxMethod("LoadFromFile", 2, AxType.Boolean, new[]
+            { P("FileName", AxVarType.String) })),
+        out var requiredArrayNotes);
+    Assert(requiredArray.Count == 0 &&
+           requiredArrayNotes.Any(n =>
+               n.Contains("Data") && n.Contains("required")),
+        "required array parameter still rejected: " +
+        string.Join(" | ", requiredArrayNotes));
+
+    // Date/Currency zero fills in their own VARTYPE, and
+    // defaults whose CLR type mismatches the parameter
+    // (DateTime default, Variant string default) no longer
+    // fault discovery itself.
+    var scalarShapes = VendorStateDiscovery.Discover(Pair(
+        "ScalarShapes",
+        new AxMethod("Write", 1, AxType.Long, new[]
+        {
+            P("FileName", AxVarType.String),
+            P("When", AxVarType.Date),
+            P("Amount", AxVarType.Currency),
+            P("Stamp", AxVarType.Date, optional: true,
+                def: new DateTime(2020, 1, 2)),
+            P("Anything", AxVarType.Variant, optional: true,
+                def: "x"),
+        }),
+        new AxMethod("Read", 2, AxType.Long, new[]
+            { P("FileName", AxVarType.String) })));
+    Assert(scalarShapes.Count == 1 &&
+           scalarShapes[0].SaveAttempts[0][1].Kind ==
+               VendorArg.RealKind &&
+           scalarShapes[0].SaveAttempts[0][1].DispatchHint ==
+               7 &&
+           scalarShapes[0].SaveAttempts[0][2].DispatchHint ==
+               6 &&
+           scalarShapes[0].SaveAttempts[0][3].RealValue ==
+               new DateTime(2020, 1, 2).ToOADate() &&
+           scalarShapes[0].SaveAttempts[0][4].Kind ==
+               VendorArg.TextKind &&
+           scalarShapes[0].SaveAttempts[0][4].TextValue ==
+               "x" &&
+           scalarShapes[0].SaveAttempts[0][4].DispatchHint ==
+               12,
+        "Date/Currency fills and mismatched defaults safe");
+});
+
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
 {
     var dir = Directory.CreateDirectory(Path.Combine(
