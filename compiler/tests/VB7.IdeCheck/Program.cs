@@ -770,6 +770,29 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
                install.Contains("RunAs"),
             "install script: elevation, runtime check, registration, " +
             "shortcuts, uninstall entry");
+        // All-users install: shortcuts in the common folders, not
+        // the elevated account's per-user profile; the per-user
+        // folders appear only as legacy-shortcut cleanup.
+        Assert(install.Contains("CommonDesktopDirectory") &&
+               install.Contains("CommonPrograms") &&
+               install.IndexOf("CommonDesktopDirectory",
+                   StringComparison.Ordinal) >
+               install.IndexOf("GetFolderPath('Desktop')",
+                   StringComparison.Ordinal),
+            "install shortcuts: common folders, legacy per-user " +
+            "shortcut cleaned first");
+        // Add/Remove Programs metadata beyond the basics.
+        Assert(install.Contains("EstimatedSize") &&
+               install.Contains("InstallDate") &&
+               install.Contains("yyyyMMdd") &&
+               install.Contains("NoModify") &&
+               install.Contains("NoRepair") &&
+               install.Contains("QuietUninstallString") &&
+               install.Contains("+ ' -Quiet'"),
+            "uninstall entry: size/date/NoModify/NoRepair/quiet");
+        Assert(install.Contains("실행 중입니다") &&
+               install.Contains("복사할 수 없습니다"),
+            "install refuses/fails friendly when the app is running");
         // UTF-8 BOM so Windows PowerShell 5.1 reads Korean correctly.
         var installBytes = File.ReadAllBytes(
             Path.Combine(setupDir, "install.ps1"));
@@ -839,6 +862,26 @@ Check("setup package: manifest, scripts, bitness paths, payload", () =>
                uninstall.Contains("SysWOW64\\regsvr32.exe") &&
                uninstall.Contains("CurrentVersion\\Uninstall"),
             "uninstall script unregisters OCX + removes entry");
+        // Safe uninstall: only manifest files (+ uninstaller/
+        // manifest) are deleted, folders only when empty — never
+        // a recursive wipe of a possibly shared InstallDir. The
+        // running script/bat are deferred to an encoded cleanup.
+        Assert(uninstall.Contains("[switch]$Quiet") &&
+               uninstall.Contains("CommonDesktopDirectory") &&
+               uninstall.Contains("CommonPrograms") &&
+               uninstall.Contains("GetFolderPath('Desktop')") &&
+               uninstall.Contains("$manifest.files") &&
+               uninstall.Contains("EncodedCommand") &&
+               uninstall.Contains("설치 폴더 밖") &&
+               !uninstall.Contains("rmdir /s") &&
+               !uninstall.Contains(
+                   "Remove-Item -Recurse -Force -ErrorAction") &&
+               uninstall.Contains("실행 중입니다"),
+            "uninstall: -Quiet, common+legacy shortcuts, " +
+            "manifest-only deletion, no recursive folder wipe");
+        Assert(SetupPackage.BootstrapSource.Contains(
+                   "관리자 권한으로 실행됩니다"),
+            "finish page says the launched app runs elevated");
 
         // Setup folder inside the payload source is rejected
         // (copying would recurse into itself).
