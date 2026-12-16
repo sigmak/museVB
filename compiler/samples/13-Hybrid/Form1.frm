@@ -43,7 +43,7 @@ Private Sub cmdRun_Click()
         total = total + scores(item)
     Next
 
-    Dim filePath As String = Path.Combine(Path.GetTempPath(), "vb7-hybrid.txt")
+    Dim filePath As String = Path.Combine(Path.GetTempPath(), "musevb-hybrid.txt")
     File.WriteAllText(filePath, "total=" & total)
     lblStatus.Caption = File.ReadAllText(filePath) & _
                         " (" & names.Count & " people)"

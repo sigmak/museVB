@@ -2,7 +2,7 @@
 
 VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이너
 계약(ActiveX container contract)을 한 번 완성해 두기 때문이다.
-이 문서는 그 계약 전체와 VB7의 상태를 기록한다. 개별 OCX 오류는
+이 문서는 그 계약 전체와 MuseVB의 상태를 기록한다. 개별 OCX 오류는
 이 표의 어느 조각이 빠졌는가로 진단한다.
 
 상태: ✅ 구현+헤드리스 검사 / 🟡 구현, Windows 실기 확인 필요 /
@@ -23,7 +23,7 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
 
 ## 호출 방식 (2번) 상세
 
-- 생성 위치: `VB7.ActiveX.Generated.<Library>.Interop` 네임스페이스,
+- 생성 위치: `MuseVB.ActiveX.Generated.<Library>.Interop` 네임스페이스,
   facade와 같은 생성 파일에 함께 emit된다.
 - 기본 인터페이스: `[ComImport, Guid(DefaultInterfaceId),
   InterfaceType(InterfaceIsIDispatch)]`, 멤버마다 `[DispId]`.
@@ -304,7 +304,7 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   편집 -> Save All -> Close -> 재열람 유지와 Output의
   vendor discovery/capture 줄.
 
-- 후속 13(2026-12-16, 양쪽 브랜치 푸시됨: main 2b7cb1f, vb7/net10 24d6854): F1Book에서
+- 후속 13(2026-12-16, 양쪽 브랜치 푸시됨: main 2b7cb1f, musevb/net10 24d6854): F1Book에서
   sheet1 편집 후 sheet2를 편집하고 빠져나오면 sheet2가
   초기화되고 sheet1의 1,1에 sheet2 입력이 들어가는
   증상(사용자 로그). 로그가 원인을 확정했다:

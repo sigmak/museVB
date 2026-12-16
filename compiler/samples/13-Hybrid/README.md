@@ -10,4 +10,4 @@
 - `Dim path As String = ...` 초기화 문법
 
 IDE에서 `Hybrid.vbp`를 열어 Make/F5, 또는
-`vb7c samples/13-Hybrid/Hybrid.vbp <출력폴더>`.
+`musevbc samples/13-Hybrid/Hybrid.vbp <출력폴더>`.
