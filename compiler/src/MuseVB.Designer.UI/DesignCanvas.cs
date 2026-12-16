@@ -372,6 +372,46 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 OleObjectBlob.Fingerprint(vendorBlob);
             return vendorBlob;
         }
+        // Sheet-cell dispatch capture (2026-12-16): vendor
+        // rejected + no property bag (F1Book) left NOTHING
+        // capturing the cells — the helper above is gated on
+        // complete input, which this control can never
+        // supply — and internal-edit changes reset on
+        // save/close/reopen again. Cells are dispatch state;
+        // capture them directly. An empty capture only
+        // replaces a stored cell blob (user cleared the
+        // sheet): replacing unknown stored state with empty
+        // cells, or dirtying a no-op exit with an empty
+        // blob, would both be regressions.
+        if (host.TryCaptureSheetCells() is { } cellState)
+        {
+            var storedProperty =
+                control.GetProperty("OleObjectBlob");
+            var storedBlob = storedProperty is null
+                ? null
+                : _session.ReadFrxBlob(storedProperty);
+            var storedCells = storedBlob is null
+                ? null
+                : OleObjectBlob.UnwrapSheetCells(storedBlob);
+            if (cellState.Entries.Count > 0 ||
+                storedCells is { Entries.Count: > 0 })
+            {
+                var cellBlob =
+                    OleObjectBlob.WrapSheetCells(cellState);
+                LogOcx(
+                    $"ActiveX: {control.Name} persist " +
+                    $"capture ({phase}): sheet-cell state " +
+                    $"{cellState.Entries.Count} cell(s), " +
+                    OleObjectBlob.Fingerprint(cellBlob));
+                _ocxCapturedBlobFingerprint[host] =
+                    OleObjectBlob.Fingerprint(cellBlob);
+                return cellBlob;
+            }
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): sheet-cell capture empty and " +
+                "no stored cell state; not stored");
+        }
         if (bag is null || bagEntries is null)
         {
             LogOcx(
