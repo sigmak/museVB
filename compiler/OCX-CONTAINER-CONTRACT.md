@@ -249,3 +249,20 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   폐기했고, C# 부트스트랩에 패키지 zip을 내장해
   self-contained single-file로 publish한다
   (권한 상승 -> 임시 폴더 추출 -> install.ps1).
+
+- 후속 11(2026-12-16): 다른 F1Book(TTF160)에서는 벤더
+  발견이 Write/Read를 거부했다 — Read의 pFileType가
+  ByRef Integer(VB6 기본값)인데 발견이 ByRef를 전부
+  거부했기 때문이다. ByRef 스칼라(문자열/숫자/불리언
+  등)는 시도 값으로 채우고 VT_BYREF|VARTYPE 힌트로
+  호출한 뒤 값을 읽어 로그에 남긴다(ByRef 배열/개체는
+  계속 거부). 복원 레시피의 ByRef 표시는 .frx 블롭
+  VtHint 필드에 VT_BYREF 비트로 실려 왕복한다(옛 블롭은
+  비트가 꺼져 있어 그대로 읽힌다). 함께 VARIANT ByRef
+  마샬링을 바로잡았다: VT_BYREF|VT_I2는 short를 가리켜야
+  하는데 기존에는 VARIANT 구조체를 가리켜 컨트롤이 내부
+  vt 값(2)을 파라미터 값으로 읽었다. 이벤트 싱크의
+  ByRef 쓰기(Cancel 등)도 같은 형식으로 맞췄다.
+  Windows 재확인 대기: TTF160 셀 입력 -> Esc/Save All
+  -> Close -> 재열람 유지, Output에 vendor Write 성공과
+  Read의 ByRef read-back 줄.

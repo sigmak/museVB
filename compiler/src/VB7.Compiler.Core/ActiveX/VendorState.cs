@@ -23,9 +23,17 @@ namespace VB7.Compiler.ActiveX;
 // Deliberately conservative: exact known name pairs only (no
 // fuzzy "contains Save"), filename must be a string parameter,
 // every other parameter must be fillable (numeric/boolean/
-// string, not ByRef, not array/object), return must be void/
+// string scalar, not array/object), return must be void/
 // boolean/numeric. Print/Export/Dialog-style names never match
 // because they are not in the exact lists.
+//
+// ByRef scalar parameters ARE fillable (2026-12-16: TTF160
+// F1Book Read(pFileName, pFileType As Integer) declares
+// pFileType ByRef — VB6's default — and rejecting it left
+// no vendor pair at all, so internal-edit state was never
+// captured). The attempt value fills the slot, the host
+// passes VT_BYREF|VARTYPE and reads the value back after
+// the call; ByRef array/object parameters stay rejected.
 // ---------------------------------------------------------------------
 
 public static class VendorStateDiscovery
@@ -141,16 +149,19 @@ public static class VendorStateDiscovery
         for (var i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
+            // ByRef scalars (TTF160 pFileType) are fillable:
+            // the attempt value goes in, VT_BYREF carries
+            // it, the host reads the slot back. Only shapes
+            // we cannot construct a value for are rejected.
             if (p.IsParamArray || p.Type.IsArray ||
-                p.Type.ByRef ||
                 p.Type.Kind is AxVarType.Dispatch
                     or AxVarType.Unknown or AxVarType.Empty)
             {
                 rejection = $"parameter '{p.Name}' (" +
                     (p.IsParamArray ? "ParamArray" :
                      p.Type.IsArray ? "array" :
-                     p.Type.ByRef ? "ByRef" :
-                     p.Type.Kind.ToString()) +
+                     (p.Type.ByRef ? "ByRef " : "") +
+                     p.Type.Kind) +
                     ") cannot be filled in safely";
                 return null;
             }
@@ -172,12 +183,13 @@ public static class VendorStateDiscovery
         var choices = new List<IReadOnlyList<VendorArg>>();
         for (var i = 0; i < parameters.Count; i++)
         {
+            var p = parameters[i];
             if (i == fileIndex)
             {
-                choices.Add(new[] { VendorArg.FilePath() });
+                choices.Add(new[]
+                    { VendorArg.FilePath(p.Type.ByRef) });
                 continue;
             }
-            var p = parameters[i];
             if (p.HasDefault && p.DefaultValue is not null)
             {
                 choices.Add(new[] { FromDefault(p) });
@@ -186,20 +198,26 @@ public static class VendorStateDiscovery
             choices.Add(p.Type.Kind switch
             {
                 AxVarType.Boolean => new[]
-                    { VendorArg.Bool(false) },
+                    { VendorArg.Bool(false, p.Type.ByRef) },
                 AxVarType.String => new[]
-                    { VendorArg.Text("") },
+                    { VendorArg.Text("", p.Type.ByRef) },
                 AxVarType.Single or AxVarType.Double =>
-                    new[] { VendorArg.Real(0, (int)p.Type.Kind) },
+                    new[] { VendorArg.Real(0, (int)p.Type.Kind,
+                        p.Type.ByRef) },
                 _ when IsTypeParameter(p.Name) => new[]
                 {
-                    VendorArg.Int(1, (int)p.Type.Kind),
-                    VendorArg.Int(0, (int)p.Type.Kind),
-                    VendorArg.Int(2, (int)p.Type.Kind),
-                    VendorArg.Int(3, (int)p.Type.Kind),
+                    VendorArg.Int(1, (int)p.Type.Kind,
+                        p.Type.ByRef),
+                    VendorArg.Int(0, (int)p.Type.Kind,
+                        p.Type.ByRef),
+                    VendorArg.Int(2, (int)p.Type.Kind,
+                        p.Type.ByRef),
+                    VendorArg.Int(3, (int)p.Type.Kind,
+                        p.Type.ByRef),
                 },
                 _ => new[]
-                    { VendorArg.Int(0, (int)p.Type.Kind) },
+                    { VendorArg.Int(0, (int)p.Type.Kind,
+                        p.Type.ByRef) },
             });
         }
 
@@ -223,20 +241,20 @@ public static class VendorStateDiscovery
         p.Type.Kind switch
         {
             AxVarType.Boolean => VendorArg.Bool(
-                p.DefaultValue is bool b && b),
+                p.DefaultValue is bool b && b, p.Type.ByRef),
             AxVarType.String => VendorArg.Text(
-                p.DefaultValue as string ?? ""),
+                p.DefaultValue as string ?? "", p.Type.ByRef),
             AxVarType.Single or AxVarType.Double =>
                 VendorArg.Real(
                     Convert.ToDouble(p.DefaultValue,
                         System.Globalization
                             .CultureInfo.InvariantCulture),
-                    (int)p.Type.Kind),
+                    (int)p.Type.Kind, p.Type.ByRef),
             _ => VendorArg.Int(
                 Convert.ToInt64(p.DefaultValue,
                     System.Globalization
                         .CultureInfo.InvariantCulture),
-                (int)p.Type.Kind),
+                (int)p.Type.Kind, p.Type.ByRef),
         };
 
     private static bool IsFileNameParameter(string name) =>

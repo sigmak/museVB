@@ -742,3 +742,7 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] 설정 > 앱 항목에 크기(EstimatedSize)·설치 날짜가 보이고, 수정/복구 버튼이 없다(NoModify/NoRepair).
 - [ ] 앱 실행 중 재설치/제거를 시도하면 복사/삭제 전에 "실행 중입니다" 안내로 중단된다.
 - [ ] 완료 페이지 바로 실행 체크박스에 관리자 권한 실행임이 표시된다.
+
+## TTF160 ByRef pFileType 벤더 영속 (2026-12-16)
+- [ ] TTF160 F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력 유지. Output persist capture 줄에 vendor discovery 거부(Write/Read: rejected ... pFileType ByRef)가 더 이상 없고 vendor Write 성공이 찍힌다.
+- [ ] 재열람 시 vendor Read(<file>, 1 (ByRef)) 성공 + ByRef read-back 값이 로그에 남는다. 유지 안 되면 persist capture/restore 줄을 그대로 알려줄 것.

@@ -123,7 +123,12 @@ static class OleObjectBlob
                     writer.Write(arg.BoolValue);
                     writer.Write(arg.TextValue ?? "");
                     writer.Write(arg.RealValue);
-                    writer.Write(arg.VtHint);
+                    // ByRef rides in the VtHint field as
+                    // VT_BYREF (0x4000), the dispatch-hint
+                    // convention: blobs written before ByRef
+                    // scalars were allowed (2026-12-16) have
+                    // the flag clear and read back unchanged.
+                    writer.Write(arg.DispatchHint);
                 }
             }
             writer.Write(state.Payload.Length);
@@ -163,13 +168,19 @@ static class OleObjectBlob
                     if (argCount is < 0 or > 32) return null;
                     var args = new List<VendorArg>();
                     for (var j = 0; j < argCount; j++)
+                    {
+                        var kind = reader.ReadInt32();
+                        var intValue = reader.ReadInt64();
+                        var boolValue = reader.ReadBoolean();
+                        var textValue = reader.ReadString();
+                        var realValue = reader.ReadDouble();
+                        var hint = reader.ReadInt32();
                         args.Add(new VendorArg(
-                            reader.ReadInt32(),
-                            reader.ReadInt64(),
-                            reader.ReadBoolean(),
-                            reader.ReadString(),
-                            reader.ReadDouble(),
-                            reader.ReadInt32()));
+                            kind, intValue, boolValue,
+                            textValue, realValue,
+                            hint & ~0x4000,
+                            ByRef: (hint & 0x4000) != 0));
+                    }
                     attempts.Add(args);
                 }
                 var payloadLength = reader.ReadInt32();
