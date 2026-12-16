@@ -120,6 +120,20 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private readonly HashSet<VbAxHost> _reusedOcxHosts = new();
     private readonly Dictionary<VbAxHost, string>
         _ocxHostBlobFingerprint = new();
+    // Fingerprint of the blob most recently captured FROM
+    // this live host (internal-edit exit / save capture),
+    // not yet consumed by a rebuild. The exit sync writes
+    // that blob to the model and raises Changed BEFORE the
+    // sync caller can record the new fingerprint, so the
+    // rebuild saw "stored changed under it" and reloaded
+    // the just-captured blob into the live host — Read
+    // clobbered the workbook (sheet2's input landed in
+    // sheet1, 2026-12-16). A stored blob matching the
+    // captured fingerprint is the live host's own state:
+    // never reload it. Consumed on first rebuild so a
+    // later undo/redo to the same bytes still reloads.
+    private readonly Dictionary<VbAxHost, string>
+        _ocxCapturedBlobFingerprint = new();
     private readonly Dictionary<FrmControl, bool>
         _ocxReloadPersisted = new();
     private OcxPropertySnapshot? _internalEditSnapshot;
@@ -259,7 +273,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         if (_session.ActiveXInfoFor(control) is { } model)
         {
             var candidates = VendorStateDiscovery.Discover(
-                model.CoClass, out var discoveryNotes);
+                model.Library, model.CoClass,
+                out var discoveryNotes);
             foreach (var note in discoveryNotes)
                 LogOcx(
                     $"ActiveX: {control.Name} persist " +
@@ -279,6 +294,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                         $"ActiveX: {control.Name} persist " +
                         $"capture ({phase}): vendor state " +
                         OleObjectBlob.Fingerprint(vendorBlob));
+                    _ocxCapturedBlobFingerprint[host] =
+                        OleObjectBlob.Fingerprint(vendorBlob);
                     return vendorBlob;
                 }
                 LogOcx(
@@ -350,6 +367,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     $"ActiveX: {control.Name} persist " +
                     $"capture ({phase}): complete property " +
                     "bag; stream Save not called");
+                _ocxCapturedBlobFingerprint[host] =
+                    OleObjectBlob.Fingerprint(bag);
                 return bag;
         }
     }
@@ -2701,18 +2720,29 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             _reusedOcxHosts.Add(preserved);
             var stored = StoredBlobFingerprint(control);
-            var reload = !_ocxHostBlobFingerprint.TryGetValue(
-                             preserved, out var known) ||
-                         known != stored;
+            var capturedFromLive =
+                _ocxCapturedBlobFingerprint.TryGetValue(
+                    preserved, out var captured) &&
+                captured == stored;
+            if (capturedFromLive)
+                _ocxCapturedBlobFingerprint.Remove(preserved);
+            var reload = !capturedFromLive &&
+                         (!_ocxHostBlobFingerprint.TryGetValue(
+                              preserved, out var known) ||
+                          known != stored);
             _ocxReloadPersisted[control] = reload;
-            if (reload)
+            if (reload || capturedFromLive)
                 _ocxHostBlobFingerprint[preserved] = stored;
             LogOcx(
                 $"ActiveX: {control.Name} live host preserved " +
                 $"across rebuild (stored blob {stored}; " +
                 (reload
                     ? "stored state changed under it, reloading"
-                    : "live state kept, no blob reload") + ")");
+                    : capturedFromLive
+                        ? "stored blob was captured from this " +
+                          "live host, no blob reload"
+                        : "live state kept, no blob reload") +
+                ")");
             _ocxReasons.Remove(control);
             return preserved;
         }
