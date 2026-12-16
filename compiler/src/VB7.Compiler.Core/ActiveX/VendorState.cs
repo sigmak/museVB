@@ -316,7 +316,19 @@ public static class VendorStateDiscovery
                     AxVarType.Currency or AxVarType.Decimal or
                     AxVarType.Null))
                 guessedTypeIndex = i;
-            choices.Add(FillChoices(p, library));
+            var fills = FillChoices(p, library);
+            if (fills.Count == 0)
+            {
+                rejection = $"parameter '{p.Name}' is a " +
+                    "Type/Format value with no type-library-" +
+                    "named workbook constant; not guessing " +
+                    "values (guessed Write types produced no " +
+                    "file and Write(<file.xls>, 4) killed " +
+                    "the IDE, 2026-12-16) — property bag " +
+                    "fallback applies";
+                return null;
+            }
+            choices.Add(fills);
         }
 
         var attempts = new List<IReadOnlyList<VendorArg>>();
@@ -661,33 +673,36 @@ public static class VendorStateDiscovery
                           ?? false) ||
                          (c.OwnerName?.Contains("FileFormat",
                               StringComparison.OrdinalIgnoreCase)
-                          ?? false)))
+                          ?? false) ||
+                         // F1Book-style F1File* constants.
+                         c.Name.Contains("File",
+                             StringComparison.OrdinalIgnoreCase) &&
+                         ExtensionForFormatName(c.Name) is
+                             ".vts" or ".xls" or ".xlsx"))
                     .Select(c => (c.Name,
                         Convert.ToInt64(c.Value))));
-            if (named.Count > 0)
-            {
-                var choices = named
-                    .Where(n => n.Value is >= 0 and <= 4)
-                    .GroupBy(n => n.Value)
-                    .Select(g => g.First())
-                    .OrderBy(n => FormatNameScore(n.Name))
-                    .Select(n => Arg(n.Value, n.Name))
-                    .ToList();
-                // HTML/CSV are one-way exports, not state:
-                // never call Write with them when any other
-                // format exists (F1Book died on its .htm
-                // attempt, 2026-12-16).
-                var nonExport = choices.Where(c =>
-                    c.TextValue is not (".htm" or ".html"
-                        or ".csv")).ToList();
-                if (nonExport.Count > 0) return nonExport;
-                if (choices.Count > 0) return choices;
-                // Every named value was above 4 / an export:
-                // fall through to the safe 1..4 guess.
-            }
+            // ONLY the best type-library-named WORKBOOK
+            // constant, with the extension its name implies.
+            // No numeric guessing and no probing sequence:
+            // guessed F1Book Write types 1-3 produced no
+            // file and the next guess, Write(<file.xls>, 4),
+            // killed the IDE (2026-12-16). One named attempt;
+            // if it writes nothing, capture falls back to
+            // the property bag instead of probing further
+            // values in-process. Text/HTML/CSV named values
+            // are one-way exports, never state.
+            var workbook = named
+                .Where(n => ExtensionForFormatName(n.Name) is
+                    ".vts" or ".xls" or ".xlsx")
+                .GroupBy(n => n.Value)
+                .Select(g => g.First())
+                .OrderBy(n => FormatNameScore(n.Name))
+                .Select(n => Arg(n.Value, n.Name))
+                .Take(1)
+                .ToList();
+            if (workbook.Count > 0) return workbook;
         }
-        return new long[] { 1, 2, 3, 4 }
-            .Select(v => Arg(v)).ToList();
+        return Array.Empty<VendorArg>();
     }
 
     /// <summary>Workbook formats before text/HTML ones when

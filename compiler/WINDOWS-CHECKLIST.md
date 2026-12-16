@@ -767,3 +767,4 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 
 ## 벤더 Write 타입 5 사망 수정 (2026-12-16, 로컬 수정·미푸시)
 - [ ] F1Book sheet2 편집 → Esc: IDE가 죽지 않는다. Output 시도 줄은 최대 1/.vts, 2/.xls, 3/.txt, 4/.txt까지만이고 타입 5 이상 줄이 없다. 파일이 생긴 시도에서 바로 멈춘다.
+- [ ] F1Book 내부 편집 종료: vendor Write 시도가 타입라이브러리 이름 워크북 상수 하나로만 찍히고(추측 1~4 연속 시도 없음), 파일이 안 생기면 property bag 폴백 로그로 끝나며 IDE가 죽지 않는다.
