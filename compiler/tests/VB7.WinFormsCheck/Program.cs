@@ -1104,43 +1104,14 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
             }),
             new AxMethod("SaveDialog", 103, AxType.Void),
         });
-    var found = VendorStateDiscovery.Discover(f1);
-    Assert(found.Count == 1 &&
-           found[0].SaveMethod == "Write" &&
-           found[0].LoadMethod == "Read",
-        "F1Book Write/Read discovered, decoys ignored");
-    Assert(found[0].SaveAttempts.Count >= 2 &&
-           found[0].SaveAttempts[0][0].Kind ==
-               VendorArg.FilePathKind &&
-           found[0].SaveAttempts[0][1].IntValue == 1 &&
-           found[0].SaveAttempts[0][1].ToObject("x") is short,
-        "FileType guessed 1 first, marshaled as VT_I2 short");
-    // 2026-12-16 user log: Write(extensionless, 1/2) wrote
-    // NO file, Write(..., 3) wrote an 8-22B tabbed-text
-    // file; later Write(<file.vts>, 5) killed the IDE.
-    // Attempts are exactly 1/.vts, 2/.xls, 3/.txt, 4/.txt.
-    Assert(found[0].SaveAttempts.Count == 4 &&
-           found[0].SaveAttempts
-               .Select(a => (a[1].IntValue, a[0].Extension ?? ""))
-               .SequenceEqual(new[]
-               {
-                   (1L, ".vts"), (2L, ".xls"),
-                   (3L, ".txt"), (4L, ".txt"),
-               }) &&
-           found[0].SaveAttempts[0][0]
-               .ToObject("state") as string == "state.vts",
-        "FileType attempts exactly 1/.vts, 2/.xls, " +
-        "3/.txt, 4/.txt; nothing above 4");
-    Assert(found[0].LoadAttempts.Count == 4 &&
-           found[0].LoadAttempts[0][1].IntValue == 1 &&
-           found[0].LoadAttempts[0][0].Extension == ".vts" &&
-           found[0].LoadAttempts[0][1].ByRef &&
-           found[0].LoadAttempts[0][1].DispatchHint ==
-               (2 | 0x4000) &&
-           found[0].LoadAttempts[0][1].ToObject("x") is short &&
-           found[0].LoadAttempts.All(a => a[1].ByRef),
-        "ByRef pFileType filled, VT_BYREF|VT_I2 hint, " +
-        "extension paired");
+    // No library constants => NO guessing: guessed Write
+    // types produced no file and Write(<file.xls>, 4)
+    // killed the IDE (2026-12-16). Bag fallback applies.
+    var found = VendorStateDiscovery.Discover(f1,
+        out var noGuessNotes);
+    Assert(found.Count == 0 &&
+           noGuessNotes.Any(n => n.Contains("not guessing")),
+        "unnamed FileType not guessed, diagnostic says why");
     // Scoring: the tiny text export must never beat a
     // workbook payload, however early it was produced.
     var tinyText = System.Text.Encoding.ASCII.GetBytes(
@@ -1201,13 +1172,15 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
     var enumFound = VendorStateDiscovery.Discover(
         enumLib, enumLib.Classes[0], out _);
     Assert(enumFound.Count == 1 &&
-           enumFound[0].SaveAttempts
-               .Select(a => a[1].IntValue)
-               .SequenceEqual(new long[] { 1, 2, 3 }) &&
+           enumFound[0].SaveAttempts.Count == 1 &&
+           enumFound[0].SaveAttempts[0][1].IntValue == 1 &&
+           enumFound[0].SaveAttempts[0][1].ToObject("x")
+               is short &&
+           enumFound[0].LoadAttempts.Count == 1 &&
+           enumFound[0].LoadAttempts[0][1].ByRef &&
            enumFound[0].SaveAttempts[0][0].Extension ==
                ".vts",
-        "enum FileType values used, workbook first, " +
-        "values above 4 dropped even when named");
+        "only best named workbook constant tried once");
 
     // 2026-12-16 audit: a realistic native .vts (2 KiB,
     // ~20% binary, no OLE magic) scored ~570 — never
@@ -1235,10 +1208,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            !VendorStateScoring.IsStrong(
                Array.Empty<byte>(), "state.vts"),
         "any workbook file is strong, text export is not");
-    Assert(found[0].SaveAttempts.All(a =>
-               a[1].IntValue <= 4 &&
-               a[0].Extension != ".htm"),
-        "no attempt above type 4 / HTML is generated");
+    Assert(enumFound[0].SaveAttempts.All(a =>
+               a[0].Extension == ".vts"),
+        "single named workbook attempt, no HTML/text probe");
 
     // Restore ordering must match the type value at its
     // own index: Save(file, FileType=2, Version=1) used to
@@ -1317,12 +1289,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
     var swapped = VendorStateDiscovery.Discover(
         swappedLib, swappedLib.Classes[0], out _);
     Assert(swapped.Count == 1 &&
-           swapped[0].SaveAttempts.Take(3).Select(a =>
-                   (a[1].IntValue, a[0].Extension))
-               .SequenceEqual(new (long, string?)[]
-               {
-                   (2, ".vts"), (0, ".xls"), (1, ".txt"),
-               }),
+           swapped[0].SaveAttempts.Count == 1 &&
+           swapped[0].SaveAttempts[0][1].IntValue == 2 &&
+           swapped[0].SaveAttempts[0][0].Extension == ".vts",
         "enum extension paired by format name, not value: " +
         string.Join(", ", swapped[0].SaveAttempts.Take(3)
             .Select(a => $"{a[1].IntValue}/{a[0].Extension}")));
@@ -1437,7 +1406,7 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
 
     // Blob wrap/unwrap round-trips payload + restore recipe.
     var state = new VendorStateBlob("Write", "Read", "state.vts",
-        found[0].LoadAttempts, new byte[] { 1, 2, 3, 4 },
+        enumFound[0].LoadAttempts, new byte[] { 1, 2, 3, 4 },
         LoadDispId: 101);
     var blob = OleObjectBlob.WrapVendorState(state);
     var back = OleObjectBlob.UnwrapVendorState(blob)!;
@@ -1537,7 +1506,7 @@ Check("activex: vendor discovery generalization", () =>
         "LoneString",
         new AxMethod("Write", 1, AxType.Long, new[]
         {
-            P("FileType", AxVarType.Short),
+            P("Mode", AxVarType.Short),
             P("Target", AxVarType.String),
         }),
         new AxMethod("Read", 2, AxType.Long, new[]
@@ -1545,7 +1514,7 @@ Check("activex: vendor discovery generalization", () =>
             P("Target", AxVarType.String),
         })));
     Assert(loneString.Count == 1 &&
-           loneString[0].SaveAttempts[0][0].IntValue == 1 &&
+           loneString[0].SaveAttempts[0][0].IntValue == 0 &&
            loneString[0].SaveAttempts[0][1].Kind ==
                VendorArg.FilePathKind &&
            loneString[0].LoadAttempts[0][0].Kind ==
@@ -1560,7 +1529,7 @@ Check("activex: vendor discovery generalization", () =>
         new AxMethod("SaveData", 1, AxType.Boolean, new[]
         {
             P("FileName", AxVarType.Variant),
-            P("Format", AxVarType.Long),
+            P("Mode", AxVarType.Long),
         }),
         new AxMethod("LoadData", 2, AxType.Boolean, new[]
         {
