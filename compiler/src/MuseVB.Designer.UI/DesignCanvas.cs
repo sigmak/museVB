@@ -192,8 +192,17 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             _diagnosticLog += value;
             if (value is not null)
+            {
                 foreach (var line in _ocxLogged.Values)
                     value(line);
+                // Non-deduped lines from the constructor
+                // Rebuild (restore/persist evidence on
+                // reopen) used to vanish before the shell
+                // subscribed — reopen showed no restore
+                // line at all (2026-12-16).
+                foreach (var line in _ocxLogReplay)
+                    value(line);
+            }
         }
         remove => _diagnosticLog -= value;
     }
@@ -213,10 +222,22 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         _diagnosticLog?.Invoke(line);
     }
 
+    // Bounded replay buffer for LogOcx lines emitted before
+    // the shell subscribes (constructor Rebuild on reopen).
+    private readonly List<string> _ocxLogReplay = new();
+
     /// <summary>Non-deduped diagnostic (property-page sync
     /// results: every edit session reports its own outcome).</summary>
-    private void LogOcx(string line) =>
+    private void LogOcx(string line)
+    {
+        if (_diagnosticLog is null)
+        {
+            _ocxLogReplay.Add(line);
+            if (_ocxLogReplay.Count > 200)
+                _ocxLogReplay.RemoveAt(0);
+        }
         _diagnosticLog?.Invoke(line);
+    }
 
     /// <summary>Live-value getter for snapshot/sync: Font as
     /// StdFont values, Picture as image bytes, everything else
@@ -3148,6 +3169,14 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             appliedScalars[name] = signature;
             return true;
         }
+        // Sheet-cell blob carries the workbook content;
+        // FileName/NumSheets scalars applied after it can
+        // re-initialize the workbook and wipe the cells.
+        var sheetCellBlob = includePersistedState &&
+            control.GetProperty("OleObjectBlob") is { } blobProp &&
+            _session.ReadFrxBlob(blobProp) is { } storedBlob &&
+            OleObjectBlob.UnwrapSheetCells(storedBlob)
+                is not null;
         // Persisted state first (VB6 order): OleObjectBlob /
         // property-bag blob, Font blocks, Picture .frx data —
         // the values property-page sync wrote. Text properties
@@ -3301,6 +3330,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             // 0x8000FFFF and dropped the control to a
             // placeholder. Skipping keeps an already-polluted
             // .frm opening hosted.
+            if (sheetCellBlob &&
+                (property.Name.Equals("FileName",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 property.Name.Equals("NumSheets",
+                     StringComparison.OrdinalIgnoreCase)))
+                continue;
             if (OcxPropertySync.IsVolatile(property.Name))
             {
                 LogOcxOnce(
