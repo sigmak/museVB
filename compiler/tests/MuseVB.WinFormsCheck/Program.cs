@@ -1129,8 +1129,11 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
                new byte[256], "state.vts") >
                VendorStateScoring.Score(tinyText, "state.txt"),
         "workbook payload outscores tiny text export");
-    // Library-named values beat guessing: enum-typed
-    // FileType uses the enum members, workbook first.
+    // Exact-token names only: enum-typed FileType uses a
+    // member whose name contains the literal VTS/XLS/XLSX
+    // token. Broad format words are decoys here — Excel,
+    // FormulaOne (value 5, the Write(<file.vts>, 5) hang)
+    // and NativeWorkbook must never be chosen.
     var enumLib = new AxTypeLibrary("TTF160",
         CoClasses: new[]
         {
@@ -1164,9 +1167,11 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
             {
                 new AxEnumMember("F1FileTabbedText", 3),
                 new AxEnumMember("F1FileExcel", 2),
-                new AxEnumMember("F1FileFormulaOne", 1),
-                new AxEnumMember("F1FileHTML", 5),
-                new AxEnumMember("F1FileNativeWorkbook", 6),
+                new AxEnumMember("F1FileFormulaOne", 5),
+                new AxEnumMember("F1FileHTML", 6),
+                new AxEnumMember("F1FileNativeWorkbook", 7),
+                new AxEnumMember("F1FileXLS", 8),
+                new AxEnumMember("F1FileVTS", 1),
             }),
         });
     var enumFound = VendorStateDiscovery.Discover(
@@ -1180,7 +1185,8 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            enumFound[0].LoadAttempts[0][1].ByRef &&
            enumFound[0].SaveAttempts[0][0].Extension ==
                ".vts",
-        "only best named workbook constant tried once");
+        "only exact VTS-token constant tried once, " +
+        "broad names (Excel/FormulaOne=5/Workbook) ignored");
 
     // 2026-12-16 audit: a realistic native .vts (2 KiB,
     // ~20% binary, no OLE magic) scored ~570 — never
@@ -1210,7 +1216,101 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
         "any workbook file is strong, text export is not");
     Assert(enumFound[0].SaveAttempts.All(a =>
                a[0].Extension == ".vts"),
-        "single named workbook attempt, no HTML/text probe");
+        "single exact-token attempt, no HTML/text probe");
+
+    // Broad format words alone reject the pair: a library
+    // naming only Excel/FormulaOne/NativeWorkbook/HTML
+    // values (the F1Book shape that hung on value 5) gets
+    // NO vendor attempt; the property bag fallback applies
+    // and the diagnostic names the exact-token rule.
+    var broadLib = new AxTypeLibrary("TTF160",
+        CoClasses: enumLib.Classes,
+        Enums: new[]
+        {
+            new AxEnum("F1FileType", new[]
+            {
+                new AxEnumMember("F1FileExcel", 2),
+                new AxEnumMember("F1FileFormulaOne", 5),
+                new AxEnumMember("F1FileNativeWorkbook", 7),
+                new AxEnumMember("F1FileHTML", 6),
+            }),
+        });
+    var broadFound = VendorStateDiscovery.Discover(
+        broadLib, broadLib.Classes[0], out var broadNotes);
+    Assert(broadFound.Count == 0 &&
+           broadNotes.Any(n => n.Contains("exact") &&
+               n.Contains("VTS/XLS/XLSX")),
+        "broad format names alone: no vendor attempt, " +
+        "diagnostic says exact-token rule: " +
+        string.Join(" | ", broadNotes));
+
+    // A bare type-library default is an unnamed value: it
+    // is accepted only when an exact-token constant
+    // carries that same value.
+    AxTypeLibrary DefaultLib(int defaultValue) =>
+        new("Defaults",
+            CoClasses: new[]
+            {
+                new AxCoClass("Grid", Guid.NewGuid(),
+                    Methods: new[]
+                    {
+                        new AxMethod("Write", 100,
+                            AxType.Long, new[]
+                            {
+                                new AxParameter("FileName",
+                                    AxType.String),
+                                new AxParameter("FileType",
+                                    new AxType(
+                                        AxVarType.Short,
+                                        EnumName:
+                                            "GridFileType"),
+                                    Optional: true,
+                                    DefaultValue:
+                                        defaultValue,
+                                    HasDefault: true),
+                            }),
+                        new AxMethod("Read", 101,
+                            AxType.Long, new[]
+                            {
+                                new AxParameter("FileName",
+                                    AxType.String),
+                                new AxParameter("FileType",
+                                    new AxType(
+                                        AxVarType.Short,
+                                        EnumName:
+                                            "GridFileType"),
+                                    Optional: true,
+                                    DefaultValue:
+                                        defaultValue,
+                                    HasDefault: true),
+                            }),
+                    }),
+            },
+            Enums: new[]
+            {
+                new AxEnum("GridFileType", new[]
+                {
+                    new AxEnumMember("GridFileVTS", 1),
+                    new AxEnumMember("GridFileWorkbook", 5),
+                }),
+            });
+    var defaultOkLib = DefaultLib(1);
+    var defaultOk = VendorStateDiscovery.Discover(
+        defaultOkLib, defaultOkLib.Classes[0], out _);
+    Assert(defaultOk.Count == 1 &&
+           defaultOk[0].SaveAttempts[0][1].IntValue == 1 &&
+           defaultOk[0].SaveAttempts[0][0].Extension ==
+               ".vts",
+        "default matching exact VTS constant accepted");
+    var defaultBadLib = DefaultLib(5);
+    var defaultBad = VendorStateDiscovery.Discover(
+        defaultBadLib, defaultBadLib.Classes[0],
+        out var defaultBadNotes);
+    Assert(defaultBad.Count == 0 &&
+           defaultBadNotes.Any(n =>
+               n.Contains("VTS/XLS/XLSX")),
+        "bare default 5 (broad Workbook name only) " +
+        "rejected, no vendor attempt");
 
     // Restore ordering must match the type value at its
     // own index: Save(file, FileType=2, Version=1) used to
@@ -1248,9 +1348,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
         "unrelated int parameter");
 
     // Enum values differing from F1Book's: extension pairs
-    // by format NAME, not by number (0=Excel, 1=Text,
-    // 2=Native must not write text as .vts / native as
-    // .xls).
+    // by the exact token in the NAME, not by number
+    // (0=XLS, 1=Text, 2=VTS must not write .vts for the
+    // XLS value or .xls for the VTS value).
     var swappedLib = new AxTypeLibrary("Swapped",
         CoClasses: new[]
         {
@@ -1281,9 +1381,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
         {
             new AxEnum("GridFileType", new[]
             {
-                new AxEnumMember("GridFileExcel", 0),
+                new AxEnumMember("GridFileXLS", 0),
                 new AxEnumMember("GridFileText", 1),
-                new AxEnumMember("GridFileNative", 2),
+                new AxEnumMember("GridFileVTS", 2),
             }),
         });
     var swapped = VendorStateDiscovery.Discover(
@@ -1292,7 +1392,7 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            swapped[0].SaveAttempts.Count == 1 &&
            swapped[0].SaveAttempts[0][1].IntValue == 2 &&
            swapped[0].SaveAttempts[0][0].Extension == ".vts",
-        "enum extension paired by format name, not value: " +
+        "enum extension paired by exact token, not value: " +
         string.Join(", ", swapped[0].SaveAttempts.Take(3)
             .Select(a => $"{a[1].IntValue}/{a[0].Extension}")));
 
