@@ -60,22 +60,27 @@ namespace MuseVB.Compiler.ActiveX;
 // a required value could make a lossy save "succeed" and
 // preempt the property bag.
 //
-// FileType/extension pairing (2026-12-16, user log): F1Book
-// Write(<extensionless>, 1) and Write(..., 2) produced NO
-// file, Write(..., 3) produced an 8-22 byte file — the
-// tabbed-text format, current sheet only — and restoring
-// it put sheet2's input into sheet1. Formula One's formats
-// are .vts (native workbook), .xls (Excel), .txt (tabbed
-// text, then values-only), .htm (HTML, then data-only);
-// the control apparently refuses (silently) when the
-// filename extension does not match the FileType. So a
-// guessed Type/Format parameter now varies TOGETHER with
-// the temp filename extension: only 1/.vts, 2/.xls,
-// 3/.txt and 4/.txt, in that order, and the host stops
-// at the first file produced. Values above 4 are never
-// guessed or taken from library names: the next Formula
-// One formats are HTML exports, and Write(<file.vts>, 5)
-// killed the IDE on Windows (2026-12-16 breadcrumb).
+// FileType/extension pairing (2026-12-16, user logs):
+// F1Book Write(<extensionless>, 1) and Write(..., 2)
+// produced NO file, Write(..., 3) produced an 8-22 byte
+// current-sheet text file, guessed Write(<file.xls>, 4)
+// killed the IDE, and then a type-library-NAMED constant
+// with value 5, paired as Write(<file.vts>, 5), hung it.
+// Broad format words in a constant name (Excel,
+// FormulaOne, Native, Workbook) therefore proved NOT to
+// be evidence that the value is a safe workbook format:
+// the name we classified as workbook was not one, or the
+// pairing was wrong, and either way the in-process call
+// never returned. A Type/Format parameter is now attempted
+// only when a type-library constant/enum member name
+// contains the exact extension token VTS, XLS or XLSX
+// (F1FileVTS, F1FileXLS, ...), paired with that extension,
+// one attempt only. No exact-token constant (including a
+// bare type-library default value with no exact-token name
+// for it) rejects the vendor pair and the property bag
+// fallback applies. Pairs with no Type/Format parameter
+// (fpSpread SaveToFile(FileName, DataOnly)) are unaffected:
+// no format value is invented for them.
 // ---------------------------------------------------------------------
 
 public static class VendorStateDiscovery
@@ -231,12 +236,15 @@ public static class VendorStateDiscovery
 
     /// <summary>Argument attempts for one save/load method, or
     /// null when the signature is not safely callable with
-    /// fill-in values. Attempts vary only parameters with no
-    /// type-library default whose value we must guess (a
-    /// FileType/Format enum: 1, 2, 3, 4 only — F1Book's
-    /// native format first; an optional object/array filled Nothing/
-    /// empty, then omitted); capped so a pathological
-    /// signature cannot fan out.</summary>
+    /// fill-in values. A FileType/Format value is never
+    /// guessed: it must come from a constant/enum member
+    /// whose name contains the exact VTS/XLS/XLSX token
+    /// (a type-library default counts only when an
+    /// exact-token name carries that same value), and only
+    /// that one value is attempted. Other attempts vary an
+    /// optional object/array fill (Nothing/empty, then
+    /// omitted); capped so a pathological signature cannot
+    /// fan out.</summary>
     internal static IReadOnlyList<IReadOnlyList<VendorArg>>?
         Attempts(AxMethod method) => Attempts(method, out _);
 
@@ -273,7 +281,7 @@ public static class VendorStateDiscovery
         // Per-parameter candidate values; first attempt =
         // first value of every parameter.
         var choices = new List<IReadOnlyList<VendorArg>>();
-        var guessedTypeIndex = -1;
+        var typeValueIndex = -1;
         for (var i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
@@ -304,28 +312,33 @@ public static class VendorStateDiscovery
                 choices.Add(unfillable);
                 continue;
             }
-            if (p.HasDefault && p.DefaultValue is not null)
+            // A numeric Type/Format parameter is checked
+            // BEFORE its type-library default is trusted:
+            // a bare default is just another unnamed value,
+            // and unnamed/broadly-named Write values are
+            // exactly what killed/hung the IDE. TypeChoices
+            // accepts the default only when an exact
+            // VTS/XLS/XLSX-token constant carries it.
+            var isTypeValue = IsNumericTypeParameter(p);
+            if (isTypeValue) typeValueIndex = i;
+            if (!isTypeValue &&
+                p.HasDefault && p.DefaultValue is not null)
             {
                 choices.Add(new[] { FromDefault(p) });
                 continue;
             }
-            if (IsTypeParameter(p.Name) &&
-                p.Type.Kind is not (AxVarType.Boolean or
-                    AxVarType.String or AxVarType.Single or
-                    AxVarType.Double or AxVarType.Date or
-                    AxVarType.Currency or AxVarType.Decimal or
-                    AxVarType.Null))
-                guessedTypeIndex = i;
             var fills = FillChoices(p, library);
             if (fills.Count == 0)
             {
                 rejection = $"parameter '{p.Name}' is a " +
-                    "Type/Format value with no type-library-" +
-                    "named workbook constant; not guessing " +
-                    "values (guessed Write types produced no " +
-                    "file and Write(<file.xls>, 4) killed " +
-                    "the IDE, 2026-12-16) — property bag " +
-                    "fallback applies";
+                    "Type/Format value with no type-library " +
+                    "constant whose name contains the exact " +
+                    "VTS/XLS/XLSX token; not guessing values " +
+                    "and not trusting broad format names " +
+                    "(guessed Write(<file.xls>, 4) killed " +
+                    "the IDE and a broadly-named Write" +
+                    "(<file.vts>, 5) hung it, 2026-12-16) " +
+                    "— property bag fallback applies";
                 return null;
             }
             choices.Add(fills);
@@ -347,18 +360,17 @@ public static class VendorStateDiscovery
         }
         List<VendorArg> Base() =>
             choices.Select(c => c[0]).ToList();
-        if (guessedTypeIndex >= 0)
+        if (typeValueIndex >= 0)
         {
-            // Type value and filename extension vary
-            // together (F1Book silently writes nothing on a
-            // mismatch), workbook pairings first. The host
-            // stops at the first file produced, so text
-            // pairings are reached only when neither
-            // workbook pairing wrote anything.
-            foreach (var choice in choices[guessedTypeIndex])
+            // The single exact-token type value pairs with
+            // its token's filename extension (F1Book
+            // silently writes nothing on a mismatch, and
+            // mismatched/guessed pairings killed/hung the
+            // IDE — there is no second pairing to try).
+            foreach (var choice in choices[typeValueIndex])
             {
                 var attempt = Base();
-                attempt[guessedTypeIndex] = choice;
+                attempt[typeValueIndex] = choice;
                 attempt[fileIndex] = attempt[fileIndex]
                     .WithExtension(ExtensionForChoice(choice));
                 AddAttempt(attempt);
@@ -371,16 +383,16 @@ public static class VendorStateDiscovery
         for (var i = 0; i < choices.Count &&
                         attempts.Count < 24; i++)
         {
-            if (i == guessedTypeIndex) continue;
+            if (i == typeValueIndex) continue;
             for (var j = 1; j < choices[i].Count &&
                             attempts.Count < 24; j++)
             {
                 var attempt = Base();
                 attempt[i] = choices[i][j];
-                if (guessedTypeIndex >= 0)
+                if (typeValueIndex >= 0)
                     attempt[fileIndex] = attempt[fileIndex]
                         .WithExtension(ExtensionForChoice(
-                            attempt[guessedTypeIndex]));
+                            attempt[typeValueIndex]));
                 AddAttempt(attempt);
             }
         }
@@ -487,12 +499,13 @@ public static class VendorStateDiscovery
             ? (int)element.Kind
             : (int)AxVarType.Variant;
 
-    /// <summary>Fill choices for an ordinary scalar parameter
-    /// with no type-library default. Type/Format-named
-    /// numerics are guessed (1, 0, 2, 3); everything else
-    /// gets its zero value in its own VARTYPE so the host
-    /// marshals the exact shape (Date/Currency/Decimal as
-    /// real zero, Null as Nothing/VT_NULL).</summary>
+    /// <summary>Fill choices for an ordinary scalar parameter.
+    /// Numeric Type/Format parameters go through the
+    /// exact-token constant check (TypeChoices, empty =
+    /// reject the pair); everything else gets its zero
+    /// value in its own VARTYPE so the host marshals the
+    /// exact shape (Date/Currency/Decimal as real zero,
+    /// Null as Nothing/VT_NULL).</summary>
     private static IReadOnlyList<VendorArg> FillChoices(
         AxParameter p, AxTypeLibrary? library = null) =>
         p.Type.Kind switch
@@ -509,7 +522,7 @@ public static class VendorStateDiscovery
         AxVarType.Null => new[]
             { VendorArg.Nothing((int)AxVarType.Null,
                 p.Type.ByRef) },
-        _ when IsTypeParameter(p.Name) =>
+        _ when IsNumericTypeParameter(p) =>
             TypeChoices(p, library),
         _ => new[]
             { VendorArg.Int(0, (int)p.Type.Kind,
@@ -573,152 +586,186 @@ public static class VendorStateDiscovery
             when (ex is FormatException or InvalidCastException
                       or OverflowException)
         {
-            return FillChoices(p)[0];
+            var fills = FillChoices(p);
+            return fills.Count > 0 ? fills[0]
+                : VendorArg.Int(0, (int)p.Type.Kind,
+                    p.Type.ByRef);
         }
     }
 
 
-    /// <summary>Filename extension paired with a guessed
-    /// Type/Format value. Formula One's format order
-    /// (.vts native workbook, .xls Excel, .txt tabbed text,
-    /// .txt values-only, .htm HTML, .htm data-only) is the
-    /// only documented mapping we have; values beyond it
-    /// alternate the two workbook extensions. This is a
-    /// pairing guess, not a claim about any one control:
-    /// cross pairings and result scoring cover a swapped
-    /// or different mapping.</summary>
-    internal static string ExtensionForTypeValue(long value) =>
-        value switch
-        {
-            1 => ".vts",
-            2 => ".xls",
-            3 or 4 => ".txt",
-            5 or 6 => ".htm",
-            _ => value % 2 == 1 ? ".vts" : ".xls",
-        };
-
-    /// <summary>Values for a guessed Type/Format parameter.
-    /// The type library's own names win: an enum-typed
-    /// parameter's members, or FileType/FileFormat
-    /// constants, ordered workbook-first by name. Otherwise
-    /// a wider guess range than the original 1/0/2/3 —
-    /// F1Book's workbook formats produced no file at all
-    /// extensionless, so the range was never actually
-    /// probed — ordered so workbook-shaped values (and
-    /// their extensions) are tried before text/HTML ones.
-    /// 0 last: F1Book rejects it outright.</summary>
     /// <summary>Extension paired with one type choice: the
-    /// extension the library's own format NAME implies
-    /// (carried in the int arg's otherwise-unused TextValue
-    /// by TypeChoices), else the numeric guess. Pairing by
-    /// number alone (2026-12-16 audit) misnamed every
-    /// attempt for a control whose enum values differ from
-    /// F1Book's (0=Excel, 1=Text, 2=Native would write the
-    /// text export as .vts) — and a control that refuses
-    /// extension/type mismatches, the exact F1Book
-    /// behavior, would then produce no file on any
-    /// attempt despite the library naming the formats.</summary>
-    private static string ExtensionForChoice(VendorArg choice) =>
-        !string.IsNullOrEmpty(choice.TextValue)
-            ? choice.TextValue
-            : ExtensionForTypeValue(choice.IntValue);
+    /// exact extension token in the constant's own name,
+    /// carried in the int arg's otherwise-unused TextValue
+    /// by TypeChoices. There is deliberately NO numeric
+    /// fallback pairing: pairing by value (1=.vts, 2=.xls,
+    /// ...) is the guess that produced no file, then a
+    /// text file, then a dead IDE. A choice without an
+    /// exact-token extension does not exist by construction;
+    /// if one ever appears, the temp path stays
+    /// extensionless rather than inventing a pairing.</summary>
+    private static string? ExtensionForChoice(
+        VendorArg choice) =>
+        string.IsNullOrEmpty(choice.TextValue)
+            ? null : choice.TextValue;
 
-    /// <summary>Extension a format name plainly implies, or
-    /// null when the name says nothing usable (the numeric
-    /// pairing then applies).</summary>
+    /// <summary>Extension a constant name EXACTLY names, or
+    /// null. Only the literal tokens VTS, XLS and XLSX count,
+    /// as a whole name segment (F1FileVTS, F1FileVts,
+    /// file_xls, XLSFile, F1FileXLSX). Broad format words
+    /// do NOT count — Excel, FormulaOne, Native and
+    /// Workbook all return null: a broadly-named constant
+    /// with value 5 was classified as a workbook, paired
+    /// Write(<file.vts>, 5), and hung the IDE on Windows
+    /// (2026-12-16). Substrings inside a longer segment do
+    /// not count either (VTS1, MyXlsFormat): the token must
+    /// be the segment, so the library is plainly naming
+    /// the file extension itself.</summary>
     internal static string? ExtensionForFormatName(string name)
     {
-        var n = name.ToLowerInvariant();
-        if (n.Contains("xlsx")) return ".xlsx";
-        if (n.Contains("excel") || n.Contains("xls"))
-            return ".xls";
-        if (n.Contains("html") || n.Contains("htm"))
-            return ".htm";
-        if (n.Contains("csv")) return ".csv";
-        if (n.Contains("text") || n.Contains("txt") ||
-            n.Contains("tab")) return ".txt";
-        if (n.Contains("vts") || n.Contains("formulaone") ||
-            n.Contains("formula_one") || n.Contains("native") ||
-            n.Contains("workbook")) return ".vts";
+        foreach (var token in NameTokens(name))
+        {
+            if (token.Equals("xlsx",
+                    StringComparison.OrdinalIgnoreCase))
+                return ".xlsx";
+            if (token.Equals("xls",
+                    StringComparison.OrdinalIgnoreCase))
+                return ".xls";
+            if (token.Equals("vts",
+                    StringComparison.OrdinalIgnoreCase))
+                return ".vts";
+        }
         return null;
     }
 
+    /// <summary>Name segments split on non-alphanumerics and
+    /// camelCase/acronym boundaries: F1FileVTS -> F1, File,
+    /// VTS; XLSFile -> XLS, File; F1FileVts -> F1, File,
+    /// Vts; file_xls -> file, xls.</summary>
+    private static IEnumerable<string> NameTokens(string name)
+    {
+        var start = -1;
+        for (var i = 0; i <= name.Length; i++)
+        {
+            var boundary = i == name.Length ||
+                !char.IsLetterOrDigit(name[i]) ||
+                (start >= 0 && i > start &&
+                 ((char.IsLower(name[i - 1]) ||
+                   char.IsDigit(name[i - 1])) &&
+                  char.IsUpper(name[i]) ||
+                  char.IsUpper(name[i - 1]) &&
+                  char.IsUpper(name[i]) &&
+                  i + 1 < name.Length &&
+                  char.IsLower(name[i + 1])));
+            if (!boundary)
+            {
+                if (start < 0) start = i;
+                continue;
+            }
+            if (start >= 0 && i > start)
+                yield return name[start..i];
+            start = i < name.Length &&
+                    char.IsLetterOrDigit(name[i]) ? i : -1;
+        }
+    }
+
+    /// <summary>The one safe value for a numeric Type/Format
+    /// parameter, or empty (reject the pair). The value must
+    /// come from a type-library constant/enum member whose
+    /// NAME contains the exact VTS/XLS/XLSX token; the best
+    /// such constant (native VTS first, then XLSX, then
+    /// XLS) is the single attempt, paired with the token's
+    /// extension. When the parameter carries a type-library
+    /// default, the default is accepted only if an
+    /// exact-token constant carries that same value — a
+    /// bare default is an unnamed value, and unnamed or
+    /// broadly-named Write values killed/hung the IDE
+    /// (2026-12-16). No probing sequence ever runs: if the
+    /// one attempt writes nothing, capture falls back to
+    /// the property bag.</summary>
     private static IReadOnlyList<VendorArg> TypeChoices(
         AxParameter p, AxTypeLibrary? library)
     {
-        VendorArg Arg(long v, string? name = null) =>
-            VendorArg.Int(v, (int)p.Type.Kind, p.Type.ByRef)
-                with
-            {
-                TextValue = name is null
-                    ? null
-                    : ExtensionForFormatName(name),
-            };
-        if (library is not null)
+        if (library is null) return Array.Empty<VendorArg>();
+        var named = new List<(string Name, long Value)>();
+        if (library.FindEnum(p.Type.EnumName) is { } enumDef)
+            named.AddRange(enumDef.MemberList.Select(m =>
+                (m.Name, (long)m.Value)));
+        else
+            // Non-enum constants must also be file-related
+            // by name/owner: an unrelated exact-token
+            // constant elsewhere in the library is not
+            // evidence about this parameter's format.
+            named.AddRange(library.AllConstants
+                .Where(c => c.Value is int or long or short
+                    or byte &&
+                    ExtensionForFormatName(c.Name)
+                        is not null &&
+                    (c.Name.Contains("File",
+                         StringComparison
+                             .OrdinalIgnoreCase) ||
+                     (c.OwnerName?.Contains("File",
+                          StringComparison
+                              .OrdinalIgnoreCase)
+                      ?? false)))
+                .Select(c => (c.Name,
+                    Convert.ToInt64(c.Value))));
+        var exact = named
+            .Where(n => ExtensionForFormatName(n.Name)
+                is not null)
+            .GroupBy(n => n.Value)
+            .Select(g => g.OrderBy(n =>
+                FormatNameScore(n.Name)).First())
+            .OrderBy(n => FormatNameScore(n.Name))
+            .ToList();
+        if (exact.Count == 0) return Array.Empty<VendorArg>();
+        (string Name, long Value) chosen;
+        if (p.HasDefault && p.DefaultValue is not null)
         {
-            var named = new List<(string Name, long Value)>();
-            if (library.FindEnum(p.Type.EnumName) is { } enumDef)
-                named.AddRange(enumDef.MemberList.Select(m =>
-                    (m.Name, (long)m.Value)));
-            else
-                named.AddRange(library.AllConstants
-                    .Where(c => c.Value is int or long or short
-                        or byte &&
-                        (c.Name.Contains("FileType",
-                             StringComparison.OrdinalIgnoreCase) ||
-                         c.Name.Contains("FileFormat",
-                             StringComparison.OrdinalIgnoreCase) ||
-                         (c.OwnerName?.Contains("FileType",
-                              StringComparison.OrdinalIgnoreCase)
-                          ?? false) ||
-                         (c.OwnerName?.Contains("FileFormat",
-                              StringComparison.OrdinalIgnoreCase)
-                          ?? false) ||
-                         // F1Book-style F1File* constants.
-                         c.Name.Contains("File",
-                             StringComparison.OrdinalIgnoreCase) &&
-                         ExtensionForFormatName(c.Name) is
-                             ".vts" or ".xls" or ".xlsx"))
-                    .Select(c => (c.Name,
-                        Convert.ToInt64(c.Value))));
-            // ONLY the best type-library-named WORKBOOK
-            // constant, with the extension its name implies.
-            // No numeric guessing and no probing sequence:
-            // guessed F1Book Write types 1-3 produced no
-            // file and the next guess, Write(<file.xls>, 4),
-            // killed the IDE (2026-12-16). One named attempt;
-            // if it writes nothing, capture falls back to
-            // the property bag instead of probing further
-            // values in-process. Text/HTML/CSV named values
-            // are one-way exports, never state.
-            var workbook = named
-                .Where(n => ExtensionForFormatName(n.Name) is
-                    ".vts" or ".xls" or ".xlsx")
-                .GroupBy(n => n.Value)
-                .Select(g => g.First())
-                .OrderBy(n => FormatNameScore(n.Name))
-                .Select(n => Arg(n.Value, n.Name))
-                .Take(1)
-                .ToList();
-            if (workbook.Count > 0) return workbook;
+            long defaultValue;
+            try
+            {
+                defaultValue = Convert.ToInt64(p.DefaultValue,
+                    System.Globalization.CultureInfo
+                        .InvariantCulture);
+            }
+            catch (Exception ex)
+                when (ex is FormatException
+                          or InvalidCastException
+                          or OverflowException)
+            {
+                return Array.Empty<VendorArg>();
+            }
+            var match = exact.FirstOrDefault(n =>
+                n.Value == defaultValue);
+            if (match.Name is null)
+                return Array.Empty<VendorArg>();
+            chosen = match;
         }
-        return Array.Empty<VendorArg>();
+        else
+            chosen = exact[0];
+        return new[]
+        {
+            VendorArg.Int(chosen.Value, (int)p.Type.Kind,
+                    p.Type.ByRef)
+                with
+                {
+                    TextValue =
+                        ExtensionForFormatName(chosen.Name),
+                },
+        };
     }
 
-    /// <summary>Workbook formats before text/HTML ones when
-    /// ordering named format values.</summary>
-    private static int FormatNameScore(string name)
-    {
-        var n = name.ToLowerInvariant();
-        if (n.Contains("vts") || n.Contains("formulaone") ||
-            n.Contains("formula_one") || n.Contains("native") ||
-            n.Contains("workbook")) return 0;
-        if (n.Contains("excel") || n.Contains("xls")) return 1;
-        if (n.Contains("text") || n.Contains("txt") ||
-            n.Contains("tab")) return 3;
-        if (n.Contains("html") || n.Contains("htm")) return 4;
-        return 2;
-    }
+    /// <summary>Native format before Excel formats when
+    /// ordering exact-token constants.</summary>
+    private static int FormatNameScore(string name) =>
+        ExtensionForFormatName(name) switch
+        {
+            ".vts" => 0,
+            ".xlsx" => 1,
+            ".xls" => 2,
+            _ => 3,
+        };
 
     private static bool IsFilePathParameter(string name) =>
         // "Profile" contains "file" but is not a filename.
@@ -733,4 +780,17 @@ public static class VendorStateDiscovery
     private static bool IsTypeParameter(string name) =>
         name.Contains("type", StringComparison.OrdinalIgnoreCase) ||
         name.Contains("format", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Type/Format-named parameter carrying an
+    /// integer (or Variant) format value — the shape whose
+    /// value must be exact-token-named, never guessed and
+    /// never taken from a bare default. Boolean/String/real
+    /// Type-named parameters are ordinary fills.</summary>
+    private static bool IsNumericTypeParameter(AxParameter p) =>
+        IsTypeParameter(p.Name) &&
+        p.Type.Kind is not (AxVarType.Boolean or
+            AxVarType.String or AxVarType.Single or
+            AxVarType.Double or AxVarType.Date or
+            AxVarType.Currency or AxVarType.Decimal or
+            AxVarType.Null);
 }
