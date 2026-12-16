@@ -134,6 +134,20 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     // later undo/redo to the same bytes still reloads.
     private readonly Dictionary<VbAxHost, string>
         _ocxCapturedBlobFingerprint = new();
+    // Last scalar/Font values applied to each live host
+    // (name -> signature). On a preserved-host rebuild
+    // where the blob is NOT reloaded, only scalars whose
+    // model value changed since last apply are re-set
+    // (2026-12-16 audit): re-applying every .frm scalar
+    // unconditionally let a stale context value clobber
+    // live state the exit sync had not updated in the
+    // model — e.g. Sheet=1 in the .frm flipping the user
+    // back from sheet2 right after internal-edit exit,
+    // with the next save capture then persisting the
+    // clobbered workbook. Inspector edits still reach the
+    // host: they change the model value, hence signature.
+    private readonly Dictionary<VbAxHost,
+        Dictionary<string, string>> _ocxAppliedScalars = new();
     private readonly Dictionary<FrmControl, bool>
         _ocxReloadPersisted = new();
     private OcxPropertySnapshot? _internalEditSnapshot;
@@ -255,6 +269,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
         VbAxHost host, string phase)
     {
+        // Only the LATEST capture may claim "captured from
+        // this live host" at the next rebuild: a fingerprint
+        // left over from an earlier capture (identical-to-
+        // stored, failed, or never consumed because no
+        // rebuild followed) would wrongly skip a later
+        // undo/redo reload landing on those bytes, while
+        // the live host holds different state (2026-12-16
+        // audit). Clear first; success paths re-record.
+        _ocxCapturedBlobFingerprint.Remove(host);
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}) starting (vendor save-to-file, then " +
@@ -361,6 +384,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     ") — that state survives in-session " +
                     "in the live host but may not survive " +
                     "save/reopen; stream Save not called");
+                // Record the captured fingerprint like the
+                // vendor/complete-bag paths (2026-12-16
+                // audit): without it the sync's rebuild saw
+                // "stored changed under it" and re-applied
+                // this incomplete bag over the live host,
+                // clobbering exactly the dropped-object
+                // state the log says survives in-session.
+                _ocxCapturedBlobFingerprint[host] =
+                    OleObjectBlob.Fingerprint(bag);
                 return bag;
             default:
                 LogOcx(
@@ -470,7 +502,14 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 property => ReadLiveOcxValue(host, property),
                 () => CaptureLiveOcxBlob(control, host, phase),
                 snapshot);
-            if (result.BlobChanged)
+            // Pending only when persistence is unproven:
+            // a changed blob was written, an identical
+            // capture (BlobInSync) proves the stored blob
+            // already equals live state. Treating identical
+            // as unproven kept the control pending forever,
+            // so every Save All re-ran the full scored
+            // vendor capture (2026-12-16 audit).
+            if (result.BlobChanged || result.BlobInSync)
                 _ocxCapturePending.Remove(control);
             else
                 _ocxCapturePending.Add(control);
@@ -507,6 +546,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         catch (Exception ex)
             when (ex is not OutOfMemoryException)
         {
+            // Live state is uncaptured: Save All must retry.
+            _ocxCapturePending.Add(control);
             LogOcx(
                 $"ActiveX: {control.Name} read-back sync " +
                 $"failed: {ex.Message.Split('\n')[0]}");
@@ -556,8 +597,16 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     control,
                     () => CaptureLiveOcxBlob(control, host,
                         "save"));
-                if (result.BlobChanged)
+                if (result.BlobChanged || result.BlobInSync)
                     _ocxCapturePending.Remove(control);
+                else
+                    // Failed/no-state capture of a liveDirty-
+                    // only control: stay pending so the next
+                    // Save All retries (session Save clears
+                    // liveDirty unconditionally; without
+                    // pending the edit was never recaptured
+                    // and was lost on close/reopen).
+                    _ocxCapturePending.Add(control);
                 _ocxHostBlobFingerprint[host] =
                     StoredBlobFingerprint(control);
                 LogOcx(
@@ -572,6 +621,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             catch (Exception ex)
                 when (ex is not OutOfMemoryException)
             {
+                _ocxCapturePending.Add(control);
                 LogOcx(
                     $"ActiveX: {control.Name} save capture " +
                     $"failed: {ex.GetType().Name}: " +
@@ -2415,6 +2465,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             {
                 _preservedOcxHosts.Remove(control);
                 _ocxHostBlobFingerprint.Remove(host);
+                _ocxCapturedBlobFingerprint.Remove(host);
+                _ocxAppliedScalars.Remove(host);
                 host.Dispose();
             }
         DrawAdornments();
@@ -2724,8 +2776,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 _ocxCapturedBlobFingerprint.TryGetValue(
                     preserved, out var captured) &&
                 captured == stored;
-            if (capturedFromLive)
-                _ocxCapturedBlobFingerprint.Remove(preserved);
+            // Consume unconditionally: the fingerprint is
+            // only valid for the first rebuild after its
+            // capture. Keeping a non-matching entry let a
+            // later undo/redo landing on those exact bytes
+            // skip its reload while the live host held the
+            // pre-undo state (2026-12-16 audit) — e.g. an
+            // identical save capture (no rebuild followed),
+            // then undo, then redo.
+            _ocxCapturedBlobFingerprint.Remove(preserved);
             var reload = !capturedFromLive &&
                          (!_ocxHostBlobFingerprint.TryGetValue(
                               preserved, out var known) ||
@@ -2899,6 +2958,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         _preservedOcxHosts.Remove(control);
         _reusedOcxHosts.Remove(host);
         _ocxHostBlobFingerprint.Remove(host);
+        _ocxCapturedBlobFingerprint.Remove(host);
+        _ocxAppliedScalars.Remove(host);
         host.Dispose();
     }
 
@@ -2915,6 +2976,30 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // host's queue flush).
         using var suppressed = host.SuppressOcxPropertyNotify();
         if (_session.ActiveXInfoFor(control) is not { } model) return;
+        // Preserved host, blob not reloaded: the live state
+        // is authoritative, so re-set only scalars whose
+        // model value changed since last apply (inspector
+        // edit, sync write-back, undo). Re-applying every
+        // .frm scalar let stale context values (Sheet=1)
+        // clobber internal-edit state the sync had not
+        // written back to the model (2026-12-16 audit).
+        // New host / blob reload (includePersistedState)
+        // applies everything, VB6 order.
+        if (!_ocxAppliedScalars.TryGetValue(host,
+                out var appliedScalars))
+            _ocxAppliedScalars[host] =
+                appliedScalars = new Dictionary<string, string>(
+                    StringComparer.OrdinalIgnoreCase);
+        bool ShouldApplyScalar(string name, string signature)
+        {
+            if (!includePersistedState &&
+                appliedScalars.TryGetValue(name,
+                    out var previous) &&
+                previous == signature)
+                return false;
+            appliedScalars[name] = signature;
+            return true;
+        }
         // Persisted state first (VB6 order): OleObjectBlob /
         // property-bag blob, Font blocks, Picture .frx data —
         // the values property-page sync wrote. Text properties
@@ -2928,9 +3013,20 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 {
                     var descriptor = model.CoClass
                         .FindProperty(property.Name);
-                    if (descriptor?.Type.IsFont == true ||
-                        property.Name.Equals("Font",
-                            StringComparison.OrdinalIgnoreCase))
+                    if ((descriptor?.Type.IsFont == true ||
+                         property.Name.Equals("Font",
+                             StringComparison.OrdinalIgnoreCase)) &&
+                        ShouldApplyScalar(
+                            "FontBlock:" + property.Name,
+                            string.Join("|",
+                                property.GetSubString("Name"),
+                                property.GetSubNumber("Size"),
+                                property.GetSubNumber("Bold"),
+                                property.GetSubNumber("Weight"),
+                                property.GetSubNumber("Italic"),
+                                property.GetSubNumber("Underline"),
+                                property.GetSubNumber(
+                                    "Strikethrough"))))
                         host.SetOcxFontProperty(property.Name,
                             property.GetSubString("Name") ??
                                 "MS Sans Serif",
@@ -3087,11 +3183,20 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     // Caption/MousePointer try-forward here.
                     if (property.Name.Equals("Caption",
                             StringComparison.OrdinalIgnoreCase))
-                        host.Caption =
+                    {
+                        var caption =
                             control.GetString("Caption") ?? "";
+                        if (ShouldApplyScalar("Caption", caption))
+                            host.Caption = caption;
+                    }
                     else if (property.Name.Equals("MousePointer",
                                  StringComparison.OrdinalIgnoreCase) &&
-                             control.GetInt("MousePointer") is { } mp)
+                             control.GetInt("MousePointer") is { } mp &&
+                             ShouldApplyScalar("MousePointer",
+                                 mp.ToString(
+                                     System.Globalization
+                                         .CultureInfo
+                                         .InvariantCulture)))
                         host.MousePointer = mp;
                     continue;
             }
@@ -3105,6 +3210,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 _ => null,
             };
             if (value is null) continue;
+            if (!ShouldApplyScalar(property.Name,
+                    value.GetType().Name + ":" +
+                    Convert.ToString(value,
+                        System.Globalization.CultureInfo
+                            .InvariantCulture)))
+                continue;
             try
             {
                 if (writable)
@@ -3129,9 +3240,15 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     property.Name);
             }
         }
-        if (control.GetInt("BackColor") is { } back)
+        if (control.GetInt("BackColor") is { } back &&
+            ShouldApplyScalar("BackColor",
+                back.ToString(System.Globalization
+                    .CultureInfo.InvariantCulture)))
             host.BackColor = back;
-        if (control.GetInt("ForeColor") is { } fore)
+        if (control.GetInt("ForeColor") is { } fore &&
+            ShouldApplyScalar("ForeColor",
+                fore.ToString(System.Globalization
+                    .CultureInfo.InvariantCulture)))
             host.ForeColor = fore;
     }
 
