@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Headless IDE core: plain net10.0, NO WinForms dependency.
+         The WinForms IDE shell (MuseVB.IDE) is a thin layer over this;
+         tests run it on Linux (tests/MuseVB.IdeCheck). -->
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.IDE.Core</AssemblyName>
+    <RootNamespace>MuseVB.Ide</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Designer.Core\MuseVB.Designer.Core.csproj" />
+  </ItemGroup>
+</Project>

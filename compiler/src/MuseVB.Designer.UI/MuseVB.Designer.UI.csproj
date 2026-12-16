@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Shared WinForms designer UI (roadmap phase 4): Theme,
+         DesignCanvas, ComponentPalette and ObjectInspector, used by
+         both the standalone MuseVB.Designer and the integrated MuseVB.IDE.
+         Windows-only; EnableWindowsTargeting lets it compile on the
+         Linux VM (running it needs Windows + .NET 10 Desktop). -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.Designer.UI</AssemblyName>
+    <RootNamespace>MuseVB.Designer</RootNamespace>
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Designer.Core\MuseVB.Designer.Core.csproj" />
+    <ProjectReference Include="..\MuseVB.WinForms\MuseVB.WinForms.csproj" />
+  </ItemGroup>
+</Project>

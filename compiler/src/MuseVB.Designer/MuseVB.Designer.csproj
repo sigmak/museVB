@@ -1,0 +1,99 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- MuseVB form designer (roadmap phase 3B): modern WinForms shell
+         over MuseVB.Designer.Core. Windows-only, framework-dependent;
+         EnableWindowsTargeting lets it compile on the Linux VM
+         (running it needs Windows + .NET 10 Desktop Runtime). -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.Designer</AssemblyName>
+    <RootNamespace>MuseVB.Designer</RootNamespace>
+    <!-- Per-monitor DPI: without this Windows bitmap-stretches the
+         window at scaled display settings (blurry designer). -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <!-- Keep the publish folder small: no satellite resource folders. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Default 32-bit, like the IDE (2026-12-14): most VB6 OCX
+         forms need the x86 designer to show the real control.
+         Applies only with no RID or win-x86, so a win-x64
+         publish stays 64-bit. -->
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x86'">x86</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Designer.Core + MuseVB.WinForms come transitively via Designer.UI. -->
+    <ProjectReference Include="..\MuseVB.Designer.UI\MuseVB.Designer.UI.csproj" />
+  </ItemGroup>
+  <!-- Copy musevbc next to the designer so Compile/Run finds it without
+       configuration (DesignerSession.ResolveMuseVbc checks the app dir). -->
+  <Target Name="BuildMuseVbc" BeforeTargets="Build">
+    <MSBuild Projects="..\musevbc\musevbc.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyMuseVbc" AfterTargets="Build">
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          Condition="Exists('..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json')" />
+  </Target>
+  <!-- musevbc (a separate process) looks for MuseVB.WinForms.dll and
+       MuseVB.Runtime.dll next to itself. In a single-file publish those
+       are bundled inside the shell exe, so copy them next to musevbc
+       explicitly; in a framework-dependent publish this overwrites
+       identical files. -->
+  <!-- Only single-file needs this, and it must run after
+       bundling: copying a bundled dll name into PublishDir
+       before GenerateSingleFileBundle breaks the bundler
+       (duplicate manifest entry). -->
+  <Target Name="CopyMuseVBRuntimeToPublish"
+          AfterTargets="GenerateSingleFileBundle"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <Copy SourceFiles="..\MuseVB.WinForms\bin\$(Configuration)\net10.0-windows\MuseVB.WinForms.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.Runtime\bin\$(Configuration)\net10.0\MuseVB.Runtime.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyMuseVbcToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.runtimeconfig.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"
+          Condition="Exists('..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json')" />
+  </Target>
+  <!-- MuseVB default icon: ApplicationIcon generated at build time
+       from the base64 bytes in MuseVB.Compiler.Core/DefaultIcon.cs
+       (no binary .ico in the repo; see DefaultIcon.targets). -->
+  <Import Project="..\DefaultIcon.targets" />
+
+  <!-- Type-library helper next to this exe: OCX type libraries are
+       read in a child process at the OCX's bitness, never in-process
+       (Farpoint Spread ExecutionEngineException, 2026-12-13). -->
+  <Target Name="BuildTypeLibHelper" BeforeTargets="Build">
+    <MSBuild Projects="..\MuseVB.TypeLibHelper\MuseVB.TypeLibHelper.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyTypeLibHelper" AfterTargets="Build">
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyTypeLibHelperToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

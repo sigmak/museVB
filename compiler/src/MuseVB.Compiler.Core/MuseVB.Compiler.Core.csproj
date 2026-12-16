@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.Compiler.Core</AssemblyName>
+    <RootNamespace>MuseVB.Compiler</RootNamespace>
+    <!-- ANTLR generated parser files carry [CLSCompliant(false)] -->
+    <NoWarn>$(NoWarn);CS3021</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Antlr4.Runtime.Standard" Version="4.13.1" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+  </ItemGroup>
+  <!-- VB6 ANTLR parser: generated files copied into Grammar\ so the
+       compiler builds standalone from a fresh clone (no fork folder).
+       Regenerate from VB6.g4 with ANTLR 4.13.1 if the grammar changes. -->
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Runtime\MuseVB.Runtime.csproj" />
+  </ItemGroup>
+  <!-- RecursionGuard is shared with the designer/IDE cores and
+       regression-tested headlessly (StackOverflow fix). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="MuseVB.Designer.Core" />
+    <InternalsVisibleTo Include="MuseVB.IDE.Core" />
+    <InternalsVisibleTo Include="MuseVB.WinFormsCheck" />
+    <InternalsVisibleTo Include="MuseVB.IdeCheck" />
+    <InternalsVisibleTo Include="MuseVB.DesignerCheck" />
+  </ItemGroup>
+</Project>
