@@ -437,3 +437,26 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   stream blob" 또는 실패 이유(crashed/timed
   out/refused/blocked)가 찍히며, Save All → Close →
   재열람에서 시트 상태가 유지되는지.
+- 후속 19(2026-12-16, 로컬 수정·미푸시): 시트 셀
+  디스패치 캡처. 후속 17에서 벤더 Write/Read가 거부되고
+  F1Book은 property bag이 없으며 후속 18 헬퍼는 입력
+  불완전 게이트에 걸려 실행되지 않아, 내부 편집 변경이
+  Save All → 닫기 → 재열람에서 다시 초기화됐다(사용자
+  확인). 셀 자체는 디스패치 상태이므로 직접 캡처한다:
+  NumSheets/Sheet/LastRow/LastCol로 범위를 잡고 시트마다
+  EntryRC(없으면 FormulaRC/TextRC/NumberRC) 인덱스
+  속성으로 비어 있지 않은 셀을 읽어 'C' 태그 blob으로
+  .frx OleObjectBlob에 저장, 재열람·런타임 모두
+  LoadOcxBlob이 디스패치로 재생한다(시트 이름·활성
+  시트 포함, 원래 활성 시트 복원). 캡처 순서:
+  벤더 → 헬퍼(완전 입력) → 셀 → bag 폴백. 빈 캡처는
+  저장된 셀 blob이 있을 때만 교체(시트 비우기)하고,
+  스캔 상한(25만 셀) 초과 시 부분 캡처를 거부한다.
+  대량 디스패치 동안 breadcrumb은 begin/done 한 쌍만
+  남긴다. 정직한 한계: 서식·객체·인쇄 설정은 셀
+  캡처가 운반하지 않는다(스칼라 동기화 + 벤더/bag/
+  헬퍼가 우선). Windows 재확인: F1Book 내부 편집 →
+  셀 입력 → Esc → Save All → Close → 재열람에서 입력
+  유지, Output에 "sheet-cell capture: N non-empty
+  cell(s)"와 재열람 "sheet-cell restore: N cell(s)
+  applied" 줄.

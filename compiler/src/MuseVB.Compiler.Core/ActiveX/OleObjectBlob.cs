@@ -223,6 +223,103 @@ static class OleObjectBlob
         return null;
     }
 
+    // ---- sheet-cell dispatch state (2026-12-16) ------------------
+    // F1Book: vendor Write/Read rejected (no exact-token
+    // FileType constant), no IPersistPropertyBag, isolated
+    // Save helper gated off (incomplete input) — cell edits
+    // reset on save/close/reopen. Cells are readable/writable
+    // by dispatch (EntryRC & friends), so the designer
+    // captures non-empty cells and stores them tagged 'C';
+    // LoadOcxBlob replays them. See SheetCellBlob.
+
+    /// <summary>Wrap sheet-cell state for .frx storage.</summary>
+    public static byte[] WrapSheetCells(SheetCellBlob state)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(TagMagic);
+            writer.Write((byte)'C');
+            writer.Write(state.NumSheets);
+            writer.Write(state.ActiveSheet);
+            writer.Write(state.SheetNames.Count);
+            foreach (var name in state.SheetNames)
+                writer.Write(name ?? "");
+            writer.Write(state.Entries.Count);
+            foreach (var entry in state.Entries)
+            {
+                writer.Write(entry.Sheet);
+                writer.Write(entry.Row);
+                writer.Write(entry.Col);
+                writer.Write(entry.Kind);
+                writer.Write(entry.TextValue ?? "");
+                writer.Write(entry.RealValue);
+            }
+        }
+        return stream.ToArray();
+    }
+
+    /// <summary>Unwrap sheet-cell state; null when the blob
+    /// is not MuseVB-tagged cell state (or is
+    /// truncated/corrupt — never throws).</summary>
+    public static SheetCellBlob? UnwrapSheetCells(byte[] slice)
+    {
+        foreach (var candidate in Candidates(slice))
+        {
+            if (candidate.Length <= TagMagic.Length + 1 ||
+                !candidate.AsSpan(0, TagMagic.Length)
+                    .SequenceEqual(TagMagic) ||
+                candidate[TagMagic.Length] != (byte)'C')
+                continue;
+            try
+            {
+                using var stream = new MemoryStream(candidate,
+                    TagMagic.Length + 1,
+                    candidate.Length - TagMagic.Length - 1);
+                using var reader = new BinaryReader(stream);
+                var numSheets = reader.ReadInt32();
+                var activeSheet = reader.ReadInt32();
+                var nameCount = reader.ReadInt32();
+                if (numSheets is < 1 or > 256 ||
+                    activeSheet is < 1 or > 256 ||
+                    nameCount is < 0 or > 256) return null;
+                var names = new List<string>();
+                for (var i = 0; i < nameCount; i++)
+                    names.Add(reader.ReadString());
+                var entryCount = reader.ReadInt32();
+                if (entryCount is < 0 or > 1_000_000)
+                    return null;
+                var entries = new List<SheetCellEntry>();
+                for (var i = 0; i < entryCount; i++)
+                {
+                    var sheet = reader.ReadInt32();
+                    var row = reader.ReadInt32();
+                    var col = reader.ReadInt32();
+                    var kind = reader.ReadInt32();
+                    var text = reader.ReadString();
+                    var real = reader.ReadDouble();
+                    if (sheet is < 1 or > 256 ||
+                        row is < 1 or > 1_000_000 ||
+                        col is < 1 or > 16_384 ||
+                        kind is < SheetCellEntry.EntryKind
+                            or > SheetCellEntry.NumberKind)
+                        return null;
+                    entries.Add(new SheetCellEntry(
+                        sheet, row, col, kind, text, real));
+                }
+                return new SheetCellBlob(numSheets,
+                    activeSheet, names, entries);
+            }
+            catch (Exception ex)
+                when (ex is IOException or FormatException
+                          or ArgumentException)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
     /// <summary>Short content fingerprint for Output-log
     /// comparison of entry/exit/stored blobs (FNV-1a; identity
     /// check only, not security).</summary>
