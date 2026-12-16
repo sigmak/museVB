@@ -4100,11 +4100,12 @@ Check("ocx sync: exit capture is property-bag only, never stream Save",
         _ => null, captureBlob: false)!;
     var noop = clean.SyncOcxProperties(cleanSheet,
         _ => null, () => null, cleanSnapshot);
-    Assert(!noop.BlobChanged &&
+    Assert(!noop.BlobChanged && !noop.BlobInSync &&
            clean.ReadFrxBlob(
                cleanSheet.GetProperty("OleObjectBlob")!)!
                .SequenceEqual(bag),
-        "no-bag exit keeps stored blob");
+        "no-bag exit keeps stored blob, persistence " +
+        "unproven (capture-pending)");
     Assert(noop.Diagnostics.Any(d =>
                d.Contains("stream/storage/file Save is " +
                           "not called")),
@@ -4187,11 +4188,15 @@ Check("ocx sync: Save-time blob-only capture persists edit",
             "save-captured blob survives close/reopen");
 
         // Identical re-capture at the next Save All: no
-        // rewrite, no dirty.
+        // rewrite, no dirty — and BlobInSync proves
+        // persistence, so the designer clears capture-
+        // pending instead of re-running the full vendor
+        // capture on every Save All (2026-12-16 audit).
         var noop = reopened.CaptureOcxBlobOnly(again,
             () => edited);
-        Assert(!noop.AnyChange && !reopened.IsDirty,
-            "identical save capture is a no-op");
+        Assert(!noop.AnyChange && !reopened.IsDirty &&
+               noop.BlobInSync && !noop.BlobChanged,
+            "identical save capture is a proven no-op");
     }
     finally
     {
