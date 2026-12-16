@@ -771,3 +771,5 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] F1Book 내부 편집 진입 → 변경 없이 Esc/바깥 클릭: IDE가 먹통이 되지 않는다. Output에 vendor Write(<file.vts>, 5) 시도가 없고, 이름에 exact VTS/XLS/XLSX 토큰이 있는 상수가 없으면 vendor discovery 거부 진단(exact VTS/XLS/XLSX token) 뒤 property bag 폴백으로 끝난다. exact-token 상수가 있으면 그 값 하나로만 Write가 찍힌다.
 - [ ] F1Book 내부 편집 → Esc: IDE가 죽지 않고 Output persist capture 줄에 "isolated Save helper" 결과가 찍힌다(성공 시 stream blob fingerprint, 실패 시 crashed/timed out/refused/blocked 이유). Save All → Close Project → 다시 열기에서 sheet1/sheet2 입력이 유지되고, 재열람 restore 줄이 vendor Read가 아닌 stream blob 경로인지 확인. 헬퍼가 죽은 경우 두 번째 Esc에서는 blocked 줄이 찍히고 30초 대기가 반복되지 않는지 확인.
 - [ ] F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력이 유지되고 Output에 "sheet-cell capture" / "sheet-cell restore" 줄이 찍힌다(벤더 거부 + bag 없음 상태에서 셀 디스패치 캡처가 운반). 변경 없이 Esc만 하면 문서가 dirty해지지 않는지, sheet2 입력도 유지되는지 확인.
+- [ ] F1Book sheet1/sheet2에 각각 다른 내용 입력 → Save All → Close Project → 다시 열기: 시트 순서·이름·내용이 뒤바뀌지 않고, 시트 이름 다이얼로그가 뜨지 않는다. Output 캡처 줄에 시트 이름 목록이 찍히는지 확인.
+- [ ] VB6으로 작성된 F1Book 원본 프로젝트 열기: OCX가 저장된 시트 상태로 열리고(초기화 아님), Output에 "OcxState-before-create: slice/declared/payload" 줄이 찍힌다.

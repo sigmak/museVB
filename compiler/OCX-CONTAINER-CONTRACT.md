@@ -477,3 +477,28 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   구독 시 재생한다. Windows 재확인: 재열람 Output에
   "restore stored OleObjectBlob ... sheet-cell restore:
   N cell(s) applied" 줄과 셀 유지.
+- 후속 21(2026-12-16, 로컬 수정·미푸시): sheet1/sheet2
+  내용 뒤바뀜 + 시트 이름 다이얼로그, 그리고 VB6 원본
+  프로젝트의 OCX 상태가 초기화돼 열림. (1) 캡처/복원
+  모두 Sheet 설정 후 읽어 확인(안 붙으면 캡처 거부/
+  해당 시트 셀 미적용 — 잘못된 시트에 읽고 쓰는 것이
+  뒤바뀜의 정체). 시트 이름은 인덱스 기준을 가정하지
+  않고 선택된 시트의 plain SheetName을 먼저 읽고,
+  복원 이름 변경은 현재 이름과 같으면 건너뛰며(핸들
+  전/후 이중 재생에서 다이얼로그 방지) 실제 변경은
+  임시 이름을 거쳐 중복 이름 다이얼로그를 피한다.
+  셀은 시트/행/열 순으로 정렬해 적용. (2) VB6 원본
+  blob: AxHost depersist는 Load 실패를 삼키므로
+  (Debug 출력뿐) 잘못된 slice를 넘기면 조용히
+  초기화된다 — .frx slice가 항목 뒤 여유 바이트까지
+  포함하면 길이 접두사가 붙은 slice가 아니라
+  선언 크기 payload를 골라 넘기고, slice/declared/
+  payload 길이를 Output에 남긴다. 또 OleObjectBlob이
+  적용될 때는 셀 blob만이 아니라 VB6 원본 blob에서도
+  FileName/NumSheets 스칼라를 뒤에 적용하지 않는다
+  (디자이너+코드젠 동일; blob이 이미 운반). Windows
+  재확인: sheet1/sheet2 각각 입력 → Save All → Close
+  → 재열람에서 순서·이름·내용 유지 + 이름 다이얼로그
+  없음, VB6 원본 F1Book 프로젝트가 저장된 시트 상태로
+  열리고 Output에 "OcxState-before-create: slice ...
+  declared ... payload ..." 줄.
