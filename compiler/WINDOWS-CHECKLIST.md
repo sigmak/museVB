@@ -764,3 +764,6 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] sheet2 편집 → Esc → Undo → Redo: 시트 내용이 undo/redo를 그대로 따라오고, redo 후 sheet2 입력이 보인다(지문 만료 확인).
 - [ ] sheet2에서 편집하고 Esc로 빠져나온 직후 활성 시트가 sheet1으로 되돌아가지 않는다(낡은 Sheet 스칼라 재적용 차단).
 - [ ] 재열람 시 vendor Read 줄의 ByRef read-back이 요청 타입과 같고, 다르면 "format was auto-detected/coerced" 경고 줄이 찍힌다. 경고가 찍히면 두 시트 유지 여부와 함께 알려줄 것.
+
+## 벤더 Write 타입 5 사망 수정 (2026-12-16, 로컬 수정·미푸시)
+- [ ] F1Book sheet2 편집 → Esc: IDE가 죽지 않는다. Output 시도 줄은 최대 1/.vts, 2/.xls, 3/.txt, 4/.txt까지만이고 타입 5 이상 줄이 없다. 파일이 생긴 시도에서 바로 멈춘다.
