@@ -46,6 +46,35 @@ static class OcxBreadcrumb
     private const long MaxBytes = 4 * 1024 * 1024;
     private static readonly object Gate = new();
 
+    // Bulk dispatch loops (sheet-cell capture/restore,
+    // 2026-12-16) invoke IDispatch thousands of times; an
+    // fsync'd breadcrumb per call would take longer than
+    // the capture and flood the log. The caller marks one
+    // begin line naming the operation/range, suppresses
+    // per-call marks inside, and marks done after — a
+    // native fault inside still leaves the begin line as
+    // the last word. Thread-static: suppression must not
+    // hide another thread's risky call.
+    [ThreadStatic] private static int _suppressDepth;
+
+    /// <summary>Suppress per-call Mark lines on this thread
+    /// until the returned scope is disposed. Vendor-save
+    /// begin/done markers are never suppressed (they are
+    /// the crash blacklist).</summary>
+    public static IDisposable SuppressMarks()
+    {
+        _suppressDepth++;
+        return new SuppressScope();
+    }
+
+    private sealed class SuppressScope : IDisposable
+    {
+        public void Dispose()
+        {
+            if (_suppressDepth > 0) _suppressDepth--;
+        }
+    }
+
     /// <summary>The breadcrumb file path (env override first).</summary>
     public static string FilePath
     {
@@ -70,6 +99,12 @@ static class OcxBreadcrumb
     /// "done" line after it is optional. Never throws.</summary>
     public static void Mark(string step)
     {
+        if (_suppressDepth > 0 &&
+            !step.StartsWith(VendorSaveBeginMarker,
+                StringComparison.Ordinal) &&
+            !step.StartsWith(VendorSaveDoneMarker,
+                StringComparison.Ordinal))
+            return;
         try
         {
             var path = FilePath;
