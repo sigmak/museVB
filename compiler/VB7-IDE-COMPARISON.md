@@ -76,7 +76,7 @@ IDE 축만 보면 아직 후발 주자다.
   원칙(§0) 검증.
 - **샘플 10/10** 헤드리스 동작 + WinForms 컴파일,
   샘플 .frm 11개 디자이너 왕복 바이트 동일.
-- **WinFormsCheck 47/47, DesignerCheck 83/83, IdeCheck 104/104**:
+- **WinFormsCheck 48/48, DesignerCheck 83/83, IdeCheck 104/104**:
   .frm/.vbp 왕복, OCX 래퍼 생성·컴파일, 디자이너 편집 연산,
   Git/인코딩/버전 스탬프/참조 대화상자 등 헤드리스 검증.
 - **크기 실측**: framework 배포 Calculator 전체 333,319B/6파일,
