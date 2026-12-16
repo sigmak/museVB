@@ -4158,28 +4158,50 @@ public class VbAxHost : AxHost, IVbControl
     /// Each attempt calls the method with a temp file path
     /// (carrying the attempt's extension — F1Book Write
     /// silently writes nothing when the extension does not
-    /// match its FileType, 2026-12-16); every produced file
-    /// is scored (VendorStateScoring.Score) and
-    /// the best wins, stopping early on a strong workbook
-    /// payload. First-non-empty-wins let F1Book's 8-22 byte
-    /// tabbed-text current-sheet export beat the workbook
-    /// formats, and restoring it put sheet2's input into
-    /// sheet1. The winning bytes + restore recipe become
+    /// match its FileType, 2026-12-16); attempts are only
+    /// 1/.vts, 2/.xls, 3/.txt, 4/.txt and capture stops at
+    /// the first file produced — further Write calls are
+    /// not safe to probe with (Write(<file.vts>, 5) killed
+    /// the IDE, 2026-12-16). Workbook pairings come first,
+    /// so a text export wins only when neither workbook
+    /// format wrote anything. The winning bytes + restore
+    /// recipe become
     /// the .frx
     /// OleObjectBlob (OleObjectBlob.WrapVendorState).
     /// Failures are logged per attempt and return null —
-    /// never throw into the designer exit path.</summary>
+    /// never throw into the designer exit path.
+    /// Crash blacklist (2026-12-16): a vendor save attempt can
+    /// kill the IDE natively (F1Book Write(<file.htm>, 5) on
+    /// sheet2 internal-edit exit), and removing that one
+    /// attempt per OCX is whack-a-mole. Each attempt therefore
+    /// writes a breadcrumb begin marker before the call and a
+    /// done marker after it returns or throws managed; a
+    /// begin left unmatched in the log means a process died
+    /// inside that exact attempt, and it is skipped from then
+    /// on (OcxBreadcrumb). The first crash remains possible —
+    /// the guarantee is only that it never repeats.</summary>
     public byte[]? TryCaptureVendorState(
         IReadOnlyList<VendorCaptureCandidate> candidates)
     {
         if (candidates.Count == 0) return null;
+        // Scan before EnsureOcx so even a capture that ends up
+        // skipping everything has read the evidence; the scan
+        // itself never throws (empty set on any I/O problem).
+        var crashedAttempts =
+            OcxBreadcrumb.CrashedVendorSaveAttempts();
+        // Identity: the CLSID, the most stable name this host
+        // has — same across projects, instances and sessions,
+        // unlike the instance Name; OcxTypeName is progid-like
+        // but can be empty and is version-flavoured. Display
+        // name only as a fallback if no CLSID was supplied.
+        var controlIdentity = string.IsNullOrWhiteSpace(_clsid)
+            ? DisplayName() : _clsid;
         EnsureOcx();
-        // Best across ALL candidates, not first candidate
-        // with any file (2026-12-16 audit): a weak partial
-        // export from the first pair (Write/Read) preempted
-        // a workbook from a later pair (SaveToFile/...)
-        // without the later pair ever being tried. A strong
-        // result still stops everything immediately.
+        // First file produced wins and stops everything:
+        // probing further vendor Write values killed the
+        // IDE (Write(<file.vts>, 5), 2026-12-16), so no
+        // scoring pass may call the control again once a
+        // file exists. Attempts are workbook-first.
         (double Score, byte[] Payload, string FileName,
             IReadOnlyList<VendorArg> Attempt,
             VendorCaptureCandidate Candidate)? best = null;
@@ -4191,6 +4213,21 @@ public class VbAxHost : AxHost, IVbControl
                 $"({candidate.SaveAttempts.Count} attempt(s))");
             foreach (var attempt in candidate.SaveAttempts)
             {
+                var described = string.Join(", ",
+                    attempt.Select(a => a.Describe()));
+                if (crashedAttempts.Contains(
+                        OcxBreadcrumb.VendorSaveKey(
+                            controlIdentity,
+                            candidate.SaveMethod, described)))
+                {
+                    PersistLog(
+                        $"vendor {candidate.SaveMethod}" +
+                        $"({described}) skipped: this exact " +
+                        "attempt killed the IDE in an earlier " +
+                        "session (breadcrumb begin with no " +
+                        "done); not trying it again");
+                    continue;
+                }
                 var dir = Path.Combine(Path.GetTempPath(),
                     "vb7-ocx-vendor-" +
                     Guid.NewGuid().ToString("N"));
@@ -4213,10 +4250,15 @@ public class VbAxHost : AxHost, IVbControl
                     // in place with the read-back values.
                     var hints = attempt
                         .Select(a => a.DispatchHint).ToArray();
-                    var described = string.Join(", ",
-                        attempt.Select(a => a.Describe()));
                     Crumb($"vendor {candidate.SaveMethod}" +
                           $"({described})");
+                    // Begin marker last before the call, so a
+                    // native death inside it leaves exactly
+                    // this line unmatched (see blacklist note
+                    // on TryCaptureVendorState).
+                    OcxBreadcrumb.MarkVendorSaveBegin(
+                        controlIdentity, candidate.SaveMethod,
+                        described);
                     object? result;
                     try
                     {
@@ -4229,6 +4271,12 @@ public class VbAxHost : AxHost, IVbControl
                     catch (Exception ex)
                         when (ex is not OutOfMemoryException)
                     {
+                        // Managed throw = the process survived
+                        // the attempt; close the marker so it
+                        // is not blacklisted.
+                        OcxBreadcrumb.MarkVendorSaveDone(
+                            controlIdentity,
+                            candidate.SaveMethod, described);
                         PersistLog(
                             $"vendor {candidate.SaveMethod}" +
                             $"({described}) threw " +
@@ -4236,6 +4284,9 @@ public class VbAxHost : AxHost, IVbControl
                             ex.Message.Split('\n')[0]);
                         continue;
                     }
+                    OcxBreadcrumb.MarkVendorSaveDone(
+                        controlIdentity, candidate.SaveMethod,
+                        described);
                     var files = Directory.GetFiles(dir)
                         .Select(f => new FileInfo(f))
                         .Where(f => f.Length > 0)
@@ -4275,22 +4326,10 @@ public class VbAxHost : AxHost, IVbControl
                                 }
                                 : a)
                         .ToList();
-                    // Score every produced file; do not take
-                    // the first non-empty one (tiny text
-                    // export vs workbook, see above).
-                    var attemptStrong = false;
                     foreach (var file in files)
                     {
                         var payload = File.ReadAllBytes(
                             file.FullName);
-                        // Any workbook file from THIS attempt
-                        // stops the search, even if an earlier
-                        // weak export still outscores it: no
-                        // further Write call (text/HTML export
-                        // attempts killed F1Book, 2026-12-16).
-                        if (VendorStateScoring.IsStrong(
-                                payload, file.Name))
-                            attemptStrong = true;
                         var score =
                             VendorStateScoring.Score(
                                 payload, file.Name);
@@ -4303,11 +4342,9 @@ public class VbAxHost : AxHost, IVbControl
                             best = (score, payload, file.Name,
                                 effectiveAttempt, candidate);
                     }
-                    if (attemptStrong ||
-                        best is { } strong &&
-                        VendorStateScoring.IsStrong(
-                            strong.Payload, strong.FileName))
-                        break;
+                    // First file produced: stop. No further
+                    // vendor call for scoring or comparison.
+                    break;
                 }
                 catch (Exception ex)
                     when (ex is not OutOfMemoryException)
@@ -4327,11 +4364,7 @@ public class VbAxHost : AxHost, IVbControl
                     }
                 }
             }
-            if (best is { } strongCandidate &&
-                VendorStateScoring.IsStrong(
-                    strongCandidate.Payload,
-                    strongCandidate.FileName))
-                break;
+            if (best is not null) break;
         }
         if (best is { } winner)
         {

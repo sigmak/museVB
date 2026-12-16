@@ -1117,28 +1117,21 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
         "FileType guessed 1 first, marshaled as VT_I2 short");
     // 2026-12-16 user log: Write(extensionless, 1/2) wrote
     // NO file, Write(..., 3) wrote an 8-22B tabbed-text
-    // current-sheet file that restored into the wrong
-    // sheet. Type value and filename extension now vary
-    // together, workbook pairings first, wider range.
-    Assert(found[0].SaveAttempts[0][0].Extension == ".vts" &&
-           found[0].SaveAttempts[0][0]
-               .ToObject("state") as string == "state.vts" &&
-           found[0].SaveAttempts[1][1].IntValue == 2 &&
-           found[0].SaveAttempts[1][0].Extension == ".xls" &&
-           found[0].SaveAttempts.Any(a =>
-               a[1].IntValue == 3 &&
-               a[0].Extension == ".txt") &&
-           found[0].SaveAttempts.Any(a =>
-               a[1].IntValue == 12) &&
-           found[0].SaveAttempts.Any(a =>
-               a[1].IntValue == 1 &&
-               a[0].Extension is null) &&
+    // file; later Write(<file.vts>, 5) killed the IDE.
+    // Attempts are exactly 1/.vts, 2/.xls, 3/.txt, 4/.txt.
+    Assert(found[0].SaveAttempts.Count == 4 &&
            found[0].SaveAttempts
-               .Select(a => a[1].IntValue)
-               .Take(2).SequenceEqual(new long[] { 1, 2 }),
-        "FileType/extension paired: 1/.vts, 2/.xls, " +
-        "3/.txt, wider range, extensionless fallback");
-    Assert(found[0].LoadAttempts.Count > 4 &&
+               .Select(a => (a[1].IntValue, a[0].Extension ?? ""))
+               .SequenceEqual(new[]
+               {
+                   (1L, ".vts"), (2L, ".xls"),
+                   (3L, ".txt"), (4L, ".txt"),
+               }) &&
+           found[0].SaveAttempts[0][0]
+               .ToObject("state") as string == "state.vts",
+        "FileType attempts exactly 1/.vts, 2/.xls, " +
+        "3/.txt, 4/.txt; nothing above 4");
+    Assert(found[0].LoadAttempts.Count == 4 &&
            found[0].LoadAttempts[0][1].IntValue == 1 &&
            found[0].LoadAttempts[0][0].Extension == ".vts" &&
            found[0].LoadAttempts[0][1].ByRef &&
@@ -1201,17 +1194,20 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
                 new AxEnumMember("F1FileTabbedText", 3),
                 new AxEnumMember("F1FileExcel", 2),
                 new AxEnumMember("F1FileFormulaOne", 1),
+                new AxEnumMember("F1FileHTML", 5),
+                new AxEnumMember("F1FileNativeWorkbook", 6),
             }),
         });
     var enumFound = VendorStateDiscovery.Discover(
         enumLib, enumLib.Classes[0], out _);
     Assert(enumFound.Count == 1 &&
            enumFound[0].SaveAttempts
-               .Select(a => a[1].IntValue).Take(3)
+               .Select(a => a[1].IntValue)
                .SequenceEqual(new long[] { 1, 2, 3 }) &&
            enumFound[0].SaveAttempts[0][0].Extension ==
                ".vts",
-        "enum FileType values used, workbook first");
+        "enum FileType values used, workbook first, " +
+        "values above 4 dropped even when named");
 
     // 2026-12-16 audit: a realistic native .vts (2 KiB,
     // ~20% binary, no OLE magic) scored ~570 — never
@@ -1240,8 +1236,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
                Array.Empty<byte>(), "state.vts"),
         "any workbook file is strong, text export is not");
     Assert(found[0].SaveAttempts.All(a =>
+               a[1].IntValue <= 4 &&
                a[0].Extension != ".htm"),
-        "no HTML export attempt is ever generated");
+        "no attempt above type 4 / HTML is generated");
 
     // Restore ordering must match the type value at its
     // own index: Save(file, FileType=2, Version=1) used to
@@ -1789,6 +1786,122 @@ Check("activex: vendor discovery generalization", () =>
            scalarShapes[0].SaveAttempts[0][4].DispatchHint ==
                12,
         "Date/Currency fills and mismatched defaults safe");
+});
+
+Check("activex: vendor save crash blacklist (begin w/o done)", () =>
+{
+    // A vendor save attempt that kills the IDE natively leaves
+    // a breadcrumb begin marker with no done; that exact
+    // control+method+args must be skipped from then on, while
+    // completed attempts and old-format lines never blacklist.
+    const string f1Clsid =
+        "{8C7E5A10-0000-4000-8000-000000000001}";
+    string Begin(string control, string method, string args) =>
+        "2026-12-16 15:00:00.000 pid=1 tid=1 " +
+        "vendor-save-begin v1 " +
+        OcxBreadcrumb.VendorSaveKey(control, method, args);
+    string Done(string control, string method, string args) =>
+        "2026-12-16 15:00:01.000 pid=1 tid=1 " +
+        "vendor-save-done v1 " +
+        OcxBreadcrumb.VendorSaveKey(control, method, args);
+    var crashedKey = OcxBreadcrumb.VendorSaveKey(
+        f1Clsid, "Write", "<file.htm>, 5");
+
+    // Begin without done = crashed = skipped.
+    Assert(OcxBreadcrumb.UnmatchedVendorSaveBegins(new[]
+        {
+            Begin(f1Clsid, "Write", "<file.htm>, 5"),
+        }).Contains(crashedKey),
+        "begin without done blacklists the attempt");
+    // Begin + done = survived = not skipped.
+    Assert(!OcxBreadcrumb.UnmatchedVendorSaveBegins(new[]
+        {
+            Begin(f1Clsid, "Write", "<file.htm>, 5"),
+            Done(f1Clsid, "Write", "<file.htm>, 5"),
+        }).Contains(crashedKey),
+        "begin+done does not blacklist");
+    // Crashed on the second run still blacklists (counting,
+    // not mere presence of a done somewhere).
+    Assert(OcxBreadcrumb.UnmatchedVendorSaveBegins(new[]
+        {
+            Begin(f1Clsid, "Write", "<file.htm>, 5"),
+            Done(f1Clsid, "Write", "<file.htm>, 5"),
+            Begin(f1Clsid, "Write", "<file.htm>, 5"),
+        }).Contains(crashedKey),
+        "begin+done+begin blacklists (second run died)");
+    // Old-format Crumb lines are ignored even with no done:
+    // they predate done markers and cover months of successes.
+    Assert(OcxBreadcrumb.UnmatchedVendorSaveBegins(new[]
+        {
+            "2026-12-16 15:00:00.000 pid=1 tid=1 " +
+            "TTF160.F1Book: vendor Write(<file.htm>, 5)",
+            "2026-12-16 15:00:00.000 pid=1 tid=1 " +
+            "TTF160.F1Book: vendor Write(<file.xls>, 1)",
+        }).Count == 0,
+        "old-format vendor lines never blacklist");
+    // A different control, method or args is a different
+    // attempt and is not skipped.
+    var onlyCrashed = OcxBreadcrumb.UnmatchedVendorSaveBegins(
+        new[] { Begin(f1Clsid, "Write", "<file.htm>, 5") });
+    Assert(!onlyCrashed.Contains(OcxBreadcrumb.VendorSaveKey(
+               "{8C7E5A10-0000-4000-8000-000000000002}",
+               "Write", "<file.htm>, 5")) &&
+           !onlyCrashed.Contains(OcxBreadcrumb.VendorSaveKey(
+               f1Clsid, "SaveToFile", "<file.htm>, 5")) &&
+           !onlyCrashed.Contains(OcxBreadcrumb.VendorSaveKey(
+               f1Clsid, "Write", "<file.xls>, 1")),
+        "different control/method/args not skipped");
+    // CLSID spelling does not matter: braces/case variants of
+    // the same control share one key.
+    Assert(OcxBreadcrumb.VendorSaveKey(
+               f1Clsid.ToLowerInvariant(), "Write",
+               "<file.htm>, 5") == crashedKey &&
+           OcxBreadcrumb.VendorSaveKey(
+               "8c7e5a10-0000-4000-8000-000000000001",
+               "Write", "<file.htm>, 5") == crashedKey,
+        "CLSID spelling normalized in the key");
+    // Done with no begin (begin truncated away) matches
+    // nothing; garbage lines are inert.
+    Assert(OcxBreadcrumb.UnmatchedVendorSaveBegins(new[]
+        {
+            Done(f1Clsid, "Write", "<file.htm>, 5"),
+            "(breadcrumb log truncated at 4 MB)",
+            "",
+        }).Count == 0,
+        "orphan done / garbage lines blacklist nothing");
+
+    // End to end through the real log file (env override):
+    // Mark begin, no done -> scan reports the attempt; Mark
+    // done -> scan clears it; missing file -> empty, no throw.
+    var crumbPath = Path.Combine(Path.GetTempPath(),
+        "vb7-vendor-blacklist-check-" +
+        Guid.NewGuid().ToString("N") + ".log");
+    var previous = Environment.GetEnvironmentVariable(
+        "VB7_OCX_BREADCRUMB");
+    try
+    {
+        Environment.SetEnvironmentVariable(
+            "VB7_OCX_BREADCRUMB", crumbPath);
+        Assert(OcxBreadcrumb.CrashedVendorSaveAttempts()
+                   .Count == 0,
+            "missing breadcrumb log scans empty");
+        OcxBreadcrumb.MarkVendorSaveBegin(
+            f1Clsid, "Write", "<file.htm>, 5");
+        Assert(OcxBreadcrumb.CrashedVendorSaveAttempts()
+                   .Contains(crashedKey),
+            "unmatched begin in log file is reported");
+        OcxBreadcrumb.MarkVendorSaveDone(
+            f1Clsid, "Write", "<file.htm>, 5");
+        Assert(!OcxBreadcrumb.CrashedVendorSaveAttempts()
+                    .Contains(crashedKey),
+            "done in log file clears the attempt");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(
+            "VB7_OCX_BREADCRUMB", previous);
+        try { File.Delete(crumbPath); } catch { }
+    }
 });
 
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
