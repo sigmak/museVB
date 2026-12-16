@@ -3169,14 +3169,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             appliedScalars[name] = signature;
             return true;
         }
-        // Sheet-cell blob carries the workbook content;
-        // FileName/NumSheets scalars applied after it can
-        // re-initialize the workbook and wipe the cells.
+        // A stored OleObjectBlob — sheet-cell state, vendor
+        // state, or a genuine VB6 .frx blob — carries the
+        // workbook content; FileName/NumSheets scalars
+        // applied after it can re-initialize the workbook
+        // and wipe it (sheet-cell case 2026-12-16; VB6
+        // original project opening reset, same day: the
+        // .frm text properties queue behind the blob and
+        // flush after depersist). The blob already holds
+        // both values, so skip the scalars whenever a
+        // blob is being applied, not only for cell state.
         var sheetCellBlob = includePersistedState &&
             control.GetProperty("OleObjectBlob") is { } blobProp &&
-            _session.ReadFrxBlob(blobProp) is { } storedBlob &&
-            OleObjectBlob.UnwrapSheetCells(storedBlob)
-                is not null;
+            _session.ReadFrxBlob(blobProp) is { Length: > 0 };
         // Persisted state first (VB6 order): OleObjectBlob /
         // property-bag blob, Font blocks, Picture .frx data —
         // the values property-page sync wrote. Text properties
