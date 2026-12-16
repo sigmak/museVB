@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>musevbc</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Compiler.Core\MuseVB.Compiler.Core.csproj" />
+  </ItemGroup>
+  <!-- Build MuseVB.WinForms (net10.0-windows) alongside without
+       referencing it: this project stays plain net10.0 and copies
+       MuseVB.WinForms.dll next to itself for WinForms compiles. -->
+  <Target Name="BuildMuseVBWinForms" BeforeTargets="Build">
+    <MSBuild Projects="..\MuseVB.WinForms\MuseVB.WinForms.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)" />
+  </Target>
+  <Target Name="CopyMuseVBWinForms" AfterTargets="Build">
+    <Copy SourceFiles="..\MuseVB.WinForms\bin\$(Configuration)\net10.0-windows\MuseVB.WinForms.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Type-library helper next to this exe: OCX type libraries are
+       read in a child process at the OCX's bitness, never in-process
+       (Farpoint Spread ExecutionEngineException, 2026-12-13). -->
+  <Target Name="BuildTypeLibHelper" BeforeTargets="Build">
+    <MSBuild Projects="..\MuseVB.TypeLibHelper\MuseVB.TypeLibHelper.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyTypeLibHelper" AfterTargets="Build">
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
