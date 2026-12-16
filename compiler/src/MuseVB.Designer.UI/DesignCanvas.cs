@@ -245,9 +245,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             property.DispId);
     }
 
-    /// <summary>Persisted-state capture for exit/close sync:
-    /// IPersistPropertyBag ONLY, as a MuseVB bag blob. The
-    /// designer exit path never calls an in-process
+    /// <summary>Persisted-state capture for exit/close sync.
+    /// The designer exit path never calls an in-process
     /// IPersistStream/IPersistStorage/IPersistFile Save
     /// (host.SaveOcxBlob): F1Book's stream Save faults with
     /// ExecutionEngineException — an uncatchable native
@@ -255,17 +254,25 @@ public sealed class DesignCanvas : Panel, IMessageFilter
     /// UIDeactivate, via the raw OleSaveToStream path, when
     /// its property bag was incomplete and capture fell
     /// back to the stream chain (2026-12-15, cell edit
-    /// working, Esc exit killed the IDE). Probing Save to
-    /// find out is not an option in-process, and the live
-    /// control's state cannot move to a helper process.
-    /// Policy (OcxPropertySync.DecideExitCapture): a bag
-    /// with any representable entry is used even when
-    /// object values were dropped (dropped names logged);
-    /// no bag / all-dropped skips blob capture with a
-    /// diagnostic, leaving the stored blob untouched and
-    /// relying on scalar sync + live-host preservation.
-    /// Tradeoff: state only a stream blob carries may not
-    /// survive save/reopen; it survives in-session.</summary>
+    /// working, Esc exit killed the IDE).
+    ///
+    /// Capture order (2026-12-16 isolated Save):
+    ///   1. vendor save-to-file from the live control
+    ///      (document state: cells/sheets),
+    ///   2. property bag from the live control,
+    ///   3. MuseVB.OcxSaveHelper: a separate process at the
+    ///      OCX's bitness hosts a fresh instance, applies
+    ///      stored blob + vendor blob + bag + .frm scalars,
+    ///      and calls the control's Save THERE. Success
+    ///      stores the canonical stream blob VB6 would have
+    ///      written; a fault kills only the helper (CLSID
+    ///      blocklisted, IDE keeps the vendor/bag capture).
+    /// The helper blob is adopted only when its input was
+    /// complete (vendor blob captured, or a complete bag):
+    /// reconstruction from incomplete input could replace
+    /// stored state with less than the live host holds.
+    /// Policy (OcxPropertySync.DecideExitCapture) still
+    /// governs the bag fallback when no helper blob lands.</summary>
     private byte[]? CaptureLiveOcxBlob(FrmControl control,
         VbAxHost host, string phase)
     {
@@ -281,7 +288,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         LogOcx(
             $"ActiveX: {control.Name} persist capture " +
             $"({phase}) starting (vendor save-to-file, then " +
-            "property bag; no in-process Save/OcxState getter)");
+            "property bag, then isolated Save helper; no " +
+            "in-process Save/OcxState getter)");
         // Vendor save-to-file first (2026-12-15): the
         // property bag does not carry F1Book cell data, so
         // internal-edit changes were lost on Save All ->
@@ -293,6 +301,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // every attempt is logged by the host. Scalar sync
         // still runs beside this, so .frm properties the
         // vendor file does not carry are not lost.
+        byte[]? vendorBlob = null;
         if (_session.ActiveXInfoFor(control) is { } model)
         {
             var candidates = VendorStateDiscovery.Discover(
@@ -310,22 +319,14 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     $"capture ({phase}): vendor candidate(s) " +
                     string.Join(", ", candidates.Select(c =>
                         c.SaveMethod + "/" + c.LoadMethod)));
-                if (host.TryCaptureVendorState(candidates)
-                        is { } vendorBlob)
-                {
-                    LogOcx(
-                        $"ActiveX: {control.Name} persist " +
-                        $"capture ({phase}): vendor state " +
-                        OleObjectBlob.Fingerprint(vendorBlob));
-                    _ocxCapturedBlobFingerprint[host] =
-                        OleObjectBlob.Fingerprint(vendorBlob);
-                    return vendorBlob;
-                }
+                vendorBlob = host.TryCaptureVendorState(candidates);
                 LogOcx(
                     $"ActiveX: {control.Name} persist " +
-                    $"capture ({phase}): vendor capture " +
-                    "produced nothing; falling back to " +
-                    "property bag");
+                    $"capture ({phase}): vendor " +
+                    (vendorBlob is not null
+                        ? "state " +
+                          OleObjectBlob.Fingerprint(vendorBlob)
+                        : "capture produced nothing"));
             }
             else
                 LogOcx(
@@ -334,20 +335,44 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     "save/load method pair in type library " +
                     "(see vendor discovery lines above)");
         }
-        // AxHost.OcxState capture was tried 2026-12-15 (the
-        // VS designer path, after the load-before-create
-        // fix) and F1Book still faulted inside
-        // `state = OcxState;` on internal-edit exit with
-        // ExecutionEngineException. Every in-process form
-        // of the control's Save — stream, raw
-        // OleSaveToStream, AxHost GetOcxState — faults, and
-        // the fault is uncatchable, so the designer exit
-        // path must not call any of them. Property bag
-        // only (object values converted recursively by
-        // TrySaveOcxPropertyBag: pictures to bytes, nested
-        // IPersistPropertyBag objects to nested bags).
+        // Property bag from the live control (object values
+        // converted recursively by TrySaveOcxPropertyBag:
+        // pictures to bytes, nested IPersistPropertyBag
+        // objects to nested bags). AxHost.OcxState capture
+        // was tried 2026-12-15 and F1Book still faulted
+        // inside `state = OcxState;` — every in-process
+        // form of Save faults, hence the helper below.
         var bagEntries = host.TrySaveOcxPropertyBag();
-        if (bagEntries is null || bagEntries.Count == 0)
+        byte[]? bag = null;
+        IReadOnlyList<string> droppedNames =
+            Array.Empty<string>();
+        var bagComplete = false;
+        if (bagEntries is { Count: > 0 })
+        {
+            bag = BagBytesLogged(control, bagEntries, phase,
+                out droppedNames);
+            bagComplete = droppedNames.Count == 0;
+        }
+
+        // Isolated Save: only with complete input (vendor
+        // document state, or a complete bag). The helper
+        // reconstructs a fresh instance from stored blob +
+        // vendor blob + bag + scalars and Saves there.
+        if ((vendorBlob is not null || bagComplete) &&
+            TryCaptureViaSaveHelper(control, host, phase,
+                vendorBlob, bag) is { } helperBlob)
+        {
+            _ocxCapturedBlobFingerprint[host] =
+                OleObjectBlob.Fingerprint(helperBlob);
+            return helperBlob;
+        }
+        if (vendorBlob is not null)
+        {
+            _ocxCapturedBlobFingerprint[host] =
+                OleObjectBlob.Fingerprint(vendorBlob);
+            return vendorBlob;
+        }
+        if (bag is null || bagEntries is null)
         {
             LogOcx(
                 $"ActiveX: {control.Name} persist capture " +
@@ -356,8 +381,6 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 "scalar sync + live host carry the edit");
             return null;
         }
-        var bag = BagBytesLogged(control, bagEntries, phase,
-            out var droppedNames);
         switch (OcxPropertySync.DecideExitCapture(
                     hasBag: true, bagEntries.Count,
                     droppedNames.Count))
@@ -383,7 +406,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     "(" + string.Join(", ", droppedNames) +
                     ") — that state survives in-session " +
                     "in the live host but may not survive " +
-                    "save/reopen; stream Save not called");
+                    "save/reopen; in-process stream Save " +
+                    "not called");
                 // Record the captured fingerprint like the
                 // vendor/complete-bag paths (2026-12-16
                 // audit): without it the sync's rebuild saw
@@ -398,11 +422,95 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 LogOcx(
                     $"ActiveX: {control.Name} persist " +
                     $"capture ({phase}): complete property " +
-                    "bag; stream Save not called");
+                    "bag; in-process stream Save not called");
                 _ocxCapturedBlobFingerprint[host] =
                     OleObjectBlob.Fingerprint(bag);
                 return bag;
         }
+    }
+
+    /// <summary>Run the isolated Save helper for one control
+    /// and return its stream blob, or null with the reason
+    /// logged (helper missing/crashed/timed out/refused —
+    /// the caller falls back to the vendor/bag capture, the
+    /// IDE never dies with the helper).</summary>
+    private byte[]? TryCaptureViaSaveHelper(FrmControl control,
+        VbAxHost host, string phase, byte[]? vendorBlob,
+        byte[]? bag)
+    {
+        if (_session.ActiveXInfoFor(control) is not { } model)
+            return null;
+        var storedProperty = control.GetProperty("OleObjectBlob");
+        var storedBlob = storedProperty is null
+            ? null
+            : _session.ReadFrxBlob(storedProperty);
+        // A stored vendor blob is superseded by the fresh
+        // vendor capture; sending both would let the stale
+        // document state depersist first for nothing.
+        if (vendorBlob is not null && storedBlob is not null &&
+            OleObjectBlob.UnwrapVendorState(storedBlob)
+                is not null)
+            storedBlob = null;
+        var scalars = new List<OcxSaveScalar>();
+        foreach (var property in control.Properties)
+        {
+            if (property.IsBlock ||
+                property.Value is null or
+                    FrmValue.FrxReference ||
+                OcxPropertySync.IsVolatile(property.Name))
+                continue;
+            var descriptor = model.CoClass
+                .FindProperty(property.Name);
+            if (descriptor is not { IsIndexed: false } ||
+                !(descriptor.CanPut || descriptor.CanPutRef))
+                continue;
+            switch (property.Value)
+            {
+                case FrmValue.String text:
+                    scalars.Add(new OcxSaveScalar(property.Name,
+                        descriptor.DispId, "string",
+                        Text: text.Value));
+                    break;
+                case FrmValue.Number number:
+                    scalars.Add(new OcxSaveScalar(property.Name,
+                        descriptor.DispId, "number",
+                        Number: number.Value));
+                    break;
+            }
+        }
+        var request = new OcxSaveRequest(
+            model.CoClass.Clsid.ToString("B"),
+            model.Library.Name + "." + model.CoClass.Name,
+            control.Name,
+            model.Library.Path ?? host.OcxFilePath,
+            model.Library.Bitness switch
+            {
+                AxBitness.X64 or AxBitness.Arm64 => 64,
+                _ => 32,
+            },
+            storedBlob, vendorBlob, bag, scalars);
+        LogOcx(
+            $"ActiveX: {control.Name} persist capture " +
+            $"({phase}): isolated Save helper starting " +
+            $"(stored {OleObjectBlob.Fingerprint(storedBlob)}, " +
+            $"vendor {OleObjectBlob.Fingerprint(vendorBlob)}, " +
+            $"bag {OleObjectBlob.Fingerprint(bag)}, " +
+            $"{scalars.Count} scalar(s))");
+        if (OcxSaveHelperClient.TrySave(request,
+                out var blob, out var error) && blob is not null)
+        {
+            LogOcx(
+                $"ActiveX: {control.Name} persist capture " +
+                $"({phase}): isolated Save helper produced " +
+                $"stream blob {OleObjectBlob.Fingerprint(blob)}");
+            return blob;
+        }
+        LogOcx(
+            $"ActiveX: {control.Name} persist capture " +
+            $"({phase}): isolated Save helper produced " +
+            $"nothing ({error}); falling back to " +
+            "vendor/property-bag capture");
+        return null;
     }
 
     private byte[] BagBytesLogged(FrmControl control,
