@@ -460,3 +460,20 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   유지, Output에 "sheet-cell capture: N non-empty
   cell(s)"와 재열람 "sheet-cell restore: N cell(s)
   applied" 줄.
+- 후속 20(2026-12-16, 로컬 수정·미푸시): 셀 캡처는
+  됐는데(112 bytes) 재열람에서 초기화 + 복원 줄 없음.
+  원인 후보 셋을 모두 막았다: (1) 디자인 모드
+  (ambient UserMode=False)에서는 시트 OCX가 셀 입력을
+  거부하므로(내부 편집이 UserMode를 켜는 이유) 복원
+  재생 동안만 UserMode=True로 뒤집고 끝나면 디자인
+  ambient로 복원. (2) 재열람 시 blob이 호스트 핸들
+  생성 전에 큐 flush로 적용돼, in-place 활성화가
+  워크북을 다시 초기화하면 셀이 지워질 수 있어
+  OnHandleCreated 뒤 한 번 더 재생. (3) FileName/
+  NumSheets 스칼라가 셀 blob 뒤에 적용돼 워크북을
+  초기화하지 않게 셀 blob일 때 건너뜀. 복원 줄이
+  안 보인 건 별개 버그: 생성자 Rebuild의 비-dedup
+  로그가 셸 구독 전에 유실돼, replay 버퍼(200줄)로
+  구독 시 재생한다. Windows 재확인: 재열람 Output에
+  "restore stored OleObjectBlob ... sheet-cell restore:
+  N cell(s) applied" 줄과 셀 유지.
