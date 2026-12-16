@@ -156,9 +156,18 @@ Runtime(비트수 일치) 확인, 없으면 다운로드 안내 후 중단
 Program Files (x86)) 아래 앱 이름 폴더로 복사
 (`-InstallDir`로 변경 가능) → OCX/COM 파일을 파일별 비트수에
 맞는 regsvr32로 등록 (32비트 = `SysWOW64\regsvr32.exe`,
-64비트 = `System32\regsvr32.exe`) → 바탕화면/시작 메뉴 바로가기
-→ 앱 제거 항목 등록. 제거하면 OCX 등록 해제(`/u`)까지 함께
-된다. CommonDialog shim 참조와 stdole2.tlb 같은 타입 라이브러리
+64비트 = `System32\regsvr32.exe`) → 전체 사용자용 공용
+바탕화면/시작 메뉴 바로가기(승격된 관리자 계정 프로필이 아님;
+옛 설치본의 사용자별 바로가기는 정리) → 앱 제거 항목 등록
+(EstimatedSize/InstallDate/NoModify/NoRepair/
+QuietUninstallString 포함). 이미 설치된 앱이 실행 중이면
+복사 전에 종료 안내와 함께 중단한다. 제거하면 OCX 등록
+해제(`/u`)와 함께 설치한 파일(manifest 목록 + 제거 스크립트)
+만 지우고, 폴더는 비었을 때만 지운다 — 기존/공유 폴더에
+설치했어도 그 폴더의 다른 파일은 남는다. 제거 스크립트
+자신은 종료 후 지연 정리로 삭제된다. 마법사 완료 후 바로
+실행은 관리자 권한으로 실행되며(체크박스에 표시), 일반
+권한으로 강등 실행하지 않는다. CommonDialog shim 참조와 stdole2.tlb 같은 타입 라이브러리
 전용 파일은 동봉하지 않는다 (Windows 제공/내장). OCX 파일이
 없으면 패키지 생성이 오류로 중단된다 — 등록 못 하는 패키지를
 조용히 만들지 않는다.
