@@ -28,9 +28,14 @@ namespace VB7.Compiler;
 // missing; framework/single-file payloads only), copies payload to
 // Program Files (Program Files (x86) for a win-x86 app), registers
 // each OCX/COM dll with the regsvr32 matching ITS bitness
-// (SysWOW64 for 32-bit — the classic trap), creates Desktop +
-// Start Menu shortcuts and an Add/Remove Programs entry whose
-// uninstall unregisters the OCX files and removes everything.
+// (SysWOW64 for 32-bit — the classic trap), creates all-users
+// (common) Desktop + Start Menu shortcuts — per-user folders
+// would be the elevated account's profile, the wrong desktop
+// when UAC used different admin credentials — and an
+// Add/Remove Programs entry whose uninstall unregisters the
+// OCX files and removes only the files it installed (the
+// install folder may be an existing/shared folder; anything
+// else in it is the user's and stays).
 //
 // The scripts are generic: everything project-specific lives in
 // manifest.json, which the scripts read. That keeps the generated
@@ -818,7 +823,13 @@ public static class SetupPackage
                     : "설치 중 오류가 발생했습니다. 이전 단계의 설치 기록을 " +
                       "확인하세요.\n.NET 런타임 안내가 표시된 경우 런타임을 " +
                       "먼저 설치한 뒤 다시 실행하세요.";
-                _launchCheck.Text = _manifest.Name + " 지금 실행";
+                // The wizard runs elevated, so the launched app
+                // inherits administrator rights. De-elevating
+                // reliably needs shell-token tricks that cannot
+                // be verified headlessly, so say so on the
+                // checkbox instead of pretending otherwise.
+                _launchCheck.Text = _manifest.Name +
+                    " 지금 실행 (관리자 권한으로 실행됩니다)";
                 _launchCheck.Visible = _installed &&
                                        _manifest.Exe.Length > 0;
                 if (!_installed)
@@ -1273,6 +1284,10 @@ public static class SetupPackage
             $programFiles = if ($isX86 -and ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
             $InstallDir = Join-Path $programFiles $manifest.name
         }
+        if (-not [IO.Path]::IsPathRooted($InstallDir)) {
+            $InstallDir = Join-Path (Get-Location).Path $InstallDir
+        }
+        $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
         # .NET Desktop Runtime check (framework / single-file payloads).
         if ($manifest.requiresDesktopRuntime -and -not $SkipRuntimeCheck) {
@@ -1294,6 +1309,19 @@ public static class SetupPackage
             }
         }
 
+        # Reinstall/upgrade over a running copy would fail mid-copy
+        # with a raw "file in use" error; say so up front instead.
+        $exeTarget = Join-Path $InstallDir $manifest.exe
+        if (Test-Path -LiteralPath $exeTarget) {
+            $exeName = [IO.Path]::GetFileNameWithoutExtension($manifest.exe)
+            $running = @(Get-Process -Name $exeName -ErrorAction SilentlyContinue |
+                Where-Object { try { $_.Path -eq $exeTarget } catch { $false } })
+            if ($running.Count -gt 0) {
+                Write-Host "오류: $($manifest.name)이(가) 실행 중입니다. 프로그램을 종료한 뒤 다시 설치하세요."
+                exit 1
+            }
+        }
+
         Write-Host "$($manifest.name) $($manifest.version) 설치 중 -> $InstallDir"
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
         $payload = Join-Path $here 'payload'
@@ -1301,7 +1329,13 @@ public static class SetupPackage
             $source = Join-Path $payload ($file -replace '/', '\')
             $target = Join-Path $InstallDir ($file -replace '/', '\')
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
-            Copy-Item -LiteralPath $source -Destination $target -Force
+            try {
+                Copy-Item -LiteralPath $source -Destination $target -Force
+            } catch {
+                Write-Host "오류: $file 파일을 복사할 수 없습니다. $($manifest.name)이나 해당 파일을 사용하는 프로그램이 실행 중이면 종료한 뒤 다시 설치하세요."
+                Write-Host "  $($_.Exception.Message)"
+                exit 1
+            }
         }
         # Keep the uninstaller + manifest in the install folder so
         # Add/Remove Programs can run it later.
@@ -1335,10 +1369,27 @@ public static class SetupPackage
         }
 
         if (-not $NoShortcut) {
+            # All-users install (Program Files + HKLM): shortcuts go
+            # to the common desktop / start menu. The per-user
+            # folders would be the elevated account's profile, the
+            # wrong desktop when UAC used different admin
+            # credentials. Remove a per-user shortcut left by older
+            # installs so the same account does not see two icons.
+            $legacyFolders = @()
+            $userDesktop = [Environment]::GetFolderPath('Desktop')
+            if ($userDesktop) { $legacyFolders += $userDesktop }
+            $userStartMenu = [Environment]::GetFolderPath('StartMenu')
+            if ($userStartMenu) { $legacyFolders += (Join-Path $userStartMenu 'Programs') }
+            foreach ($folder in $legacyFolders) {
+                $legacy = Join-Path $folder "$($manifest.name).lnk"
+                if (Test-Path -LiteralPath $legacy) {
+                    Remove-Item -LiteralPath $legacy -Force -ErrorAction SilentlyContinue
+                }
+            }
             $shell = New-Object -ComObject WScript.Shell
             $exePath = Join-Path $InstallDir $manifest.exe
-            foreach ($folder in @([Environment]::GetFolderPath('Desktop'),
-                                  (Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'))) {
+            foreach ($folder in @([Environment]::GetFolderPath('CommonDesktopDirectory'),
+                                  [Environment]::GetFolderPath('CommonPrograms'))) {
                 if ($folder -and (Test-Path $folder)) {
                     $shortcut = $shell.CreateShortcut((Join-Path $folder "$($manifest.name).lnk"))
                     $shortcut.TargetPath = $exePath
@@ -1355,8 +1406,23 @@ public static class SetupPackage
         Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value $manifest.version
         if ($manifest.company) { Set-ItemProperty -Path $uninstallKey -Name Publisher -Value $manifest.company }
         Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $InstallDir
-        Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\uninstall.ps1`" -InstallDir `"$InstallDir`""
+        $uninstallCommand = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\uninstall.ps1`" -InstallDir `"$InstallDir`""
+        Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value $uninstallCommand
+        Set-ItemProperty -Path $uninstallKey -Name QuietUninstallString -Value ($uninstallCommand + ' -Quiet')
         Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value (Join-Path $InstallDir $manifest.exe)
+        $payloadBytes = 0
+        foreach ($file in $manifest.files) {
+            $installed = Join-Path $InstallDir ($file -replace '/', '\')
+            if (Test-Path -LiteralPath $installed) {
+                $payloadBytes += (Get-Item -LiteralPath $installed).Length
+            }
+        }
+        $estimatedSizeKb = [int][Math]::Min([int]::MaxValue,
+            [Math]::Max(1, [Math]::Ceiling($payloadBytes / 1024)))
+        Set-ItemProperty -Path $uninstallKey -Name EstimatedSize -Value $estimatedSizeKb -Type DWord
+        Set-ItemProperty -Path $uninstallKey -Name InstallDate -Value (Get-Date -Format 'yyyyMMdd')
+        Set-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -Type DWord
+        Set-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -Type DWord
 
         Write-Host "설치 완료: $InstallDir\$($manifest.exe)"
         """;
@@ -1365,9 +1431,13 @@ public static class SetupPackage
         # VB7 setup package uninstaller. Reads manifest.json next to
         # this script (or in the install folder).
         param(
-            [string]$InstallDir = ""
+            [string]$InstallDir = "",
+            # Accepted for QuietUninstallString; this script never
+            # prompts, so quiet and normal runs behave the same.
+            [switch]$Quiet
         )
         $ErrorActionPreference = 'Stop'
+        try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
         $here = Split-Path -Parent $MyInvocation.MyCommand.Path
         $manifestPath = Join-Path $here 'manifest.json'
         if (-not (Test-Path $manifestPath) -and $InstallDir) {
@@ -1379,13 +1449,31 @@ public static class SetupPackage
             $programFiles = if ($isX86 -and ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
             $InstallDir = Join-Path $programFiles $manifest.name
         }
+        if (-not [IO.Path]::IsPathRooted($InstallDir)) {
+            $InstallDir = Join-Path (Get-Location).Path $InstallDir
+        }
+        $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
         $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
         if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            Start-Process powershell.exe -Verb RunAs -ArgumentList @(
-                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                 "`"$($MyInvocation.MyCommand.Path)`"", '-InstallDir', "`"$InstallDir`"")
+            if ($Quiet) { $argList += '-Quiet' }
+            Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
             exit 0
+        }
+
+        # Removing files under a running copy half-uninstalls (OCX
+        # unregistered, exe locked); refuse up front instead.
+        $exeTarget = Join-Path $InstallDir $manifest.exe
+        if (Test-Path -LiteralPath $exeTarget) {
+            $exeName = [IO.Path]::GetFileNameWithoutExtension($manifest.exe)
+            $running = @(Get-Process -Name $exeName -ErrorAction SilentlyContinue |
+                Where-Object { try { $_.Path -eq $exeTarget } catch { $false } })
+            if ($running.Count -gt 0) {
+                Write-Host "오류: $($manifest.name)이(가) 실행 중입니다. 프로그램을 종료한 뒤 다시 제거하세요."
+                exit 1
+            }
         }
 
         Write-Host "$($manifest.name) 제거 중 <- $InstallDir"
@@ -1411,23 +1499,104 @@ public static class SetupPackage
             }
         }
 
-        foreach ($folder in @([Environment]::GetFolderPath('Desktop'),
-                              (Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'))) {
+        # Shortcuts live in the common (all-users) folders; also
+        # clean the per-user folders older installs used.
+        $shortcutFolders = @([Environment]::GetFolderPath('CommonDesktopDirectory'),
+                             [Environment]::GetFolderPath('CommonPrograms'))
+        $userDesktop = [Environment]::GetFolderPath('Desktop')
+        if ($userDesktop) { $shortcutFolders += $userDesktop }
+        $userStartMenu = [Environment]::GetFolderPath('StartMenu')
+        if ($userStartMenu) { $shortcutFolders += (Join-Path $userStartMenu 'Programs') }
+        foreach ($folder in $shortcutFolders) {
+            if (-not $folder) { continue }
             $link = Join-Path $folder "$($manifest.name).lnk"
-            if (Test-Path $link) { Remove-Item -LiteralPath $link -Force }
+            if (Test-Path -LiteralPath $link) {
+                Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+            }
         }
 
         $uninstallKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($manifest.name)"
         if (Test-Path $uninstallKey) { Remove-Item -Path $uninstallKey -Recurse -Force }
 
-        if (Test-Path $InstallDir) {
-            # This script may live inside the install folder; delete
-            # everything else now and let a delayed cmd remove the
-            # folder (and this script) after we exit.
-            Get-ChildItem -LiteralPath $InstallDir -Force |
-                Where-Object { $_.FullName -ne $MyInvocation.MyCommand.Path } |
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-            Start-Process cmd.exe -ArgumentList @('/c', "timeout /t 2 /nobreak >nul & rmdir /s /q `"$InstallDir`"") -WindowStyle Hidden
+        if (Test-Path -LiteralPath $InstallDir) {
+            # Delete only what the installer put there (manifest
+            # files + uninstaller + manifest). The user may have
+            # chosen an existing/shared folder as InstallDir;
+            # anything else in it is theirs and stays. Folders are
+            # removed only when they end up empty.
+            $installRoot = $InstallDir.TrimEnd('\') + '\'
+            $selfPath = [IO.Path]::GetFullPath($MyInvocation.MyCommand.Path)
+            $selfInInstall = $selfPath.StartsWith($installRoot,
+                [StringComparison]::OrdinalIgnoreCase)
+            $relativeFiles = @($manifest.files) +
+                @('uninstall.ps1', 'uninstall.bat', 'manifest.json') +
+                @($manifest.components | ForEach-Object { $_.file })
+            $deferred = @()
+            $installedDirs = @()
+            foreach ($file in ($relativeFiles | Select-Object -Unique)) {
+                if (-not $file) { continue }
+                $target = [IO.Path]::GetFullPath(
+                    (Join-Path $InstallDir ($file -replace '/', '\')))
+                if (-not $target.StartsWith($installRoot,
+                        [StringComparison]::OrdinalIgnoreCase)) {
+                    Write-Host "경고: 설치 폴더 밖의 항목은 건너뜁니다: $file"
+                    continue
+                }
+                $parent = Split-Path -Parent $target
+                while ($parent -and $parent.Length -ge $InstallDir.Length) {
+                    $installedDirs += $parent
+                    if ($parent -eq $InstallDir) { break }
+                    $parent = Split-Path -Parent $parent
+                }
+                # This script (and the .bat that may have launched
+                # it) cannot reliably delete themselves while
+                # running; the delayed cleanup below removes them
+                # after exit. Files still locked after the first
+                # attempt are deferred the same way.
+                if ($selfInInstall -and ($target -eq $selfPath -or
+                        $target -eq (Join-Path $InstallDir 'uninstall.bat'))) {
+                    $deferred += $target
+                    continue
+                }
+                if (Test-Path -LiteralPath $target) {
+                    Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $target) { $deferred += $target }
+                }
+            }
+            $installedDirs = @($installedDirs | Select-Object -Unique |
+                Sort-Object { $_.Length } -Descending)
+            foreach ($folder in $installedDirs) {
+                if ((Test-Path -LiteralPath $folder) -and
+                    -not (Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+                    Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if ($deferred.Count -gt 0) {
+                # Delayed cleanup: delete the deferred files, then
+                # the folders that held installed files, only if
+                # empty. EncodedCommand keeps paths with spaces or
+                # quotes intact (no cmd %VAR% expansion either).
+                $cleanupLines = @('Start-Sleep -Seconds 2')
+                foreach ($target in $deferred) {
+                    $cleanupLines += "Remove-Item -LiteralPath '" +
+                        ($target -replace "'", "''") +
+                        "' -Force -ErrorAction SilentlyContinue"
+                }
+                foreach ($folder in $installedDirs) {
+                    $quoted = "'" + ($folder -replace "'", "''") + "'"
+                    $cleanupLines += "if ((Test-Path -LiteralPath $quoted) -and " +
+                        "-not (Get-ChildItem -LiteralPath $quoted -Force " +
+                        "-ErrorAction SilentlyContinue)) { " +
+                        "Remove-Item -LiteralPath $quoted -Force " +
+                        "-ErrorAction SilentlyContinue }"
+                }
+                $encoded = [Convert]::ToBase64String(
+                    [Text.Encoding]::Unicode.GetBytes($cleanupLines -join "`n"))
+                Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+                    '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                    '-EncodedCommand', $encoded)
+                Write-Host "일부 파일은 종료 후 정리를 시도합니다. 프로그램이 실행 중이었다면 종료해 주세요."
+            }
         }
         Write-Host "제거 완료: $($manifest.name)"
         """;
