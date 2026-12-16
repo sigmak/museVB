@@ -1,3 +1,5 @@
+[한국어](README.md) | [English](README.en.md)
+
 # museVB
 
 VB6 문법에 .NET을 지원하는 쉽고 가볍고 빠른 개발 도구.
