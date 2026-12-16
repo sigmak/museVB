@@ -1746,7 +1746,18 @@ public sealed partial class CodeGen
         var target = TargetExpr(module, control);
         var model = OcxModelFor(control);
         // Design-time persisted state first; text properties below
-        // then override it, as in VB6.
+        // then override it, as in VB6. Exception: when an
+        // OleObjectBlob was loaded, FileName/NumSheets text
+        // scalars must not follow it — they can re-initialize
+        // the workbook the blob just restored (VB6 original
+        // project opening reset, 2026-12-16; designer parity
+        // in DesignCanvas.ApplyOcxDesignProperties).
+        var hasOleObjectBlob = control.Properties.Any(property =>
+            property.Name.Equals("OleObjectBlob",
+                StringComparison.OrdinalIgnoreCase) &&
+            property.Value is FrmValue.FrxReference &&
+            _frxBlobs.ContainsKey(module.Name + ":" +
+                control.Name + ":" + property.Name));
         if (model is not null)
             EmitOcxFrxBlobs(sb, module, control, target, pad, model.Value.CoClass);
         foreach (var property in control.Properties)
@@ -1772,6 +1783,18 @@ public sealed partial class CodeGen
                         $"({FrmSerializer.FormatValue(property.Value)}) not loaded " +
                         "(no type-library model; placeholder)");
                 // With a model, EmitOcxFrxBlobs handled it above.
+                continue;
+            }
+            if (hasOleObjectBlob &&
+                (name.Equals("FileName",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 name.Equals("NumSheets",
+                     StringComparison.OrdinalIgnoreCase)))
+            {
+                sb.AppendLine(pad +
+                    $"// {control.Name}.{name}: carried by the " +
+                    "OleObjectBlob above; not re-applied " +
+                    "(would re-initialize the workbook)");
                 continue;
             }
             // VB6 extender persistence (_ExtentX/_ExtentY/_Version/
