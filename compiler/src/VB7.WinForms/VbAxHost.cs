@@ -3232,16 +3232,21 @@ public class VbAxHost : AxHost, IVbControl
                         ? $", argument {argError}" : "") +
                     ").");
             }
-            // ByRef write-back into the caller's array.
+            // ByRef write-back into the caller's array. The
+            // storage holds the pointed-to data itself
+            // (short for VT_BYREF|VT_I2, BSTR* slot for
+            // VT_BYREF|VT_BSTR, a whole VARIANT only for
+            // VT_BYREF|VT_VARIANT) — see Variant.FromObject.
             for (var i = 0; i < args.Length; i++)
             {
                 if (byRefInners[i] == IntPtr.Zero) continue;
-                var inner = Marshal.PtrToStructure<Variant>(
-                    byRefInners[i]);
-                args[i] = inner.ToObject();
-                Variant.Clear(ref inner);
-                Marshal.StructureToPtr(new Variant(),
-                    byRefInners[i], fDeleteOld: false);
+                var effective = (ushort)(
+                    variants[args.Length - 1 - i].VarType &
+                    ~Variant.ByRefFlag);
+                args[i] = Variant.ReadByRefValue(
+                    byRefInners[i], effective);
+                Variant.ClearByRefValue(
+                    byRefInners[i], effective);
             }
             var value = result.ToObject();
             Variant.Clear(ref result);
@@ -3253,13 +3258,15 @@ public class VbAxHost : AxHost, IVbControl
             {
                 if (byRefInners[args.Length - 1 - i] != IntPtr.Zero)
                 {
-                    // Inner payload (BSTR/SAFEARRAY/interface) is
-                    // ours unless the write-back loop already
-                    // cleared it; VariantClear on a cleared variant
-                    // (VT_EMPTY) is a no-op, so always clear.
-                    var inner = Marshal.PtrToStructure<Variant>(
-                        byRefInners[args.Length - 1 - i]);
-                    Variant.Clear(ref inner);
+                    // Pointed-to payload (BSTR/SAFEARRAY/
+                    // interface/VARIANT) is ours unless the
+                    // write-back loop already cleared it;
+                    // ClearByRefValue zeroes the storage, so
+                    // clearing again is a no-op.
+                    Variant.ClearByRefValue(
+                        byRefInners[args.Length - 1 - i],
+                        (ushort)(variants[i].VarType &
+                                 ~Variant.ByRefFlag));
                     Marshal.FreeHGlobal(byRefInners[args.Length - 1 - i]);
                 }
                 else
@@ -4109,6 +4116,35 @@ public class VbAxHost : AxHost, IVbControl
         }
     }
 
+    /// <summary>ByRef read-back values after a vendor
+    /// save/load call, for the persist log ("" when the
+    /// attempt has no ByRef slot). The control may rewrite
+    /// e.g. pFileType to the format it actually used;
+    /// seeing that in the log distinguishes "filled value
+    /// accepted" from "silently coerced".</summary>
+    private static string VendorReadBack(
+        IReadOnlyList<VendorArg> attempt, object?[] args)
+    {
+        var parts = new List<string>();
+        for (var i = 0; i < attempt.Count && i < args.Length; i++)
+        {
+            if (!attempt[i].ByRef) continue;
+            parts.Add($"arg{i}=" + (args[i] switch
+            {
+                null => "Nothing",
+                bool flag => flag ? "True" : "False",
+                string text => "\"" + text + "\"",
+                IFormattable number => number.ToString(null,
+                    System.Globalization
+                        .CultureInfo.InvariantCulture),
+                var other => other.ToString()?
+                    .Split('\n')[0] ?? "",
+            }));
+        }
+        return parts.Count == 0 ? ""
+            : "; ByRef read-back: " + string.Join(", ", parts);
+    }
+
     /// <summary>Capture design-time state through the
     /// control's own save-to-file dispatch method (F1Book
     /// Write, fpSpread SaveToFile — discovered generically
@@ -4151,6 +4187,13 @@ public class VbAxHost : AxHost, IVbControl
                     var path = Path.Combine(dir, "state");
                     var args = attempt
                         .Select(a => a.ToObject(path)).ToArray();
+                    // ByRef scalar slots (TTF160 pFileType)
+                    // need VT_BYREF|VARTYPE hints or the
+                    // control sees a by-value variant where
+                    // it expects a pointer; args is mutated
+                    // in place with the read-back values.
+                    var hints = attempt
+                        .Select(a => a.DispatchHint).ToArray();
                     var described = string.Join(", ",
                         attempt.Select(a => a.Describe()));
                     Crumb($"vendor {candidate.SaveMethod}" +
@@ -4160,9 +4203,9 @@ public class VbAxHost : AxHost, IVbControl
                     {
                         result = candidate.SaveDispId != 0
                             ? CallMemberByDispId(
-                                candidate.SaveDispId, args)
+                                candidate.SaveDispId, args, hints)
                             : CallMember(candidate.SaveMethod,
-                                args);
+                                args, hints);
                     }
                     catch (Exception ex)
                         when (ex is not OutOfMemoryException)
@@ -4182,7 +4225,9 @@ public class VbAxHost : AxHost, IVbControl
                     PersistLog(
                         $"vendor {candidate.SaveMethod}" +
                         $"({described}) -> " +
-                        $"{result ?? "void"}; files: " +
+                        $"{result ?? "void"}" +
+                        VendorReadBack(attempt, args) +
+                        "; files: " +
                         (files.Count == 0
                             ? "none"
                             : string.Join(", ", files.Select(
@@ -4248,16 +4293,22 @@ public class VbAxHost : AxHost, IVbControl
             {
                 var args = attempt
                     .Select(a => a.ToObject(path)).ToArray();
+                // ByRef scalar slots (TTF160 Read's
+                // pFileType): fill with the attempt value,
+                // pass VT_BYREF|VARTYPE, read back after.
+                var hints = attempt
+                    .Select(a => a.DispatchHint).ToArray();
                 var described = string.Join(", ",
                     attempt.Select(a => a.Describe()));
                 Crumb($"vendor {state.LoadMethod}({described})");
                 try
                 {
                     var result = CallMember(state.LoadMethod,
-                        args);
+                        args, hints);
                     PersistLog(
                         $"vendor {state.LoadMethod}" +
-                        $"({described}) -> {result ?? "void"}");
+                        $"({described}) -> {result ?? "void"}" +
+                        VendorReadBack(attempt, args));
                     if (result is bool ok && !ok)
                     {
                         failures.Add(
@@ -4927,15 +4978,198 @@ public class VbAxHost : AxHost, IVbControl
             bool byRef, out IntPtr byRefInner)
         {
             byRefInner = IntPtr.Zero;
-            var variant = FromObjectCore(value, vtHint & ~ByRefFlag);
+            var baseHint = vtHint & ~ByRefFlag;
+            var variant = FromObjectCore(value, baseHint);
             if (!byRef) return variant;
-            byRefInner = ComBuffers.AllocZeroed(Marshal.SizeOf<Variant>());
-            Marshal.StructureToPtr(variant, byRefInner, fDeleteOld: false);
+            // VT_BYREF|VT_x points at data of type x itself:
+            // a short for VT_I2, a BSTR slot for VT_BSTR, a
+            // SAFEARRAY slot for VT_ARRAY|elem — a whole
+            // VARIANT only for VT_BYREF|VT_VARIANT. The old
+            // shape (pointer to a VARIANT struct for every
+            // type) made a ByRef Integer parameter read the
+            // inner vt field (2) as its value, so F1Book
+            // Read's pFileType could never receive the
+            // filled attempt value (2026-12-16).
+            var effective = EffectiveByRefType(baseHint, variant);
+            byRefInner = ComBuffers.AllocZeroed(
+                Marshal.SizeOf<Variant>());
+            WriteByRefPayload(byRefInner, effective, variant);
             return new Variant
             {
-                VarType = (ushort)(variant.VarType | ByRefFlag),
+                VarType = (ushort)(effective | ByRefFlag),
                 Pointer = byRefInner,
             };
+        }
+
+        /// <summary>Base VARTYPE of a ByRef slot: VT_VARIANT
+        /// when the parameter is Variant-typed (or the value
+        /// is Empty/Null with no typed hint), else the
+        /// coerced variant's own type (array flag included).</summary>
+        private static ushort EffectiveByRefType(
+            int baseHint, Variant variant) =>
+            baseHint == 12 ||
+            (baseHint == 0 && variant.VarType is 0 or 1)
+                ? (ushort)12
+                : variant.VarType;
+
+        /// <summary>Write a coerced variant's payload into
+        /// ByRef storage in pointed-to form (value at
+        /// offset 0, not the VARIANT union offset).</summary>
+        private static void WriteByRefPayload(
+            IntPtr storage, ushort effective, Variant variant)
+        {
+            if (effective == 12)
+            {
+                Marshal.StructureToPtr(variant, storage,
+                    fDeleteOld: false);
+                return;
+            }
+            if (effective == 14)
+            {
+                // DECIMAL*: same 16 bytes as the VT_DECIMAL
+                // variant except the leading vt word is
+                // DECIMAL.wReserved (0); scale/sign/Hi32/
+                // Lo64 already sit at the same offsets.
+                Marshal.StructureToPtr(variant, storage,
+                    fDeleteOld: false);
+                Marshal.WriteInt16(storage, 0);
+                return;
+            }
+            if (IsPointerPayload(effective))
+            {
+                Marshal.WriteIntPtr(storage, variant.Pointer);
+                return;
+            }
+            switch (effective)
+            {
+                case 17: // VT_UI1
+                    Marshal.WriteByte(storage, variant.ByteValue);
+                    break;
+                case 2 or 11 or 18: // VT_I2/VT_BOOL/VT_UI2
+                    Marshal.WriteInt16(storage,
+                        variant.ShortValue);
+                    break;
+                case 4: // VT_R4
+                    Marshal.WriteInt32(storage,
+                        BitConverter.SingleToInt32Bits(
+                            variant.SingleValue));
+                    break;
+                case 5 or 7: // VT_R8/VT_DATE
+                    Marshal.WriteInt64(storage,
+                        BitConverter.DoubleToInt64Bits(
+                            variant.DoubleValue));
+                    break;
+                case 6 or 20 or 21: // VT_CY/VT_I8/VT_UI8
+                    Marshal.WriteInt64(storage,
+                        variant.Int64Value);
+                    break;
+                default: // VT_I4/VT_INT/VT_UINT/VT_UI4/VT_ERROR
+                    Marshal.WriteInt32(storage,
+                        variant.LongValue);
+                    break;
+            }
+        }
+
+        private static bool IsPointerPayload(ushort effective) =>
+            (effective & ArrayFlag) != 0 ||
+            effective is 8 or 9 or 13; // BSTR/DISPATCH/UNKNOWN
+
+        /// <summary>Read pointed-to ByRef data back as a CLR
+        /// value (the inverse of WriteByRefPayload).</summary>
+        internal static object? ReadByRefValue(
+            IntPtr storage, ushort effective)
+        {
+            if (storage == IntPtr.Zero) return null;
+            if (effective == 12)
+                return Marshal.PtrToStructure<Variant>(storage)
+                    .ToObject();
+            var variant = new Variant { VarType = effective };
+            if (effective == 14)
+            {
+                variant = Marshal.PtrToStructure<Variant>(storage);
+                variant.VarType = 14;
+                return variant.ToObject();
+            }
+            if (IsPointerPayload(effective))
+            {
+                variant.Pointer = Marshal.ReadIntPtr(storage);
+                return variant.ToObject();
+            }
+            switch (effective)
+            {
+                case 17:
+                    variant.ByteValue = Marshal.ReadByte(storage);
+                    break;
+                case 2 or 11 or 18:
+                    variant.ShortValue =
+                        Marshal.ReadInt16(storage);
+                    break;
+                case 4:
+                    variant.SingleValue =
+                        BitConverter.Int32BitsToSingle(
+                            Marshal.ReadInt32(storage));
+                    break;
+                case 5 or 7:
+                    variant.DoubleValue =
+                        BitConverter.Int64BitsToDouble(
+                            Marshal.ReadInt64(storage));
+                    break;
+                case 6 or 20 or 21:
+                    variant.Int64Value =
+                        Marshal.ReadInt64(storage);
+                    break;
+                default:
+                    variant.LongValue =
+                        Marshal.ReadInt32(storage);
+                    break;
+            }
+            return variant.ToObject();
+        }
+
+        /// <summary>Free pointed-to ByRef payload (BSTR/
+        /// SAFEARRAY/interface/VARIANT) and null its slot so
+        /// a second clear is a no-op. Scalar payloads own
+        /// nothing. Only the payload slot itself is touched:
+        /// foreign storage (event sink) may be exactly one
+        /// short wide.</summary>
+        internal static void ClearByRefValue(
+            IntPtr storage, ushort effective)
+        {
+            if (storage == IntPtr.Zero) return;
+            if (effective == 12)
+            {
+                var inner =
+                    Marshal.PtrToStructure<Variant>(storage);
+                Clear(ref inner);
+                Marshal.StructureToPtr(new Variant(), storage,
+                    fDeleteOld: false);
+            }
+            else if (IsPointerPayload(effective))
+            {
+                var variant = new Variant
+                {
+                    VarType = effective,
+                    Pointer = Marshal.ReadIntPtr(storage),
+                };
+                Clear(ref variant);
+                Marshal.WriteIntPtr(storage, IntPtr.Zero);
+            }
+        }
+
+        /// <summary>Replace pointed-to ByRef data with a new
+        /// value (event-sink write-back: handler-modified
+        /// Cancel etc.). Frees the old payload first, per
+        /// [in,out] ownership.</summary>
+        internal static void ReplaceByRefValue(
+            IntPtr storage, ushort effective, object? value)
+        {
+            if (storage == IntPtr.Zero) return;
+            ClearByRefValue(storage, effective);
+            // Array slots keep their VT_ARRAY hint so the
+            // replacement marshals as a SAFEARRAY.
+            var variant = FromObjectCore(value, effective);
+            WriteByRefPayload(storage,
+                EffectiveByRefType(effective, variant), variant);
         }
 
         private static Variant FromObjectCore(object? value, int vtHint)
@@ -5055,9 +5289,9 @@ public class VbAxHost : AxHost, IVbControl
 
         public object? ToObject()
         {
-            if ((VarType & ByRefFlag) != 0 && Pointer != IntPtr.Zero)
-                return Marshal.PtrToStructure<Variant>(Pointer)
-                    .ToObject();
+            if ((VarType & ByRefFlag) != 0)
+                return ReadByRefValue(Pointer,
+                    (ushort)(VarType & ~ByRefFlag));
             if ((VarType & ArrayFlag) != 0)
             {
                 // SAFEARRAY -> CLR array (typed by element VARTYPE,
@@ -5491,13 +5725,13 @@ public class VbAxHost : AxHost, IVbControl
                     if ((variant.VarType & Variant.ByRefFlag) == 0 ||
                         variant.Pointer == IntPtr.Zero)
                         continue;
-                    var inner = Marshal.PtrToStructure<Variant>(
-                        variant.Pointer);
-                    var updated = Variant.FromObject(modified[i],
-                        inner.VarType, false, out _);
-                    Variant.Clear(ref inner);
-                    Marshal.StructureToPtr(updated, variant.Pointer,
-                        fDeleteOld: false);
+                    // Pointed-to data in its own type's form
+                    // (short for VT_BYREF|VT_I2 Cancel, whole
+                    // VARIANT only for VT_BYREF|VT_VARIANT).
+                    Variant.ReplaceByRefValue(variant.Pointer,
+                        (ushort)(variant.VarType &
+                                 ~Variant.ByRefFlag),
+                        modified[i]);
                 }
             }
             result = new Variant { VarType = 0 };

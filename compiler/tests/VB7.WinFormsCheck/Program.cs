@@ -1075,8 +1075,13 @@ Check("activex: .frx property bag round-trip + frm bridge", () =>
 Check("activex: vendor save/load discovery + blob round-trip", () =>
 {
     // F1Book shape: Write(FileName, FileType As Integer) /
-    // Read(FileName, FileType) — the pair that carries cell
-    // data when the bag does not and stream Save faults.
+    // Read(FileName, pFileType As Integer) — the pair that
+    // carries cell data when the bag does not and stream
+    // Save faults. TTF160 declares Read's pFileType ByRef
+    // (VB6 default); rejecting ByRef left no vendor pair
+    // at all and internal-edit state was never captured
+    // (user log 2026-12-16), so ByRef scalars are filled
+    // and read back instead.
     var f1 = new AxCoClass("F1Book", Guid.NewGuid(),
         Methods: new[]
         {
@@ -1088,9 +1093,9 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
             }),
             new AxMethod("Read", 101, AxType.Long, new[]
             {
-                new AxParameter("FileName", AxType.String),
-                new AxParameter("FileType",
-                    new AxType(AxVarType.Short)),
+                new AxParameter("pFileName", AxType.String),
+                new AxParameter("pFileType",
+                    new AxType(AxVarType.Short, ByRef: true)),
             }),
             // Decoys: never persistence candidates.
             new AxMethod("PrintToFile", 102, AxType.Void, new[]
@@ -1110,6 +1115,58 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            found[0].SaveAttempts[0][1].IntValue == 1 &&
            found[0].SaveAttempts[0][1].ToObject("x") is short,
         "FileType guessed 1 first, marshaled as VT_I2 short");
+    Assert(found[0].LoadAttempts.Count == 4 &&
+           found[0].LoadAttempts[0][1].IntValue == 1 &&
+           found[0].LoadAttempts[0][1].ByRef &&
+           found[0].LoadAttempts[0][1].DispatchHint ==
+               (2 | 0x4000) &&
+           found[0].LoadAttempts[0][1].ToObject("x") is short &&
+           found[0].LoadAttempts.All(a => a[1].ByRef) &&
+           found[0].LoadAttempts.Select(a => a[1].IntValue)
+               .SequenceEqual(new long[] { 1, 0, 2, 3 }),
+        "ByRef pFileType filled 1/0/2/3, VT_BYREF|VT_I2 hint");
+
+    // ByRef scalars generally: filename string, boolean and
+    // a defaulted numeric all fill + read back; only
+    // array/object shapes stay rejected (below).
+    var byRefScalars = new AxCoClass("ByRefScalars",
+        Guid.NewGuid(), Methods: new[]
+        {
+            new AxMethod("SaveToFile", 300, AxType.Boolean,
+                new[]
+                {
+                    new AxParameter("FileName",
+                        new AxType(AxVarType.String,
+                            ByRef: true)),
+                    new AxParameter("DataOnly",
+                        new AxType(AxVarType.Boolean,
+                            ByRef: true)),
+                    new AxParameter("Version",
+                        new AxType(AxVarType.Long,
+                            ByRef: true),
+                        Optional: true, DefaultValue: 3,
+                        HasDefault: true),
+                }),
+            new AxMethod("LoadFromFile", 301, AxType.Boolean,
+                new[]
+                {
+                    new AxParameter("FileName",
+                        new AxType(AxVarType.String,
+                            ByRef: true)),
+                }),
+        });
+    var byRefFound = VendorStateDiscovery.Discover(byRefScalars);
+    Assert(byRefFound.Count == 1 &&
+           byRefFound[0].SaveAttempts[0].All(a => a.ByRef) &&
+           byRefFound[0].SaveAttempts[0][0].DispatchHint ==
+               (8 | 0x4000) &&
+           byRefFound[0].SaveAttempts[0][1].DispatchHint ==
+               (11 | 0x4000) &&
+           byRefFound[0].SaveAttempts[0][2].IntValue == 3 &&
+           byRefFound[0].SaveAttempts[0][2].DispatchHint ==
+               (3 | 0x4000) &&
+           byRefFound[0].LoadAttempts[0][0].ByRef,
+        "ByRef string/bool/defaulted long scalars discovered");
 
     // fpSpread shape: SaveToFile(FileName, DataOnly) As Boolean.
     var spread = new AxCoClass("fpSpread", Guid.NewGuid(),
@@ -1159,8 +1216,11 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
             new AxMethod("Write", 1, AxType.Long, new[]
             {
                 new AxParameter("FileName", AxType.String),
+                // ByRef does not rescue an object parameter:
+                // only ByRef scalars are fillable.
                 new AxParameter("Stream",
-                    new AxType(AxVarType.Dispatch)),
+                    new AxType(AxVarType.Dispatch,
+                        ByRef: true)),
             }),
             new AxMethod("Read", 2, AxType.Long, new[]
             {
@@ -1185,8 +1245,12 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            back.Payload.SequenceEqual(state.Payload) &&
            back.LoadAttempts.Count ==
                state.LoadAttempts.Count &&
-           back.LoadAttempts[0][1].IntValue == 1,
-        "vendor state blob round-trips");
+           back.LoadAttempts[0][1].IntValue == 1 &&
+           back.LoadAttempts[0][1].ByRef &&
+           back.LoadAttempts[0][1].DispatchHint ==
+               (2 | 0x4000) &&
+           !back.LoadAttempts[0][0].ByRef,
+        "vendor state blob round-trips incl. ByRef pFileType");
     Assert(OleObjectBlob.UnwrapVendorState(
                OleObjectBlob.WrapFileState(state.Payload)) is null,
         "file-tagged blob is not vendor state");
