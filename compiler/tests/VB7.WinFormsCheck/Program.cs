@@ -1213,6 +1213,123 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
                ".vts",
         "enum FileType values used, workbook first");
 
+    // 2026-12-16 audit: a realistic native .vts (2 KiB,
+    // ~20% binary, no OLE magic) scored ~570 — never
+    // "strong" — so capture always ran .xls next and its
+    // OLE magic discarded the native workbook; failing
+    // that, all ~17 attempts ran every capture. A binary
+    // workbook-extension payload is strong; a text export
+    // merely carrying our .vts filename is not.
+    var nativeVts = new byte[2048];
+    for (var i = 0; i < nativeVts.Length; i++)
+        nativeVts[i] = i % 5 == 0 ? (byte)0 : (byte)'A';
+    var textNamedVts = System.Text.Encoding.ASCII.GetBytes(
+        string.Join("\t", Enumerable.Repeat("cell", 512)));
+    // Any workbook file stops the search (2026-12-16:
+    // F1Book died on the later .htm attempt), even a
+    // small/text-like one; a .txt export never does.
+    Assert(VendorStateScoring.IsStrong(nativeVts,
+               "state.vts") &&
+           VendorStateScoring.IsStrong(textNamedVts,
+               "state.vts") &&
+           VendorStateScoring.IsStrong(
+               new byte[] { 1 }, "state.xls") &&
+           !VendorStateScoring.IsStrong(nativeVts,
+               "state.txt") &&
+           !VendorStateScoring.IsStrong(
+               Array.Empty<byte>(), "state.vts"),
+        "any workbook file is strong, text export is not");
+    Assert(found[0].SaveAttempts.All(a =>
+               a[0].Extension != ".htm"),
+        "no HTML export attempt is ever generated");
+
+    // Restore ordering must match the type value at its
+    // own index: Save(file, FileType=2, Version=1) used to
+    // promote every Load(file, FileType, Version=1)
+    // attempt (all contain int 1), restoring type 1 first.
+    var polluted = new VendorCaptureCandidate(
+        "SaveToFile", 10,
+        new[]
+        {
+            new[]
+            {
+                VendorArg.FilePath(extension: ".xls"),
+                VendorArg.Int(2), VendorArg.Int(1),
+            },
+        },
+        "LoadFromFile", 11,
+        new[]
+        {
+            new[]
+            {
+                VendorArg.FilePath(), VendorArg.Int(1),
+                VendorArg.Int(1),
+            },
+            new[]
+            {
+                VendorArg.FilePath(), VendorArg.Int(2),
+                VendorArg.Int(1),
+            },
+        });
+    var ordered = VendorRestore.OrderAttempts(polluted,
+        polluted.SaveAttempts[0], "state.xls");
+    Assert(ordered[0][1].IntValue == 2 &&
+           ordered[0][0].Extension == ".xls",
+        "restore tries winning type first despite " +
+        "unrelated int parameter");
+
+    // Enum values differing from F1Book's: extension pairs
+    // by format NAME, not by number (0=Excel, 1=Text,
+    // 2=Native must not write text as .vts / native as
+    // .xls).
+    var swappedLib = new AxTypeLibrary("Swapped",
+        CoClasses: new[]
+        {
+            new AxCoClass("Grid", Guid.NewGuid(),
+                Methods: new[]
+                {
+                    new AxMethod("Write", 100, AxType.Long,
+                        new[]
+                        {
+                            new AxParameter("FileName",
+                                AxType.String),
+                            new AxParameter("FileType",
+                                new AxType(AxVarType.Short,
+                                    EnumName: "GridFileType")),
+                        }),
+                    new AxMethod("Read", 101, AxType.Long,
+                        new[]
+                        {
+                            new AxParameter("FileName",
+                                AxType.String),
+                            new AxParameter("FileType",
+                                new AxType(AxVarType.Short,
+                                    EnumName: "GridFileType")),
+                        }),
+                }),
+        },
+        Enums: new[]
+        {
+            new AxEnum("GridFileType", new[]
+            {
+                new AxEnumMember("GridFileExcel", 0),
+                new AxEnumMember("GridFileText", 1),
+                new AxEnumMember("GridFileNative", 2),
+            }),
+        });
+    var swapped = VendorStateDiscovery.Discover(
+        swappedLib, swappedLib.Classes[0], out _);
+    Assert(swapped.Count == 1 &&
+           swapped[0].SaveAttempts.Take(3).Select(a =>
+                   (a[1].IntValue, a[0].Extension))
+               .SequenceEqual(new (long, string?)[]
+               {
+                   (2, ".vts"), (0, ".xls"), (1, ".txt"),
+               }),
+        "enum extension paired by format name, not value: " +
+        string.Join(", ", swapped[0].SaveAttempts.Take(3)
+            .Select(a => $"{a[1].IntValue}/{a[0].Extension}")));
+
     // ByRef scalars generally: filename string, boolean and
     // a defaulted numeric all fill + read back; only
     // array/object shapes stay rejected (below).
@@ -1323,7 +1440,8 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
 
     // Blob wrap/unwrap round-trips payload + restore recipe.
     var state = new VendorStateBlob("Write", "Read", "state.vts",
-        found[0].LoadAttempts, new byte[] { 1, 2, 3, 4 });
+        found[0].LoadAttempts, new byte[] { 1, 2, 3, 4 },
+        LoadDispId: 101);
     var blob = OleObjectBlob.WrapVendorState(state);
     var back = OleObjectBlob.UnwrapVendorState(blob)!;
     Assert(back.SaveMethod == "Write" &&
@@ -1336,13 +1454,22 @@ Check("activex: vendor save/load discovery + blob round-trip", () =>
            back.LoadAttempts[0][1].ByRef &&
            back.LoadAttempts[0][1].DispatchHint ==
                (2 | 0x4000) &&
-           !back.LoadAttempts[0][0].ByRef,
-        "vendor state blob round-trips incl. ByRef pFileType");
+           !back.LoadAttempts[0][0].ByRef &&
+           back.LoadDispId == 101,
+        "vendor state blob round-trips incl. ByRef " +
+        "pFileType and load DispId");
+    // Older blob (no trailing DispId): payload intact,
+    // DispId 0 = restore by name.
+    var oldBack = OleObjectBlob.UnwrapVendorState(
+        blob[..^4])!;
+    Assert(oldBack.LoadDispId == 0 &&
+           oldBack.Payload.SequenceEqual(state.Payload),
+        "pre-DispId vendor blob still reads");
     Assert(OleObjectBlob.UnwrapVendorState(
                OleObjectBlob.WrapFileState(state.Payload)) is null,
         "file-tagged blob is not vendor state");
     Assert(OleObjectBlob.UnwrapVendorState(
-               blob[..^2]) is null,
+               blob[..^6]) is null,
         "truncated vendor blob rejected, not thrown");
 });
 

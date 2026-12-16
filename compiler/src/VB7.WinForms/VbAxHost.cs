@@ -4174,14 +4174,21 @@ public class VbAxHost : AxHost, IVbControl
     {
         if (candidates.Count == 0) return null;
         EnsureOcx();
+        // Best across ALL candidates, not first candidate
+        // with any file (2026-12-16 audit): a weak partial
+        // export from the first pair (Write/Read) preempted
+        // a workbook from a later pair (SaveToFile/...)
+        // without the later pair ever being tried. A strong
+        // result still stops everything immediately.
+        (double Score, byte[] Payload, string FileName,
+            IReadOnlyList<VendorArg> Attempt,
+            VendorCaptureCandidate Candidate)? best = null;
         foreach (var candidate in candidates)
         {
             PersistLog(
                 $"vendor capture candidate: " +
                 $"{candidate.SaveMethod}/{candidate.LoadMethod} " +
                 $"({candidate.SaveAttempts.Count} attempt(s))");
-            (double Score, byte[] Payload, string FileName,
-                IReadOnlyList<VendorArg> Attempt)? best = null;
             foreach (var attempt in candidate.SaveAttempts)
             {
                 var dir = Path.Combine(Path.GetTempPath(),
@@ -4246,13 +4253,44 @@ public class VbAxHost : AxHost, IVbControl
                                 f => $"{f.Name} {f.Length}B"))));
                     if (files.Count == 0) continue;
                     if (result is bool ok && !ok) continue;
+                    // The attempt as the control actually
+                    // executed it: a ByRef int the control
+                    // rewrote (pFileType coerced to the
+                    // format it really wrote) is the format
+                    // restore must ask for, not the value we
+                    // requested (2026-12-16 audit — read-back
+                    // was log-only, so a coerced capture
+                    // recorded the wrong restore type).
+                    var effectiveAttempt = attempt
+                        .Select((a, i) =>
+                            a.ByRef &&
+                            a.Kind == VendorArg.IntKind &&
+                            i < args.Length &&
+                            args[i] is IConvertible readBack &&
+                            args[i] is not bool
+                                ? a with
+                                {
+                                    IntValue =
+                                        Convert.ToInt64(readBack),
+                                }
+                                : a)
+                        .ToList();
                     // Score every produced file; do not take
                     // the first non-empty one (tiny text
                     // export vs workbook, see above).
+                    var attemptStrong = false;
                     foreach (var file in files)
                     {
                         var payload = File.ReadAllBytes(
                             file.FullName);
+                        // Any workbook file from THIS attempt
+                        // stops the search, even if an earlier
+                        // weak export still outscores it: no
+                        // further Write call (text/HTML export
+                        // attempts killed F1Book, 2026-12-16).
+                        if (VendorStateScoring.IsStrong(
+                                payload, file.Name))
+                            attemptStrong = true;
                         var score =
                             VendorStateScoring.Score(
                                 payload, file.Name);
@@ -4263,9 +4301,10 @@ public class VbAxHost : AxHost, IVbControl
                             $"score {score:0}");
                         if (best is null || score > best.Value.Score)
                             best = (score, payload, file.Name,
-                                attempt);
+                                effectiveAttempt, candidate);
                     }
-                    if (best is { } strong &&
+                    if (attemptStrong ||
+                        best is { } strong &&
                         VendorStateScoring.IsStrong(
                             strong.Payload, strong.FileName))
                         break;
@@ -4288,61 +4327,35 @@ public class VbAxHost : AxHost, IVbControl
                     }
                 }
             }
-            if (best is { } winner)
-            {
-                var blob = OleObjectBlob.WrapVendorState(
-                    new VendorStateBlob(
-                        candidate.SaveMethod,
-                        candidate.LoadMethod,
-                        winner.FileName,
-                        RestoreAttempts(candidate,
-                            winner.Attempt, winner.FileName),
-                        winner.Payload));
-                PersistLog(
-                    $"vendor capture via " +
-                    $"{candidate.SaveMethod} succeeded: " +
-                    OleObjectBlob.Fingerprint(winner.Payload) +
-                    $" ({winner.FileName}, score " +
-                    $"{winner.Score:0}); restore via " +
-                    candidate.LoadMethod);
-                return blob;
-            }
+            if (best is { } strongCandidate &&
+                VendorStateScoring.IsStrong(
+                    strongCandidate.Payload,
+                    strongCandidate.FileName))
+                break;
+        }
+        if (best is { } winner)
+        {
+            var blob = OleObjectBlob.WrapVendorState(
+                new VendorStateBlob(
+                    winner.Candidate.SaveMethod,
+                    winner.Candidate.LoadMethod,
+                    winner.FileName,
+                    VendorRestore.OrderAttempts(
+                        winner.Candidate,
+                        winner.Attempt, winner.FileName),
+                    winner.Payload,
+                    winner.Candidate.LoadDispId));
+            PersistLog(
+                $"vendor capture via " +
+                $"{winner.Candidate.SaveMethod} succeeded: " +
+                OleObjectBlob.Fingerprint(winner.Payload) +
+                $" ({winner.FileName}, score " +
+                $"{winner.Score:0}); restore via " +
+                winner.Candidate.LoadMethod);
+            return blob;
         }
         PersistLog("vendor capture: no candidate produced state");
         return null;
-    }
-
-    /// <summary>Load attempts for the winning capture,
-    /// best first. The attempt whose guessed Type/Format
-    /// value matches the winning save attempt goes first,
-    /// with the captured file's extension on its path:
-    /// restoring F1Book's text export with Read type 1
-    /// "succeeded" and loaded it into the current sheet
-    /// (sheet2's input landed in sheet1, 2026-12-16), so
-    /// restore must ask for the format that was actually
-    /// written, not the first guess. Remaining attempts
-    /// stay as fallbacks for a load that throws/returns
-    /// False.</summary>
-    private static IReadOnlyList<IReadOnlyList<VendorArg>>
-        RestoreAttempts(VendorCaptureCandidate candidate,
-            IReadOnlyList<VendorArg> winningSaveAttempt,
-            string capturedFileName)
-    {
-        var extension = Path.GetExtension(capturedFileName);
-        var winningInts = winningSaveAttempt
-            .Where(a => a.Kind == VendorArg.IntKind)
-            .Select(a => a.IntValue).ToHashSet();
-        return candidate.LoadAttempts
-            .Select((attempt, index) => (attempt, index))
-            .OrderByDescending(x => x.attempt.Any(a =>
-                a.Kind == VendorArg.IntKind &&
-                winningInts.Contains(a.IntValue)))
-            .ThenBy(x => x.index)
-            .Select(x => (IReadOnlyList<VendorArg>)x.attempt
-                .Select(a => a.WithExtension(
-                    extension.Length > 0 ? extension : null))
-                .ToList())
-            .ToList();
     }
 
     /// <summary>Restore vendor save-to-file state: write the
@@ -4375,12 +4388,47 @@ public class VbAxHost : AxHost, IVbControl
                 Crumb($"vendor {state.LoadMethod}({described})");
                 try
                 {
-                    var result = CallMember(state.LoadMethod,
-                        args, hints);
+                    // Exact overload discovery picked, when
+                    // the blob carries its DispId (capture
+                    // already invoked save by DispId; restore
+                    // by name could land on a different
+                    // overload). Older blobs: DispId 0, name.
+                    var result = state.LoadDispId != 0
+                        ? CallMemberByDispId(state.LoadDispId,
+                            args, hints)
+                        : CallMember(state.LoadMethod,
+                            args, hints);
                     PersistLog(
                         $"vendor {state.LoadMethod}" +
                         $"({described}) -> {result ?? "void"}" +
                         VendorReadBack(attempt, args));
+                    // A ByRef int read back different from
+                    // the requested value means the control
+                    // auto-detected/coerced the format (the
+                    // 2026-12-16 log: Read type 1, read-back
+                    // 3, text loaded into the current sheet).
+                    // It may still have loaded correctly, so
+                    // do not retry on top of it — but say so
+                    // plainly in the log instead of a clean
+                    // success line.
+                    for (var i = 0; i < attempt.Count &&
+                                    i < args.Length; i++)
+                        if (attempt[i].ByRef &&
+                            attempt[i].Kind ==
+                                VendorArg.IntKind &&
+                            args[i] is IConvertible readBack &&
+                            args[i] is not bool &&
+                            Convert.ToInt64(readBack) !=
+                                attempt[i].IntValue)
+                            PersistLog(
+                                $"vendor {state.LoadMethod}: " +
+                                $"ByRef arg{i} requested " +
+                                $"{attempt[i].IntValue}, " +
+                                "control read back " +
+                                $"{Convert.ToInt64(readBack)} " +
+                                "— format was auto-detected/" +
+                                "coerced, verify the restored " +
+                                "state (sheets/cells) is whole");
                     if (result is bool ok && !ok)
                     {
                         failures.Add(

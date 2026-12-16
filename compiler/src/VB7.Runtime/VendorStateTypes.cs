@@ -172,11 +172,17 @@ public sealed record VendorCaptureCandidate(
 
 /// <summary>Vendor save-to-file state as stored in the .frx
 /// OleObjectBlob: payload bytes plus everything restore
-/// needs (load method, captured file name, load attempts).</summary>
+/// needs (load method, captured file name, load attempts).
+/// LoadDispId is the exact overload discovery picked
+/// (2026-12-16 audit): capture already invoked the save
+/// overload by DispId, but restore called the load method
+/// by name, so a control with load overloads could restore
+/// through a different signature than discovery judged.
+/// 0 = call by name (blobs written before the field).</summary>
 public sealed record VendorStateBlob(
     string SaveMethod, string LoadMethod, string FileName,
     IReadOnlyList<IReadOnlyList<VendorArg>> LoadAttempts,
-    byte[] Payload);
+    byte[] Payload, int LoadDispId = 0);
 
 /// <summary>Scoring for captured vendor files. Lives with
 /// the descriptors in VB7.Runtime because the host
@@ -219,21 +225,101 @@ public static class VendorStateScoring
             ".txt" or ".htm" or ".html" or ".csv" => -200,
             _ => 0,
         };
-        var sample = payload.Take(4096).ToList();
-        var binary = sample.Count(b =>
-            b == 0 || (b < 9) || (b > 13 && b < 32));
-        var binaryRatio = (double)binary / sample.Count;
+        var binaryRatio = BinaryRatio(payload);
         score += binaryRatio * 300;
         if (payload.Length < 64 && binaryRatio < 0.05)
             score -= 300; // tiny text: one cell/sheet export
         return score;
     }
 
+    private static double BinaryRatio(byte[] payload)
+    {
+        var sample = payload.Take(4096).ToList();
+        if (sample.Count == 0) return 0;
+        var binary = sample.Count(b =>
+            b == 0 || (b < 9) || (b > 13 && b < 32));
+        return (double)binary / sample.Count;
+    }
+
     /// <summary>Strong enough to stop trying further
-    /// attempts: a real workbook/container payload, not a
-    /// partial text export.</summary>
+    /// attempts: ANY non-empty file a workbook attempt
+    /// produced. Every extra Write call is a fresh chance
+    /// for the control to hang or fault the IDE — F1Book
+    /// died on the type-5/.htm attempt (2026-12-16) after
+    /// workbook attempts had already run — so once a
+    /// workbook-shaped file exists, text/HTML export
+    /// attempts must never run. Size/binary thresholds
+    /// still let a small native workbook fall through to
+    /// those attempts. Workbook attempts are ordered
+    /// first, so stopping here keeps the native format.</summary>
     public static bool IsStrong(byte[] payload,
-        string fileName) =>
-        Score(payload, fileName) >= 700 &&
-        payload.Length >= 64;
+        string fileName)
+    {
+        if (payload.Length == 0) return false;
+        if (Score(payload, fileName) >= 700) return true;
+        var ext = System.IO.Path.GetExtension(fileName)
+            .ToLowerInvariant();
+        return ext is ".vts" or ".xls" or ".xlsx" or ".ss8"
+                   or ".ss7" or ".bin" or ".dat";
+    }
+}
+
+/// <summary>Restore-attempt ordering for a winning capture
+/// (moved out of the host 2026-12-16 so it is headless-
+/// testable). The attempt whose guessed Type/Format value
+/// matches the winning save attempt goes first, with the
+/// captured file's extension on its path: restoring
+/// F1Book's text export with Read type 1 "succeeded" and
+/// loaded it into the current sheet (sheet2's input landed
+/// in sheet1, 2026-12-16), so restore must ask for the
+/// format that was actually written, not the first guess.
+/// Remaining attempts stay as fallbacks for a load that
+/// throws/returns False.</summary>
+public static class VendorRestore
+{
+    public static IReadOnlyList<IReadOnlyList<VendorArg>>
+        OrderAttempts(VendorCaptureCandidate candidate,
+            IReadOnlyList<VendorArg> winningSaveAttempt,
+            string capturedFileName)
+    {
+        var extension =
+            System.IO.Path.GetExtension(capturedFileName);
+        // Match int values at the SAME argument index first
+        // (2026-12-16 audit): matching any int anywhere let
+        // an unrelated parameter pollute the ordering —
+        // Save(file, FileType=2, Version=1) promoted every
+        // Load(file, FileType, Version=1) attempt (all
+        // contain 1), so type 1 restored first anyway.
+        // Any-index matching stays as the secondary key for
+        // save/load signatures whose type parameter sits at
+        // different positions.
+        int SameIndexMatches(IReadOnlyList<VendorArg> attempt)
+        {
+            var matches = 0;
+            for (var i = 0; i < attempt.Count &&
+                            i < winningSaveAttempt.Count; i++)
+                if (attempt[i].Kind == VendorArg.IntKind &&
+                    winningSaveAttempt[i].Kind ==
+                        VendorArg.IntKind &&
+                    attempt[i].IntValue ==
+                        winningSaveAttempt[i].IntValue)
+                    matches++;
+            return matches;
+        }
+        var winningInts = winningSaveAttempt
+            .Where(a => a.Kind == VendorArg.IntKind)
+            .Select(a => a.IntValue).ToHashSet();
+        return candidate.LoadAttempts
+            .Select((attempt, index) => (attempt, index))
+            .OrderByDescending(x => SameIndexMatches(x.attempt))
+            .ThenByDescending(x => x.attempt.Count(a =>
+                a.Kind == VendorArg.IntKind &&
+                winningInts.Contains(a.IntValue)))
+            .ThenBy(x => x.index)
+            .Select(x => (IReadOnlyList<VendorArg>)x.attempt
+                .Select(a => a.WithExtension(
+                    extension.Length > 0 ? extension : null))
+                .ToList())
+            .ToList();
+    }
 }
