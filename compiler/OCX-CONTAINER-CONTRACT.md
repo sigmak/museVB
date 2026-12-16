@@ -266,3 +266,40 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   Windows 재확인 대기: TTF160 셀 입력 -> Esc/Save All
   -> Close -> 재열람 유지, Output에 vendor Write 성공과
   Read의 ByRef read-back 줄.
+
+- 후속 12(2026-12-16, 로컬 수정·미푸시): "개별 OCX마다
+  이런 문제가 발생하면 안되는데"에 따라 벤더 발견의
+  우연한 거부/오선택 패턴을 한 번에 일반화했다
+  (VendorStateDiscovery). 파일명 파라미터는 file/path
+  이름이 앞선 SheetName류(name만 포함)보다 우선하고
+  ("Profile"의 file 부분문자열 제외), 문자열 파라미터가
+  하나뿐이면 위치·이름과 무관하게 파일명으로 인정하며,
+  이름이 file/path/name 계열인 Variant 파일명 파라미터도
+  VT_VARIANT 힌트로 인정한다(ByRef Variant는
+  VT_BYREF|VT_VARIANT 전체 VARIANT 저장소). String/
+  Variant 반환은 무시하고(개체/배열 반환은 계속 거부),
+  같은 이름 오버로드는 쓸 수 있는 서명을 찾을 때까지
+  모두 검사해 선택한 DispId로 호출한다. Optional
+  개체/배열/ParamArray 파라미터는 거부 대신
+  Nothing/빈 배열로 채우고 Missing(생략) 대체 시도를
+  함께 둔다(필수 개체/배열은 손실 있는 저장이 가방을
+  선점할 수 있어 계속 거부). 새 인자 종류
+  (Nothing/EmptyArray/Missing)는 기존 .frx 블롭 필드에
+  Kind 값만 추가돼 옛 블롭은 그대로 읽힌다. 정확 이름
+  쌍에 WriteFile/ReadFile, SaveFile/OpenFile,
+  SaveData/LoadData, SaveState/LoadState,
+  SaveState/RestoreState, SaveGrid/LoadGrid(vsFlexGrid)를
+  기존 쌍 뒤에 추가했다. 맨 Save/Load는 넣지 않았다:
+  벤더 캡처가 property bag보다 먼저 성공하면 가방을
+  건너뛰므로, 부분 상태(설정/이미지/선택)만 저장하는
+  일반 Save가 전체 상태를 담은 가방을 조용히 선점할
+  위험이 있고 헤드리스로는 구분할 수 없다. Save/Load만
+  있는 컨트롤은 발견 진단 줄에 이름이 남아 근거를 보고
+  추가할 수 있다. Date/Currency/Decimal/Null 파라미터는
+  자기 VARTYPE의 0으로 채우고, 파라미터 종류와 CLR
+  타입이 어긋난 타입라이브러리 기본값(DateTime 기본값,
+  Variant 문자열 기본값)이 발견 자체를 fault시키던 것도
+  막았다. Windows 재확인 대기: 기존 F1Book/fpSpread
+  유지(회귀 없음), 새 쌍/서명 형태 OCX가 있으면 내부
+  편집 -> Save All -> Close -> 재열람 유지와 Output의
+  vendor discovery/capture 줄.

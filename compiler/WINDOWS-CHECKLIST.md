@@ -746,3 +746,9 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 ## TTF160 ByRef pFileType 벤더 영속 (2026-12-16)
 - [ ] TTF160 F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력 유지. Output persist capture 줄에 vendor discovery 거부(Write/Read: rejected ... pFileType ByRef)가 더 이상 없고 vendor Write 성공이 찍힌다.
 - [ ] 재열람 시 vendor Read(<file>, 1 (ByRef)) 성공 + ByRef read-back 값이 로그에 남는다. 유지 안 되면 persist capture/restore 줄을 그대로 알려줄 것.
+
+## 벤더 발견 일반화 (2026-12-16, 로컬 수정·미푸시)
+- [ ] 기존 F1Book(TTF16/TTF160)·fpSpread 내부 편집 → Save All → Close Project → 다시 열기: 입력 유지, Output vendor Write/SaveToFile 성공 줄 그대로(일반화 회귀 없음).
+- [ ] Write/Read·SaveToFile/LoadFromFile이 아닌 쌍(WriteFile/ReadFile, SaveData/LoadData, SaveState/LoadState·RestoreState, SaveGrid/LoadGrid 등)을 가진 OCX가 있으면 내부 편집 → Save All → Close → 재열람 유지. Output persist capture 줄에 vendor 후보 쌍과 성공 줄이 찍힌다.
+- [ ] 파일명 파라미터가 Variant이거나 문자열 파라미터가 하나뿐인 OCX, 반환값이 String인 OCX, 같은 이름 오버로드가 여럿인 OCX, Optional 개체/배열/ParamArray 파라미터가 있는 OCX에서 vendor discovery 거부 줄 없이 캡처·복원이 된다. 거부되면 그 줄을 그대로 알려줄 것.
+- [ ] 맨 Save/Load 쌍만 있는 OCX는 의도적으로 벤더 캡처를 하지 않는다(부분 저장이 property bag을 선점할 위험). 그런 OCX에서 내부 편집이 유지되지 않으면 Output의 vendor discovery 줄(Save/Load 이름 포함)을 알려줄 것 — 근거를 보고 쌍 추가를 판단한다.
