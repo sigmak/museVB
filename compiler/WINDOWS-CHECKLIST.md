@@ -747,13 +747,20 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] TTF160 F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력 유지. Output persist capture 줄에 vendor discovery 거부(Write/Read: rejected ... pFileType ByRef)가 더 이상 없고 vendor Write 성공이 찍힌다.
 - [ ] 재열람 시 vendor Read(<file>, 1 (ByRef)) 성공 + ByRef read-back 값이 로그에 남는다. 유지 안 되면 persist capture/restore 줄을 그대로 알려줄 것.
 
-## 벤더 발견 일반화 (2026-12-16, 로컬 수정·미푸시)
+## 벤더 발견 일반화 (2026-12-16, 양쪽 브랜치 푸시됨)
 - [ ] 기존 F1Book(TTF16/TTF160)·fpSpread 내부 편집 → Save All → Close Project → 다시 열기: 입력 유지, Output vendor Write/SaveToFile 성공 줄 그대로(일반화 회귀 없음).
 - [ ] Write/Read·SaveToFile/LoadFromFile이 아닌 쌍(WriteFile/ReadFile, SaveData/LoadData, SaveState/LoadState·RestoreState, SaveGrid/LoadGrid 등)을 가진 OCX가 있으면 내부 편집 → Save All → Close → 재열람 유지. Output persist capture 줄에 vendor 후보 쌍과 성공 줄이 찍힌다.
 - [ ] 파일명 파라미터가 Variant이거나 문자열 파라미터가 하나뿐인 OCX, 반환값이 String인 OCX, 같은 이름 오버로드가 여럿인 OCX, Optional 개체/배열/ParamArray 파라미터가 있는 OCX에서 vendor discovery 거부 줄 없이 캡처·복원이 된다. 거부되면 그 줄을 그대로 알려줄 것.
 - [ ] 맨 Save/Load 쌍만 있는 OCX는 의도적으로 벤더 캡처를 하지 않는다(부분 저장이 property bag을 선점할 위험). 그런 OCX에서 내부 편집이 유지되지 않으면 Output의 vendor discovery 줄(Save/Load 이름 포함)을 알려줄 것 — 근거를 보고 쌍 추가를 판단한다.
 
-## F1Book FileType/확장자 + 라이브 재로드 (2026-12-16, 로컬 수정·미푸시)
+## F1Book FileType/확장자 + 라이브 재로드 (2026-12-16, 양쪽 브랜치 푸시됨)
 - [ ] F1Book sheet1 셀 입력 → sheet2 셀 입력 → Esc: sheet2 입력이 그대로 있고 sheet1 1,1에 sheet2 내용이 들어가지 않는다. Save All → Close Project → 다시 열기에서도 두 시트 모두 유지.
 - [ ] Output persist capture 줄에 vendor Write(<file.vts>, 1) 또는 Write(<file.xls>, 2)가 파일을 만들고 score 줄과 함께 성공으로 찍힌다(타입 3의 8-22B 텍스트 파일이 채택되지 않는다). 둘 다 파일이 안 생기면 시도별 줄 전체를 알려줄 것.
 - [ ] Esc 직후 "live host preserved across rebuild ... captured from this live host, no blob reload" 줄이 찍히고 restore 줄이 따라오지 않는다.
+
+## 벤더 캡처 사전 점검 후속 (2026-12-16, 로컬 수정·미푸시)
+- [ ] F1Book sheet1+sheet2 편집 → Esc: Output에 vendor Write(<file.vts>, 1) 성공 + score 줄 한 번으로 끝나고, Write(<file.xls>, 2)/타입 3~12 시도 줄이 따라오지 않는다(네이티브 .vts가 strong으로 조기 종료). .vts가 안 생기면 .xls 성공에서 멈추는지 확인.
+- [ ] Esc 후 Save All을 두 번 눌러도 두 번째에는 save capture 시작 줄이 찍히지 않는다(동일 캡처는 pending 해제). 찍히면 그 줄 전체를 알려줄 것.
+- [ ] sheet2 편집 → Esc → Undo → Redo: 시트 내용이 undo/redo를 그대로 따라오고, redo 후 sheet2 입력이 보인다(지문 만료 확인).
+- [ ] sheet2에서 편집하고 Esc로 빠져나온 직후 활성 시트가 sheet1으로 되돌아가지 않는다(낡은 Sheet 스칼라 재적용 차단).
+- [ ] 재열람 시 vendor Read 줄의 ByRef read-back이 요청 타입과 같고, 다르면 "format was auto-detected/coerced" 경고 줄이 찍힌다. 경고가 찍히면 두 시트 유지 여부와 함께 알려줄 것.

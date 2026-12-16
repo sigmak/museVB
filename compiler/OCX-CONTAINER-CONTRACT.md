@@ -267,7 +267,7 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   -> Close -> 재열람 유지, Output에 vendor Write 성공과
   Read의 ByRef read-back 줄.
 
-- 후속 12(2026-12-16, 로컬 수정·미푸시): "개별 OCX마다
+- 후속 12(2026-12-16, 양쪽 브랜치 푸시됨): "개별 OCX마다
   이런 문제가 발생하면 안되는데"에 따라 벤더 발견의
   우연한 거부/오선택 패턴을 한 번에 일반화했다
   (VendorStateDiscovery). 파일명 파라미터는 file/path
@@ -304,7 +304,7 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   편집 -> Save All -> Close -> 재열람 유지와 Output의
   vendor discovery/capture 줄.
 
-- 후속 13(2026-12-16, 로컬 수정·미푸시): F1Book에서
+- 후속 13(2026-12-16, 양쪽 브랜치 푸시됨: main 2b7cb1f, vb7/net10 24d6854): F1Book에서
   sheet1 편집 후 sheet2를 편집하고 빠져나오면 sheet2가
   초기화되고 sheet1의 1,1에 sheet2 입력이 들어가는
   증상(사용자 로그). 로그가 원인을 확정했다:
@@ -338,3 +338,34 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   vendor Write(<file.vts>, 1) 또는 (<file.xls>, 2)
   성공과 score 줄, "captured from this live host, no
   blob reload" 줄.
+
+- 후속 14(2026-12-16, 로컬 수정·미푸시 — 후속 13 푸시
+  직후 사전 점검): (1) 강한 페이로드 판정이 사실상
+  OLE/ZIP 매직 탐지기라 현실적인 네이티브 .vts(2-4KiB,
+  바이너리 ~20%, 점수 ~570-595)는 절대 strong이 아니었다
+  — 매 캡처마다 .xls 시도가 뒤따라 OLE 매직(+1000)으로
+  네이티브 워크북을 버렸고, .xls까지 실패하면 ~17회
+  시도가 매번 전부 실행됐다. 바이너리 워크북 확장자
+  페이로드는 strong으로 조기 종료한다(텍스트 내보내기가
+  워크북 파일명만 쓴 경우는 제외). (2) 후보 간 채점:
+  첫 후보의 약한 부분 내보내기가 뒤 후보의 워크북을
+  시도조차 못 하게 막던 것을 전 후보 최고점으로.
+  (3) 복원 순서 매칭을 같은 인덱스 int 우선으로
+  (무관한 int 파라미터 오염 방지), ByRef read-back으로
+  강제 변환된 캡처 타입을 복원 타입으로 기록, 복원
+  read-back 불일치는 로그에 명시, load DispId를 블롭
+  후행 필드로 저장해 발견이 고른 오버로드로 복원
+  (구 블롭/구 IDE 양방향 호환). (4) enum 확장자 페어링을
+  숫자값이 아닌 포맷 이름 기준으로. (5) 디자이너:
+  불완전 property bag 캡처도 지문 기록, 캡처 지문은
+  다음 재구성에서 무조건 소비/만료(동일 캡처 후
+  undo/redo reload 스킵 방지), 동일 캡처(BlobInSync)는
+  capture-pending 해제(매 Save All 전체 벤더 캡처
+  반복 방지), 저장 캡처 실패는 pending 유지로 재시도,
+  보존 호스트 재구성 시 변경된 스칼라/Font만 재적용
+  (낡은 Sheet=1이 sheet2를 되돌리는 경로 차단).
+  Windows 재확인 대기: sheet1+sheet2 편집 -> Esc에서
+  vendor Write(<file.vts>, 1) 한 번으로 성공(score 줄)
+  하고 .xls/텍스트 시도 줄이 따라오지 않는지, Save All
+  반복 시 save capture 줄이 다시 찍히지 않는지,
+  undo/redo 후 시트 상태가 그대로 따라오는지.

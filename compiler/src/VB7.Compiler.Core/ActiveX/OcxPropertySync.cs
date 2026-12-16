@@ -70,7 +70,16 @@ public sealed record OcxSyncResult(
     IReadOnlyList<(string Name, string Reason)> Skipped,
     IReadOnlyList<string> Diagnostics,
     bool BlobChanged,
-    IReadOnlyList<string>? WriteOnlyObserved = null)
+    IReadOnlyList<string>? WriteOnlyObserved = null,
+    // Capture produced state identical to the stored blob:
+    // persistence is proven in sync even though nothing was
+    // written. Without this distinction (2026-12-16 audit)
+    // the designer treated every identical capture as
+    // "not proven" and kept the control capture-pending
+    // forever, so EVERY Save All re-ran the full vendor
+    // capture (now up to ~17 scored Write attempts) for a
+    // control that was already persisted.
+    bool BlobInSync = false)
 {
     public bool AnyChange => Changed.Count > 0;
 }
@@ -489,6 +498,7 @@ public static class OcxPropertySync
         // not rewritten merely for lacking VB7's raw form) or
         // equals a snapshot blob when one was captured.
         var blobChanged = false;
+        var blobInSync = false;
         if (blobGetter is not null)
         {
             try
@@ -543,6 +553,10 @@ public static class OcxPropertySync
                     else
                     {
                         unchanged++;
+                        // Identical to stored = persistence
+                        // proven; differs-but-unproven stays
+                        // pending for the save-time capture.
+                        blobInSync = !differsFromModel;
                         diagnostics.Add(
                             $"{control.Name}.OleObjectBlob: " +
                             "captured state NOT written (" +
@@ -621,7 +635,8 @@ public static class OcxPropertySync
                     : "") + "); first: " +
                 otherFailures[0].Failure);
         return (edits, new OcxSyncResult(changed, unchanged,
-            skipped, diagnostics, blobChanged, writeOnlyObserved));
+            skipped, diagnostics, blobChanged, writeOnlyObserved,
+            BlobInSync: blobInSync));
     }
 
     /// <summary>Convert one live value to a planned edit, or null

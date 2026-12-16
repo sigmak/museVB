@@ -133,6 +133,15 @@ static class OleObjectBlob
             }
             writer.Write(state.Payload.Length);
             writer.Write(state.Payload);
+            // Trailing load DispId (2026-12-16 audit):
+            // restore must invoke the exact load overload
+            // discovery picked, not the name's default
+            // overload. Trailing so both directions stay
+            // readable: an older IDE reads the payload by
+            // its length prefix and ignores the extra
+            // bytes; this reader treats a missing tail
+            // (older blob) as DispId 0 = call by name.
+            writer.Write(state.LoadDispId);
         }
         return stream.ToArray();
     }
@@ -159,13 +168,17 @@ static class OleObjectBlob
                 var load = reader.ReadString();
                 var fileName = reader.ReadString();
                 var attemptCount = reader.ReadInt32();
-                if (attemptCount is < 0 or > 64) return null;
+                // Discovery always stores at least one load
+                // attempt with at least the filename arg;
+                // zero/oversized counts are corrupt, not a
+                // recipe restore could call.
+                if (attemptCount is < 1 or > 64) return null;
                 var attempts =
                     new List<IReadOnlyList<VendorArg>>();
                 for (var i = 0; i < attemptCount; i++)
                 {
                     var argCount = reader.ReadInt32();
-                    if (argCount is < 0 or > 32) return null;
+                    if (argCount is < 1 or > 32) return null;
                     var args = new List<VendorArg>();
                     for (var j = 0; j < argCount; j++)
                     {
@@ -175,6 +188,9 @@ static class OleObjectBlob
                         var textValue = reader.ReadString();
                         var realValue = reader.ReadDouble();
                         var hint = reader.ReadInt32();
+                        if (kind is < VendorArg.FilePathKind
+                                or > VendorArg.MissingKind)
+                            return null;
                         args.Add(new VendorArg(
                             kind, intValue, boolValue,
                             textValue, realValue,
@@ -189,8 +205,13 @@ static class OleObjectBlob
                     return null;
                 var payload = reader.ReadBytes(payloadLength);
                 if (payload.Length != payloadLength) return null;
+                // Optional trailing load DispId (see
+                // WrapVendorState); absent in older blobs.
+                var loadDispId =
+                    stream.Length - stream.Position >= 4
+                        ? reader.ReadInt32() : 0;
                 return new VendorStateBlob(save, load, fileName,
-                    attempts, payload);
+                    attempts, payload, loadDispId);
             }
             catch (Exception ex)
                 when (ex is IOException or FormatException
