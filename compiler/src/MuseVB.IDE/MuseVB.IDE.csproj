@@ -1,0 +1,147 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- MuseVB integrated IDE (roadmap phase 4): modern flat WinForms
+         shell over MuseVB.IDE.Core (headless project/build logic) and
+         MuseVB.Designer.UI (palette/canvas/inspector shared with the
+         standalone designer). Windows-only, framework-dependent;
+         EnableWindowsTargeting lets it compile on the Linux VM
+         (running it needs Windows + .NET 10 Desktop Runtime). -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.IDE</AssemblyName>
+    <RootNamespace>MuseVB.Ide</RootNamespace>
+    <!-- Per-monitor DPI: without this Windows bitmap-stretches the
+         window at scaled display settings (blurry IDE). -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <!-- Keep the publish folder small: no satellite resource folders. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- VS2026 F5 default = 32-bit IDE (2026-12-14 user: most
+         VB6 OCX examples are 32-bit, so the IDE should start
+         x86 first and only switch to x64 for 64-bit-only
+         projects). PlatformTarget applies only when no RID is
+         given (plain build/F5) or the RID is win-x86; the
+         dual-bitness inner publish for win-x64 must not inherit
+         x86. F5 therefore needs the 32-bit .NET 10 Desktop
+         Runtime; build with -p:PlatformTarget=x64 to override
+         for a one-off 64-bit run. -->
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x86'">x86</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.IDE.Core\MuseVB.IDE.Core.csproj" />
+    <ProjectReference Include="..\MuseVB.Designer.UI\MuseVB.Designer.UI.csproj" />
+  </ItemGroup>
+  <!-- Copy musevbc next to the IDE so Build/Run finds it without
+       configuration (BuildService.ResolveMuseVbc checks the app dir).
+       Same arrangement as MuseVB.Designer. -->
+  <Target Name="BuildMuseVbc" BeforeTargets="Build">
+    <MSBuild Projects="..\musevbc\musevbc.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyMuseVbc" AfterTargets="Build">
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          Condition="Exists('..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json')" />
+  </Target>
+  <!-- musevbc (a separate process) looks for MuseVB.WinForms.dll and
+       MuseVB.Runtime.dll next to itself. In a single-file publish those
+       are bundled inside the shell exe, so copy them next to musevbc
+       explicitly; in a framework-dependent publish this overwrites
+       identical files. -->
+  <!-- Only single-file needs this, and it must run after
+       bundling: copying a bundled dll name into PublishDir
+       before GenerateSingleFileBundle breaks the bundler
+       (duplicate manifest entry). -->
+  <Target Name="CopyMuseVBRuntimeToPublish"
+          AfterTargets="GenerateSingleFileBundle"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <Copy SourceFiles="..\MuseVB.WinForms\bin\$(Configuration)\net10.0-windows\MuseVB.WinForms.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.Runtime\bin\$(Configuration)\net10.0\MuseVB.Runtime.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyMuseVbcToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.runtimeconfig.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"
+          Condition="Exists('..\musevbc\bin\$(Configuration)\net10.0\musevbc.deps.json')" />
+  </Target>
+  <!-- MuseVB default icon: ApplicationIcon generated at build time
+       from the base64 bytes in MuseVB.Compiler.Core/DefaultIcon.cs
+       (no binary .ico in the repo; see DefaultIcon.targets). -->
+  <Import Project="..\DefaultIcon.targets" />
+
+  <!-- Type-library helper next to this exe: OCX type libraries are
+       read in a child process at the OCX's bitness, never in-process
+       (Farpoint Spread ExecutionEngineException, 2026-12-13). -->
+  <Target Name="BuildTypeLibHelper" BeforeTargets="Build">
+    <MSBuild Projects="..\MuseVB.TypeLibHelper\MuseVB.TypeLibHelper.csproj" Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+  </Target>
+  <Target Name="CopyTypeLibHelper" AfterTargets="Build">
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyTypeLibHelperToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\MuseVB.TypeLibHelper\bin\$(Configuration)\net10.0\MuseVB.TypeLibHelper.runtimeconfig.json"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Dual-bitness IDE build (2026-12-14 user requirement):
+       building this project in Visual Studio 2026 produces BOTH
+       IDEs side by side under bin\$(Configuration)\ide\
+       (win-x86\MuseVB.IDE.dll + win-x64\MuseVB.IDE.dll, framework-
+       dependent, UseAppHost=false so no RID host-pack download),
+       plus MuseVB.Launcher.exe beside them. Opening a .vbp through
+       the launcher starts the matching IDE (32-bit OCX project ->
+       win-x86, 64-bit-only/plain -> win-x64, no project ->
+       win-x86 first); no publish-on-demand at open
+       time. MuseVBIdeDualInner=true marks the inner publishes so
+       they do not recurse into this target. -->
+  <PropertyGroup>
+    <MuseVBIdeDualRoot>$(MSBuildProjectDirectory)\bin\$(Configuration)\ide</MuseVBIdeDualRoot>
+  </PropertyGroup>
+  <Target Name="BuildBothBitnessIdes" AfterTargets="Build"
+          Condition="'$(MuseVBIdeDualInner)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x86 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true -o &quot;$(MuseVBIdeDualRoot)\win-x86&quot;" />
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x64 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true -o &quot;$(MuseVBIdeDualRoot)\win-x64&quot;" />
+    <MSBuild Projects="..\MuseVB.Launcher\MuseVB.Launcher.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot;EnableCompressionInSingleFile" />
+    <!-- Launcher apphost exists only on Windows builds; on Linux
+         (EnableWindowsTargeting) only the dll is produced. -->
+    <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.exe"
+          DestinationFolder="$(MuseVBIdeDualRoot)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.exe')" />
+    <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.runtimeconfig.json;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.deps.json"
+          DestinationFolder="$(MuseVBIdeDualRoot)"
+          SkipUnchangedFiles="true" />
+    <!-- Launcher dependencies (IDE.Core and below, incl. the
+         ANTLR runtime) beside it, from the launcher's own output. -->
+    <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.IDE.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Designer.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Compiler.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\Antlr4.Runtime.Standard.dll"
+          DestinationFolder="$(MuseVBIdeDualRoot)"
+          SkipUnchangedFiles="true" />
+    <Message Importance="high"
+             Text="MuseVB IDE (both bitnesses): $(MuseVBIdeDualRoot)\MuseVB.Launcher.exe [Project1.vbp]  (win-x86 + win-x64 IDE beside it)" />
+  </Target>
+</Project>

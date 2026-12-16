@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- Build on Linux too; run only on Windows (Windows-only tool). -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MuseVB.WinForms</AssemblyName>
+    <RootNamespace>MuseVB.WinForms</RootNamespace>
+    <!-- Wrapper properties are VB6 API surface, not WinForms designer
+         serialization surface (the MuseVB designer saves .frm, not C#). -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuseVB.Runtime\MuseVB.Runtime.csproj" />
+  </ItemGroup>
+  <!-- OCX activation diagnosis shared with Compiler.Core (single
+       source, internal here): made programs must not drag in the
+       compiler/Roslyn just to explain a failed OCX creation. -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);MuseVB_LINKED_INTERNAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\PeBitness.cs"
+             Link="ActiveX\PeBitness.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\AxActivation.cs"
+             Link="ActiveX\AxActivation.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\ComBuffers.cs"
+             Link="ActiveX\ComBuffers.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\AxExtender.cs"
+             Link="ActiveX\AxExtender.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\OcxVerbs.cs"
+             Link="ActiveX\OcxVerbs.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\OleObjectBlob.cs"
+             Link="ActiveX\OleObjectBlob.cs" />
+    <Compile Include="..\MuseVB.Compiler.Core\ActiveX\OcxBreadcrumb.cs"
+             Link="ActiveX\OcxBreadcrumb.cs" />
+  </ItemGroup>
+</Project>
