@@ -502,3 +502,20 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   없음, VB6 원본 F1Book 프로젝트가 저장된 시트 상태로
   열리고 Output에 "OcxState-before-create: slice ...
   declared ... payload ..." 줄.
+- 후속 22(2026-12-17, 로컬 수정·미푸시): VB6 원본
+  달력 프로젝트(Form1: F1Book 4개 + fpSpread 2개)가
+  양식 없이 초기화된 OCX로 열림. 원본 .frm에는
+  OleObjectBlob이 없다 — F1Book 상태는 _0.._35
+  $"Form1.frx":offset 문자열 조각(각 DWORD 길이 접두사
+  + ~1029자 ASCII 인코딩 워크북) + _count=36/_ver=2,
+  fpSpread 상태는 이진 SpreadDesigner 속성이다.
+  기존 파서는 $ 접두사를 몰라 조각을 Raw로 버렸고,
+  _ 속성은 persistence key로 건너뛰었으며,
+  SpreadDesigner는 그림으로 취급/미적용이었다.
+  수정: $ 문자열 .frx 참조 파싱·저장 보존, 조각을
+  .frm 순서대로 TrySetPersistedMember로 적용 후
+  _count/_ver 적용(디자이너+코드젠), 이진 .frx 속성은
+  payload를 byte[]로 late-bound 적용. Windows 재확인:
+  달력 프로젝트를 열면 F1Book 양식과 fpSpread 양식이
+  그대로 보이고, Output에 SpreadDesigner binary .frx
+  property applied 줄.
