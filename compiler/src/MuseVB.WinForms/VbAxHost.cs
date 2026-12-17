@@ -489,7 +489,8 @@ public class VbAxHost : AxHost, IVbControl
         byte[]? Blob = null,
         (string Name, double Size, bool Bold, bool Italic,
          bool Underline, bool Strikethrough)? Font = null,
-        bool Persisted = false);
+        bool Persisted = false,
+        (string Name, object? Value)[]? BagEntries = null);
 
     public VbAxHost(string clsid)
         : this(clsid, "", null) { }
@@ -1327,6 +1328,10 @@ public class VbAxHost : AxHost, IVbControl
                         case "blob":
                             LoadOcxBlob(action.Blob!);
                             break;
+                        case "propbag":
+                            LoadPersistedPropertyBagNow(
+                                action.BagEntries!);
+                            break;
                         case "font":
                             var font = action.Font!.Value;
                             SetOcxFontProperty(
@@ -1887,10 +1892,13 @@ public class VbAxHost : AxHost, IVbControl
         TrySetMemberNow(name, value, vtHint);
     }
 
-    /// <summary>Stored persistence member (_0.._35 chunks,
-    /// _count, _ver): bypasses the extender persistence-key
-    /// skip — VB6 applies these to the control in .frm order
-    /// and they ARE the workbook state.</summary>
+    /// <summary>Stored persistence member: bypasses the
+    /// extender persistence-key skip. NOT for VB6 chunked
+    /// _0.._N / _count / _ver or binary .frx properties —
+    /// those are not IDispatch members at all (2026-12-17
+    /// calendar log: "has no member '_0'" x38, SpreadDesigner
+    /// DISP_E_TYPEMISMATCH); they load through
+    /// LoadPersistedPropertyBag, the VB6 container path.</summary>
     public void TrySetPersistedMember(string name, object? value)
     {
         if (!_ocxCreated)
@@ -1908,6 +1916,123 @@ public class VbAxHost : AxHost, IVbControl
                 "trymember", name, 0, value, 0, null,
                 Strict: false, Persisted: true));
         TrySetMemberNow(name, value, 0);
+    }
+
+    /// <summary>VB6 property-bag persistence load: the .frm
+    /// property set of one OCX control (chunked _0.._N $
+    /// string state + _count/_ver, binary .frx properties
+    /// like fpSpread SpreadDesigner, _ExtentX/_Version/
+    /// _StockProps, Font block, plain scalars) served to the
+    /// control through IPersistPropertyBag::Load(IPropertyBag)
+    /// — exactly how the VB6 container loads it. These names
+    /// are NOT IDispatch members; dispatch puts answered
+    /// DISP_E_MEMBERNOTFOUND / DISP_E_TYPEMISMATCH and the
+    /// control stayed initialized (2026-12-17 calendar
+    /// project). Values: string -> VT_BSTR, int -> VT_I4,
+    /// double -> VT_R8, bool -> VT_BOOL, byte[] ->
+    /// VT_ARRAY|VT_UI1 (or a reconstructed dispatch object
+    /// when the payload is the VB6 object form GUID+size+
+    /// stream data), VbAxFontInfo -> StdFont dispatch.
+    /// Queued/replayed like other persisted state; the
+    /// result (HRESULT, served/missed reads) is logged, and
+    /// success is claimed only on a success HRESULT.</summary>
+    public void LoadPersistedPropertyBag(string[] names,
+        object?[] values)
+    {
+        var entries = new (string Name, object? Value)[
+            Math.Min(names.Length, values.Length)];
+        for (var i = 0; i < entries.Length; i++)
+            entries[i] = (names[i], values[i]);
+        if (entries.Length == 0) return;
+        var action = new QueuedOcxAction("propbag", "", 0,
+            null, 0, null, Strict: false, Persisted: true,
+            BagEntries: entries);
+        if (!_ocxCreated)
+        {
+            _queue.Add(action);
+            return;
+        }
+        if (!IsHandleCreated)
+            _persistedPreHandle.Add(action);
+        LoadPersistedPropertyBagNow(entries);
+    }
+
+    private void LoadPersistedPropertyBagNow(
+        (string Name, object? Value)[] entries)
+    {
+        var ocx = EnsureOcx();
+        if (ocx is MissingOcx) return;
+        var described = string.Join(", ",
+            entries.Take(4).Select(e => e.Name)) +
+            (entries.Length > 4
+                ? $", +{entries.Length - 4} more" : "");
+        if (_persistPoisoned.Contains("IPersistPropertyBag"))
+        {
+            PersistLog(
+                "IPersistPropertyBag.Load skipped (faulted " +
+                $"earlier); persisted state NOT applied " +
+                $"({entries.Length} entries: {described})");
+            return;
+        }
+        if (ocx is not IPersistPropertyBag persist)
+        {
+            PersistLog(
+                "IPersistPropertyBag not implemented; " +
+                "persisted state NOT applied " +
+                $"({entries.Length} entries: {described})");
+            return;
+        }
+        var bag = new ServingPropertyBag(entries, this);
+        var errorLog = new CollectingErrorLog();
+        int hr;
+        Crumb("IPersistPropertyBag.Load(bag, errorLog) " +
+              $"({entries.Length} entries)");
+        try { hr = persist.Load(bag, errorLog); }
+        catch (AccessViolationException ex)
+        {
+            _persistPoisoned.Add("IPersistPropertyBag");
+            PersistLog(
+                "IPersistPropertyBag.Load faulted " +
+                "(AccessViolation); interface disabled, " +
+                "persisted state NOT applied: " +
+                ex.Message.Split('\n')[0]);
+            return;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                "IPersistPropertyBag.Load threw " +
+                $"{ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0] +
+                "; persisted state NOT applied");
+            return;
+        }
+        var served = bag.ServedReads.Count == 0
+            ? "none"
+            : string.Join(", ", bag.ServedReads.Take(8)) +
+              (bag.ServedReads.Count > 8
+                  ? $", +{bag.ServedReads.Count - 8} more"
+                  : "");
+        var missed = bag.MissedReads.Count == 0
+            ? ""
+            : $"; missed reads: " +
+              string.Join(", ", bag.MissedReads.Take(8)) +
+              (bag.MissedReads.Count > 8
+                  ? $", +{bag.MissedReads.Count - 8} more"
+                  : "");
+        var errors = errorLog.Errors.Count == 0
+            ? ""
+            : $"; error log: " +
+              string.Join("; ", errorLog.Errors.Take(4));
+        PersistLog(hr >= 0
+            ? $"IPersistPropertyBag.Load -> {Hr(hr)}; " +
+              $"served {bag.ServedReads.Count} read(s): " +
+              $"{served}{missed}{errors}"
+            : $"IPersistPropertyBag.Load -> {Hr(hr)}; " +
+              "persisted state NOT applied; served " +
+              $"{bag.ServedReads.Count} read(s): " +
+              $"{served}{missed}{errors}");
     }
 
     private void TrySetMemberNow(string name, object? value,
@@ -4550,8 +4675,9 @@ public class VbAxHost : AxHost, IVbControl
     // ---- sheet-cell dispatch capture (2026-12-16) ------------------
     // F1Book after the vendor rejection: Write/Read has no
     // exact-token FileType constant (guessed Write types
-    // killed/hung the IDE), IPersistPropertyBag is not
-    // implemented, and the isolated Save helper is gated off
+    // killed/hung the IDE), IPersistPropertyBag QI missed
+    // on a wrong IID (fixed 2026-12-17), and the isolated
+    // Save helper is gated off
     // because its input is incomplete — so nothing captured
     // the cells and internal-edit changes reset on
     // save/close/reopen (the symptom vendor capture had
@@ -5399,8 +5525,14 @@ public class VbAxHost : AxHost, IVbControl
     }
 
     [ComImport]
-    [Guid("2240B3B0-91F9-11CE-9E35-00AA004BB851")]
+    [Guid("37D84F60-42CB-11CE-8135-00AA004BB851")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    // IID_IPersistPropertyBag (ocidl.h). The previous value
+    // 2240B3B0-91F9-11CE-9E35-00AA004BB851 is not this
+    // interface, so every QI missed and F1Book/fpSpread
+    // reported "IPersistPropertyBag not implemented" while
+    // VB6 loads their _0.._N / SpreadDesigner state through
+    // exactly this interface (2026-12-17 calendar project).
     // IPersistPropertyBag derives from IPersist: GetClassID is
     // the first vtable slot after IUnknown, REDECLARED here —
     // [ComImport] ignores managed inheritance, so
@@ -5469,6 +5601,228 @@ public class VbAxHost : AxHost, IVbControl
         }
     }
 
+    [ComImport]
+    [Guid("3127CA40-446E-11CE-8135-00AA004BB851")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    // IID_IErrorLog (ocidl.h); IUnknown base only, no
+    // managed inheritance to flatten.
+    private interface IErrorLog
+    {
+        [PreserveSig] int AddError(
+            [MarshalAs(UnmanagedType.LPWStr)] string propertyName,
+            IntPtr excepInfo);
+    }
+
+    /// <summary>IErrorLog sink for IPersistPropertyBag.Load:
+    /// collects the property names the control reports as
+    /// failed, so the load log names them.</summary>
+    [ComVisible(true)]
+    private sealed class CollectingErrorLog : IErrorLog
+    {
+        public List<string> Errors { get; } = new();
+
+        public int AddError(string propertyName,
+            IntPtr excepInfo)
+        {
+            if (!Errors.Contains(propertyName,
+                    StringComparer.OrdinalIgnoreCase))
+                Errors.Add(propertyName);
+            return 0;
+        }
+    }
+
+    /// <summary>IPropertyBag source for
+    /// IPersistPropertyBag.Load: serves the .frm property
+    /// set the designer/codegen collected. Read records
+    /// served/missed names for the honest load log; a miss
+    /// answers E_INVALIDARG (the control then uses its
+    /// default, as with a VB6 bag that lacks the entry).
+    /// Values marshal by CLR type: string VT_BSTR, int
+    /// VT_I4, double VT_R8, bool VT_BOOL, byte[]
+    /// VT_ARRAY|VT_UI1 — except the VB6 object form
+    /// (GUID + DWORD size + stream data, e.g. fpSpread
+    /// SpreadDesigner payload), reconstructed as a dispatch
+    /// object, and VbAxFontInfo, served as StdFont.</summary>
+    [ComVisible(true)]
+    private sealed class ServingPropertyBag : IPropertyBag
+    {
+        private readonly (string Name, object? Value)[] _entries;
+        private readonly VbAxHost _host;
+        private readonly Dictionary<string, object?> _resolved =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        public ServingPropertyBag(
+            (string Name, object? Value)[] entries,
+            VbAxHost host)
+        {
+            _entries = entries;
+            _host = host;
+        }
+
+        public List<string> ServedReads { get; } = new();
+        public List<string> MissedReads { get; } = new();
+
+        public int Read(string propertyName, ref object? value,
+            object? errorLog)
+        {
+            foreach (var (name, stored) in _entries)
+                if (name.Equals(propertyName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!_resolved.TryGetValue(name,
+                            out var resolved))
+                        _resolved[name] = resolved =
+                            _host.ResolveBagValue(name, stored);
+                    value = resolved;
+                    if (!ServedReads.Contains(name,
+                            StringComparer.OrdinalIgnoreCase))
+                        ServedReads.Add(name);
+                    return 0;
+                }
+            if (!MissedReads.Contains(propertyName,
+                    StringComparer.OrdinalIgnoreCase))
+                MissedReads.Add(propertyName);
+            return unchecked((int)0x80070057); // E_INVALIDARG
+        }
+
+        public int Write(string propertyName, ref object? value)
+        {
+            // A control should not Write during Load; accept
+            // and serve it back on a later Read.
+            _resolved[propertyName] = value;
+            return 0;
+        }
+    }
+
+    /// <summary>Resolve one collected bag entry to the CLR
+    /// value whose VARIANT form the control expects:
+    /// VbAxFontInfo -> StdFont dispatch; byte[] in VB6
+    /// object form (CLSID GUID + DWORD data size + stream
+    /// data) -> reconstructed object (create + persist
+    /// Load), falling back to the raw byte array
+    /// (VT_ARRAY|VT_UI1) when reconstruction fails, with
+    /// the failure logged. Everything else passes through.</summary>
+    private object? ResolveBagValue(string name, object? value)
+    {
+        if (value is VbAxFontInfo font)
+        {
+            try { return CreateStdFont(font); }
+            catch (Exception ex)
+                when (ex is not OutOfMemoryException)
+            {
+                PersistLog(
+                    $"property bag '{name}': StdFont " +
+                    "creation failed: " +
+                    ex.Message.Split('\n')[0]);
+                return null;
+            }
+        }
+        if (value is byte[] { Length: >= 20 } bytes)
+        {
+            var clsid = new Guid(bytes.AsSpan(0, 16));
+            var dataSize = BitConverter.ToInt32(bytes, 16);
+            if (clsid != Guid.Empty &&
+                dataSize == bytes.Length - 20)
+            {
+                var reconstructed = TryReconstructBagObject(
+                    name, clsid, bytes[20..]);
+                if (reconstructed is not null)
+                    return reconstructed;
+                // Fall through: serve the raw payload as
+                // VT_ARRAY|VT_UI1; the failure is logged.
+            }
+        }
+        return value;
+    }
+
+    private object? TryReconstructBagObject(string name,
+        Guid clsid, byte[] data)
+    {
+        object? instance = null;
+        try
+        {
+            var type = Type.GetTypeFromCLSID(clsid);
+            if (type is null ||
+                Activator.CreateInstance(type) is not { } created)
+            {
+                PersistLog(
+                    $"property bag '{name}': object form " +
+                    $"CLSID {clsid:B} not creatable; serving " +
+                    "raw bytes as VT_ARRAY|VT_UI1");
+                return null;
+            }
+            instance = created;
+            if (instance is IPersistStreamInit or IPersistStream)
+            {
+                var hr = LoadStreamCandidate(instance, data);
+                PersistLog(
+                    $"property bag '{name}': object form " +
+                    $"CLSID {clsid:B}, stream load " +
+                    $"{data.Length} bytes -> {Hr(hr)}" +
+                    (hr >= 0
+                        ? "; serving dispatch object"
+                        : "; serving raw bytes as " +
+                          "VT_ARRAY|VT_UI1"));
+                if (hr < 0)
+                {
+                    Marshal.ReleaseComObject(instance);
+                    return null;
+                }
+            }
+            else
+                PersistLog(
+                    $"property bag '{name}': object form " +
+                    $"CLSID {clsid:B} has no persist stream; " +
+                    "serving dispatch object as created");
+            return instance;
+        }
+        catch (Exception ex)
+            when (ex is not OutOfMemoryException)
+        {
+            PersistLog(
+                $"property bag '{name}': object " +
+                $"reconstruction failed ({ex.GetType().Name}: " +
+                ex.Message.Split('\n')[0] +
+                "); serving raw bytes as VT_ARRAY|VT_UI1");
+            if (instance is not null &&
+                Marshal.IsComObject(instance))
+                Marshal.ReleaseComObject(instance);
+            return null;
+        }
+    }
+
+    /// <summary>Create a StdFont dispatch object from
+    /// BeginProperty Font values (property-bag Font entry
+    /// and SetOcxFontProperty share this).</summary>
+    private object CreateStdFont(VbAxFontInfo info)
+    {
+        var stdFontType = Type.GetTypeFromCLSID(
+            new Guid("0BE35203-8F91-11CE-9DE3-00AA004BB851"));
+        if (stdFontType is null ||
+            Activator.CreateInstance(stdFontType) is not { } font)
+            throw new InvalidOperationException(
+                $"{DisplayName()}: cannot create StdFont for " +
+                "the design-time Font property.");
+        var fontDispatch = (IDispatch)font;
+        SetDispatchProperty(fontDispatch, "Name", info.Name,
+            VtBstr);
+        SetDispatchProperty(fontDispatch, "Size", info.Size, 5);
+        SetDispatchProperty(fontDispatch, "Bold", info.Bold, 11);
+        SetDispatchProperty(fontDispatch, "Italic",
+            info.Italic, 11);
+        SetDispatchProperty(fontDispatch, "Underline",
+            info.Underline, 11);
+        SetDispatchProperty(fontDispatch, "Strikethrough",
+            info.Strikethrough, 11);
+        if (info.Weight != 0)
+            SetDispatchProperty(fontDispatch, "Weight",
+                info.Weight, 3);
+        if (info.Charset != 0)
+            SetDispatchProperty(fontDispatch, "Charset",
+                info.Charset, 2);
+        return font;
+    }
+
     /// <summary>Read back the OCX Font property as StdFont values;
     /// null when the control has no Font property.</summary>
     public VbAxFontInfo? GetOcxFont() => GetOcxFont("Font", 0);
@@ -5533,23 +5887,10 @@ public class VbAxHost : AxHost, IVbControl
         var dispatch = Dispatch;
         if (TryResolveDispId(dispatch, propertyName, out var id) < 0)
             return;
-        var stdFontType = Type.GetTypeFromCLSID(
-            new Guid("0BE35203-8F91-11CE-9DE3-00AA004BB851"));
-        if (stdFontType is null ||
-            Activator.CreateInstance(stdFontType) is not { } font)
-            throw new InvalidOperationException(
-                $"{DisplayName()}: cannot create StdFont for the " +
-                "design-time Font property.");
+        var font = CreateStdFont(new VbAxFontInfo(
+            name, size, bold, italic, underline, strikethrough));
         try
         {
-            var fontDispatch = (IDispatch)font;
-            SetDispatchProperty(fontDispatch, "Name", name, VtBstr);
-            SetDispatchProperty(fontDispatch, "Size", size, 5);
-            SetDispatchProperty(fontDispatch, "Bold", bold, 11);
-            SetDispatchProperty(fontDispatch, "Italic", italic, 11);
-            SetDispatchProperty(fontDispatch, "Underline", underline, 11);
-            SetDispatchProperty(fontDispatch, "Strikethrough",
-                strikethrough, 11);
             SetOcxPropertyRef(propertyName, id, font, 9);
         }
         finally

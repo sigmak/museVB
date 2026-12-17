@@ -3249,8 +3249,32 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // the values property-page sync wrote. Text properties
         // below then override, as in VB6 and in codegen. All of
         // these queue on the host until siting/EndInit.
-        var chunkCount = 0;
-        var chunkChars = 0;
+        //
+        // Chunked $ string state (_0.._N + _count/_ver) and
+        // binary .frx properties (SpreadDesigner) are NOT
+        // IDispatch members: dispatch puts answered "has no
+        // member '_0'" / DISP_E_TYPEMISMATCH and the control
+        // stayed initialized (2026-12-17 calendar log). VB6
+        // loads them through IPersistPropertyBag::Load with
+        // the whole .frm property set as the bag, so collect
+        // that set and hand it to the host as one load; the
+        // frx loop below then skips chunk/binary entries and
+        // the scalar loop skips _count/_ver (both in the bag).
+        var bagEntries = includePersistedState
+            ? CollectPersistedBagEntries(control, model)
+            : null;
+        if (bagEntries is not null)
+        {
+            host.LoadPersistedPropertyBag(
+                bagEntries.Select(e => e.Name).ToArray(),
+                bagEntries.Select(e => e.Value).ToArray());
+            LogOcx(
+                $"ActiveX: {control.Name} persisted " +
+                $"property-bag state queued for " +
+                $"IPersistPropertyBag.Load " +
+                $"({bagEntries.Count} entries; result in " +
+                "persist: lines)");
+        }
         foreach (var property in control.Properties)
         {
             try
@@ -3305,18 +3329,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 {
                     // VB6 string property stored in .frx
                     // ($"Form1.frx":0000): F1Book persists its
-                    // workbook as _0.._35 string chunks, applied
-                    // in .frm order, then _count/_ver scalars
-                    // below. Dropping these (Raw parse + _
-                    // persistence skip) opened every VB6 F1Book
-                    // form initialized (2026-12-17 calendar
-                    // project: 4 books x 36 chunks).
-                    var chunk = SourceText.DecodeAnsiString(
-                        FrxFile.Payload(blob));
-                    host.TrySetPersistedMember(property.Name,
-                        chunk);
-                    chunkCount++;
-                    chunkChars += chunk.Length;
+                    // workbook as _0.._35 string chunks. They
+                    // are property-bag entries, not dispatch
+                    // members — already collected into the
+                    // IPersistPropertyBag.Load above.
+                    continue;
                 }
                 else if (FrxPropertyBag.TryParse(blob) is { } bag)
                 {
@@ -3388,19 +3405,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                              or "MouseIcon" or "DragIcon"))
                 {
                     // Binary .frx property (fpSpread
-                    // SpreadDesigner): the payload IS the
-                    // property value; set it late-bound as a
-                    // byte array, as VB6 does. Treating it as
-                    // a picture opened the sheet initialized.
-                    // Persisted member: replayed after handle
-                    // creation if applied pre-handle (the
-                    // constructor Rebuild flush), like chunks.
-                    host.TrySetPersistedMember(property.Name,
-                        FrxFile.Payload(blob));
-                    LogOcx(
-                        $"ActiveX: {control.Name}.{property.Name} " +
-                        $"binary .frx property applied " +
-                        $"({FrxFile.Payload(blob).Length} bytes)");
+                    // SpreadDesigner): a property-bag entry,
+                    // not a dispatch put (byte[] put answered
+                    // DISP_E_TYPEMISMATCH, 2026-12-17) —
+                    // already collected into the
+                    // IPersistPropertyBag.Load above.
+                    continue;
                 }
                 else
                 {
@@ -3425,11 +3435,6 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     $"stored state not applied: {ex.Message}");
             }
         }
-        if (chunkCount > 0)
-            LogOcx(
-                $"ActiveX: {control.Name} chunked $ string " +
-                $"state applied ({chunkCount} chunk(s), " +
-                $"{chunkChars} chars; _count/_ver follow)");
         foreach (var property in control.Properties)
         {
             if (property.IsBlock ||
@@ -3451,24 +3456,14 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             if (property.Name is "_count" or "_ver" &&
                 control.Properties.Any(q =>
                     q.Value is FrmValue.FrxReference
-                        { IsString: true }) &&
-                property.Value is FrmValue.Number chunkNumber)
+                        { IsString: true }))
             {
-                // Chunked string persistence terminator, after
-                // the _0.._N chunks applied above (VB6 order).
-                // ONLY in the pass that applied the chunks:
-                // this branch bypassed the preserved-host
-                // scalar guard, so every rebuild re-put
-                // _count/_ver alone on the live host — the
-                // control re-assembles its workbook from the
-                // (already consumed) chunk buffer and resets
-                // to initialized (2026-12-17 calendar project:
-                // fragments applied at open, wiped by the
-                // first rebuild, "live host preserved, stored
-                // blob none" in the log).
-                if (includePersistedState)
-                    host.TrySetPersistedMember(property.Name,
-                        (int)chunkNumber.Value);
+                // Chunked string persistence terminator: a
+                // property-bag entry served with the chunks
+                // in the IPersistPropertyBag.Load above, and
+                // never re-put alone on a preserved host
+                // (that reassembled the workbook from a
+                // consumed buffer and reset it, 2026-12-17).
                 continue;
             }
             if (OcxPropertySync.IsVolatile(property.Name))
@@ -3568,6 +3563,109 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 fore.ToString(System.Globalization
                     .CultureInfo.InvariantCulture)))
             host.ForeColor = fore;
+    }
+
+    /// <summary>The .frm property set as VB6 property-bag
+    /// entries, when the control carries chunked $ string
+    /// state or a binary .frx property — the two shapes
+    /// only IPersistPropertyBag::Load can consume. Null
+    /// otherwise (plain scalars keep the dispatch path).
+    /// Entries: chunks as strings (VT_BSTR), binary payload
+    /// as byte[] (host reconstructs the VB6 object form or
+    /// serves VT_ARRAY|VT_UI1), Font block as VbAxFontInfo
+    /// (StdFont), scalars typed (bool/int/double/string),
+    /// underscore persistence (_ExtentX/_Version/_StockProps/
+    /// _count/_ver) included, host extender geometry
+    /// excluded. Codegen parity: WinFormsCodeGen.
+    /// EmitPersistedPropertyBag.</summary>
+    private List<(string Name, object? Value)>?
+        CollectPersistedBagEntries(FrmControl control,
+            (AxTypeLibrary Library, AxCoClass CoClass) model)
+    {
+        var entries = new List<(string, object?)>();
+        var hasBagState = false;
+        foreach (var property in control.Properties)
+        {
+            if (property.IsBlock)
+            {
+                var descriptor = model.CoClass
+                    .FindProperty(property.Name);
+                if (descriptor?.Type.IsFont == true ||
+                    property.Name.Equals("Font",
+                        StringComparison.OrdinalIgnoreCase))
+                    entries.Add((property.Name,
+                        new VbAxFontInfo(
+                            property.GetSubString("Name") ??
+                                "MS Sans Serif",
+                            property.GetSubNumber("Size") ?? 8.25,
+                            (property.GetSubNumber("Bold") ??
+                             ((property.GetSubNumber("Weight") ??
+                               400) >= 700 ? -1 : 0)) != 0,
+                            (property.GetSubNumber("Italic") ??
+                             0) != 0,
+                            (property.GetSubNumber("Underline") ??
+                             0) != 0,
+                            (property.GetSubNumber(
+                                "Strikethrough") ?? 0) != 0,
+                            (int)(property.GetSubNumber("Weight") ??
+                                  400),
+                            (int)(property.GetSubNumber("Charset") ??
+                                  0))));
+                continue;
+            }
+            if (property.Value is FrmValue.FrxReference reference)
+            {
+                if (_session.ReadFrxBlob(property) is not
+                        { Length: > 0 } blob)
+                    continue;
+                if (reference.IsString)
+                {
+                    entries.Add((property.Name,
+                        SourceText.DecodeAnsiString(
+                            FrxFile.Payload(blob))));
+                    hasBagState = true;
+                }
+                else if (!property.Name.Equals("OleObjectBlob",
+                             StringComparison
+                                 .OrdinalIgnoreCase) &&
+                         FrxPropertyBag.TryParse(blob) is null &&
+                         model.CoClass.FindProperty(property.Name)
+                             ?.Type.IsPicture != true &&
+                         property.Name is not ("Picture" or "Icon"
+                             or "MouseIcon" or "DragIcon"))
+                {
+                    entries.Add((property.Name,
+                        FrxFile.Payload(blob)));
+                    hasBagState = true;
+                }
+                continue;
+            }
+            if (property.Name is "Left" or "Top" or "Width" or
+                "Height" or "Name" or "Index" or "TabIndex" or
+                "TabStop" or "Enabled" or "Visible" or "Tag" or
+                "Container" or "Parent" or "ToolTipText" or
+                "HelpContextID" or "WhatsThisHelpID" or
+                "DragMode" or "DragIcon" or "MuseVBDock" or
+                "MuseVBAnchors")
+                continue;
+            object? value = property.Value switch
+            {
+                FrmValue.String text => text.Value,
+                FrmValue.Number number =>
+                    model.CoClass.FindProperty(property.Name)
+                        ?.Type.Kind == AxVarType.Boolean
+                        ? number.Value != 0
+                        : number.Value == Math.Truncate(
+                              number.Value) &&
+                          Math.Abs(number.Value) <= int.MaxValue
+                            ? (int)number.Value
+                            : number.Value,
+                _ => null,
+            };
+            if (value is not null)
+                entries.Add((property.Name, value));
+        }
+        return hasBagState ? entries : null;
     }
 
     private Control CreateVisual(FrmControl control)
