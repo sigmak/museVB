@@ -535,3 +535,23 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   추가. Windows 재확인: 달력 프로젝트 열람 시 F1Book마다
   chunked $ string 줄(36 chunks)과 Ssheet SpreadDesigner
   줄, 양식 유지, 재빌드/내부편집 종료 후에도 유지.
+- 후속 24(2026-12-17, 로컬 수정·미푸시): 후속 23 재테스트
+  에서도 달력 프로젝트 초기화, 열람 시 Output 무출력,
+  컨트롤 선택 후 live host preserved 줄만(지문 36조각
+  전부 출력). 추적 결과 초기 적용은 있었으나 시점이
+  문제: DesignCanvas 생성자 Rebuild가 조각을 큐잉하고
+  EndInitOcx/EnsureOcx가 핸들 없는 상태(캔버스 미부모,
+  in-place activation 전)에서 flush — 이후 핸들 생성
+  activation이 워크북을 재초기화해 조각/SpreadDesigner
+  를 덮음(sheet-cell pre-handle wipe와 동일 패턴).
+  또 로그는 이중 재생에서 소실: 캔버스 재생이
+  DocumentView로 들어가는데 MainForm 구독 전이라 버려짐.
+  수정: 영속 멤버(조각/_count/_ver, 이진 .frx 속성,
+  vendor/file blob)를 핸들 전 적용 시 기록해
+  OnHandleCreated에서 순서대로 1회 재생, 이진 속성은
+  디자이너·코드젠 모두 TrySetPersistedMember,
+  DocumentView 진단 버퍼+구독 시 재생, 캔버스 재생
+  버퍼는 1회 후 비움, 지문 로그는 요약(부분 수/총
+  바이트/해시)으로 축약(비교값은 그대로). Windows
+  재확인: 열람 즉시 chunked $ string(36 chunks) +
+  SpreadDesigner + replaying persisted 줄, 양식 표시.

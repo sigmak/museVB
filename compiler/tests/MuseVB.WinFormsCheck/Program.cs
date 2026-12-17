@@ -2063,10 +2063,12 @@ Check("activex: VB6 chunked $ string + binary .frx properties", () =>
         Assert(cs.IndexOf("chunk-A", StringComparison.Ordinal) <
             cs.IndexOf("\"_count\"", StringComparison.Ordinal),
             "chunks before _count");
-        Assert(cs.Contains("TrySetMember(\"SpreadDesigner\"") &&
+        Assert(cs.Contains(
+            "TrySetPersistedMember(\"SpreadDesigner\"") &&
             cs.Contains(Convert.ToBase64String(
                 new byte[] { 9, 8, 7 })),
-            "binary SpreadDesigner payload applied");
+            "binary SpreadDesigner payload applied as " +
+            "persisted member (pre-handle replay)");
     }
     finally { dir.Delete(recursive: true); }
 });
@@ -2154,6 +2156,30 @@ Check("activex: calendar frm shape + rebuild _count guard", () =>
         "        {\n" +
         "            if (property.Value is FrmValue.FrxReference)"),
         "fingerprint covers all .frx state");
+    Assert(canvas.Contains("StoredBlobFingerprintShort(control)"),
+        "rebuild log uses short fingerprint");
+    // Initial-apply timing (2026-12-17 retest 2: no chunk
+    // log at open, still initialized): constructor Rebuild
+    // queues chunks, EndInitOcx flushes pre-handle, handle
+    // creation re-initializes over them. Host must record
+    // persisted members flushed pre-handle and replay them
+    // once from OnHandleCreated; DocumentView must buffer
+    // canvas diagnostics until MainForm subscribes (the
+    // canvas replay otherwise dies in the view).
+    var host = File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "src", "MuseVB.WinForms", "VbAxHost.cs"));
+    Assert(host.Contains("_persistedPreHandle") &&
+           host.Contains("Persisted: true") &&
+           host.Contains("replaying {replay.Count} persisted"),
+        "persisted members replay after handle creation");
+    var view = File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "src", "MuseVB.IDE", "DocumentView.cs"));
+    Assert(view.Contains("_diagnosticReplay") &&
+           view.Contains("OnCanvasDiagnostic"),
+        "document view buffers diagnostics until shell " +
+        "subscribes");
 });
 
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
