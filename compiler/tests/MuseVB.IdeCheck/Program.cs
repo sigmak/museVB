@@ -5466,12 +5466,15 @@ Check("COM interop scan: interface IIDs correct and unique", () =>
                 "SaveAsFile", "GetAttributes" },
             Array.Empty<string>()),
         ["IPersistPropertyBag"] =
-            ("2240b3b0-91f9-11ce-9e35-00aa004bb851",
+            ("37d84f60-42cb-11ce-8135-00aa004bb851",
             new[] { "GetClassID", "InitNew", "Load", "Save" },
             Array.Empty<string>()),
         ["IPropertyBag"] =
             ("55272a00-42cb-11ce-8135-00aa004bb851",
             new[] { "Read", "Write" }, Array.Empty<string>()),
+        ["IErrorLog"] =
+            ("3127ca40-446e-11ce-8135-00aa004bb851",
+            new[] { "AddError" }, Array.Empty<string>()),
         ["IDispatch"] = ("00020400-0000-0000-c000-000000000046",
             new[] { "GetTypeInfoCount", "GetTypeInfo",
                 "GetIDsOfNames", "Invoke" },

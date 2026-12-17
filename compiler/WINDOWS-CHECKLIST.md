@@ -773,3 +773,6 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] F1Book 내부 편집 셀 입력 → Esc → Save All → Close Project → 다시 열기: 입력이 유지되고 Output에 "sheet-cell capture" / "sheet-cell restore" 줄이 찍힌다(벤더 거부 + bag 없음 상태에서 셀 디스패치 캡처가 운반). 변경 없이 Esc만 하면 문서가 dirty해지지 않는지, sheet2 입력도 유지되는지 확인.
 - [ ] F1Book sheet1/sheet2에 각각 다른 내용 입력 → Save All → Close Project → 다시 열기: 시트 순서·이름·내용이 뒤바뀌지 않고, 시트 이름 다이얼로그가 뜨지 않는다. Output 캡처 줄에 시트 이름 목록이 찍히는지 확인.
 - [ ] VB6으로 작성된 F1Book 원본 프로젝트 열기: OCX가 저장된 시트 상태로 열리고(초기화 아님), Output에 "OcxState-before-create: slice/declared/payload" 줄이 찍힌다.
+
+## VB6 property-bag 로드 (2026-12-17, 로컬 수정·미푸시)
+- [ ] 달력 프로젝트(2021-01-29_vb6_calendar_test_03) 열기: F1Book 4개와 fpSpread 2개 양식이 그대로 보이고, Output에 컨트롤마다 "IPersistPropertyBag.Load -> HRESULT 0x00000000; served N read(s): ..." 줄이 찍힌다. "has no member '_0'" 줄과 SpreadDesigner type mismatch 줄이 없다. missed reads가 찍히면 그 이름 목록을 알려줄 것.
