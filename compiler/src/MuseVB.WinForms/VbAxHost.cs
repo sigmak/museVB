@@ -435,6 +435,24 @@ public class VbAxHost : AxHost, IVbControl
     // so the cells are replayed once more from
     // OnHandleCreated, after AxHost's own transition.
     private SheetCellBlob? _sheetCellsPreHandle;
+    // Persisted dispatch state (VB6 chunked _0.._35 +
+    // _count/_ver, binary .frx properties like fpSpread
+    // SpreadDesigner, vendor/file blob loads) applied before
+    // the host handle existed. Same wipe as sheet cells
+    // above, wider: the designer constructor Rebuild queues
+    // the chunks, EndInitOcx/EnsureOcx flushes them while
+    // the canvas is still unparented (no handle anywhere,
+    // AxHost not yet in-place activated — depersist/InitNew
+    // may not even have run), and handle creation then
+    // re-initializes the workbook over them (2026-12-17
+    // calendar project: chunks queued at open, control
+    // still initialized, only "live host preserved" lines
+    // on later rebuilds). Replay the whole persisted
+    // sequence once from OnHandleCreated, in original
+    // order — chunks before _count/_ver, never _count
+    // alone (that reassembles from a consumed buffer).
+    private readonly List<QueuedOcxAction> _persistedPreHandle =
+        new();
     private readonly List<QueuedOcxAction> _queue = new();
     // Site contract state (see audit at top): our property-notify
     // + advise sinks, freeze/suppress pairing, design site.
@@ -470,7 +488,8 @@ public class VbAxHost : AxHost, IVbControl
         int VtHint, object?[]? IndexArgs, bool Strict,
         byte[]? Blob = null,
         (string Name, double Size, bool Bold, bool Italic,
-         bool Underline, bool Strikethrough)? Font = null);
+         bool Underline, bool Strikethrough)? Font = null,
+        bool Persisted = false);
 
     public VbAxHost(string clsid)
         : this(clsid, "", null) { }
@@ -1210,6 +1229,33 @@ public class VbAxHost : AxHost, IVbControl
                             "creation failed: " +
                             string.Join("; ", failures));
                 }
+                // Persisted dispatch state flushed pre-handle
+                // (chunks/_count/_ver, SpreadDesigner, vendor
+                // load) may have been wiped by the in-place
+                // activation above; replay it once, in
+                // order, now that the OCX window exists.
+                if (_persistedPreHandle.Count > 0)
+                {
+                    var replay = _persistedPreHandle.ToList();
+                    _persistedPreHandle.Clear();
+                    PersistLog(
+                        $"replaying {replay.Count} persisted " +
+                        "member(s) applied before handle " +
+                        "creation (" +
+                        string.Join(", ", replay
+                            .Select(a => a.Name.Length > 0
+                                ? a.Name : a.Kind)
+                            .Take(4)) +
+                        (replay.Count > 4 ? ", ..." : "") +
+                        ")");
+                    _suppressNotifyDepth++;
+                    try
+                    {
+                        foreach (var action in replay)
+                            ApplyQueuedAction(action);
+                    }
+                    finally { _suppressNotifyDepth--; }
+                }
             }
         }
         catch (Exception ex)
@@ -1235,6 +1281,27 @@ public class VbAxHost : AxHost, IVbControl
             _queue.Clear();
             foreach (var action in queued)
             {
+                // Persisted state flushed before the handle
+                // exists is recorded for one replay from
+                // OnHandleCreated (see _persistedPreHandle).
+                if (action.Persisted && !IsHandleCreated)
+                    _persistedPreHandle.Add(action);
+                ApplyQueuedAction(action);
+            }
+        }
+        finally
+        {
+            _suppressNotifyDepth--;
+            _flushingQueue = false;
+        }
+    }
+
+    /// <summary>Apply one queued design-time/stored-state
+    /// action; failures log-and-skip, never fail activation.
+    /// Shared by FlushQueue and the pre-handle persisted
+    /// replay in OnHandleCreated.</summary>
+    private void ApplyQueuedAction(QueuedOcxAction action)
+    {
                 try
                 {
                     switch (action.Kind)
@@ -1311,13 +1378,6 @@ public class VbAxHost : AxHost, IVbControl
                                 ex.Message.Split('\n')[0]);
                     }
                 }
-            }
-        }
-        finally
-        {
-            _suppressNotifyDepth--;
-            _flushingQueue = false;
-        }
     }
 
     private InvalidOperationException CreationFailure(Exception? inner)
@@ -1836,9 +1896,17 @@ public class VbAxHost : AxHost, IVbControl
         if (!_ocxCreated)
         {
             _queue.Add(new QueuedOcxAction("trymember", name, 0,
-                value, 0, null, Strict: false));
+                value, 0, null, Strict: false, Persisted: true));
             return;
         }
+        // Created but no handle yet (designer constructor
+        // Rebuild flushed the queue pre-handle): record for
+        // the OnHandleCreated replay, then apply now too —
+        // reads before handle creation should still see it.
+        if (!IsHandleCreated)
+            _persistedPreHandle.Add(new QueuedOcxAction(
+                "trymember", name, 0, value, 0, null,
+                Strict: false, Persisted: true));
         TrySetMemberNow(name, value, 0);
     }
 
@@ -3503,6 +3571,13 @@ public class VbAxHost : AxHost, IVbControl
         // restore through the control's own load method.
         if (OleObjectBlob.UnwrapVendorState(blob) is { } vendor)
         {
+            // Dispatch load pre-handle can be wiped by
+            // in-place activation, like sheet cells/chunks:
+            // replay once from OnHandleCreated.
+            if (!IsHandleCreated)
+                _persistedPreHandle.Add(new QueuedOcxAction(
+                    "blob", "", 0, null, 0, null, Strict: true,
+                    Blob: blob, Persisted: true));
             if (TryLoadVendorState(vendor, failures))
                 return;
             throw LoadFailure(failures);
@@ -3510,6 +3585,10 @@ public class VbAxHost : AxHost, IVbControl
         // MuseVB-tagged IPersistFile state.
         if (OleObjectBlob.UnwrapFileState(blob) is { } fileBytes)
         {
+            if (!IsHandleCreated)
+                _persistedPreHandle.Add(new QueuedOcxAction(
+                    "blob", "", 0, null, 0, null, Strict: true,
+                    Blob: blob, Persisted: true));
             if (TryLoadPersistFile(ocx, fileBytes, failures))
                 return;
             throw LoadFailure(failures);
