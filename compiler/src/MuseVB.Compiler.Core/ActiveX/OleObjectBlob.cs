@@ -225,7 +225,8 @@ static class OleObjectBlob
 
     // ---- sheet-cell dispatch state (2026-12-16) ------------------
     // F1Book: vendor Write/Read rejected (no exact-token
-    // FileType constant), no IPersistPropertyBag, isolated
+    // FileType constant), IPersistPropertyBag QI missed on
+    // a wrong IID (fixed 2026-12-17), isolated
     // Save helper gated off (incomplete input) — cell edits
     // reset on save/close/reopen. Cells are readable/writable
     // by dispatch (EntryRC & friends), so the designer

@@ -1803,13 +1803,12 @@ public sealed partial class CodeGen
             if (name is "_count" or "_ver" &&
                 control.Properties.Any(q =>
                     q.Value is FrmValue.FrxReference
-                        { IsString: true }) &&
-                property.Value is FrmValue.Number chunkNumber)
+                        { IsString: true }))
             {
                 sb.AppendLine(pad +
-                    $"{target}.TrySetPersistedMember(" +
-                    $"{StrLit(name)}, {(int)chunkNumber.Value}); " +
-                    "// chunked .frx string persistence");
+                    $"// {control.Name}.{name}: property-bag " +
+                    "entry, served with the chunks in " +
+                    "LoadPersistedPropertyBag above");
                 continue;
             }
             if (name.StartsWith('_'))
@@ -1934,6 +1933,13 @@ public sealed partial class CodeGen
     private void EmitOcxFrxBlobs(StringBuilder sb, ModuleAst module,
         FrmControl control, string target, string pad, AxCoClass coclass)
     {
+        // Chunked $ string state / binary .frx properties load
+        // through IPersistPropertyBag::Load with the whole
+        // .frm property set as the bag (VB6 container path);
+        // they are not IDispatch members. Emitted first, the
+        // frx loop below skips those entries.
+        EmitPersistedPropertyBag(sb, module, control, target,
+            pad, coclass);
         foreach (var property in control.Properties)
         {
             if (property.Value is not FrmValue.FrxReference reference)
@@ -1950,13 +1956,10 @@ public sealed partial class CodeGen
             if (reference.IsString)
             {
                 // VB6 string property in .frx ($"...":offset):
-                // F1Book _0.._35 workbook chunks, .frm order;
-                // _count/_ver follow in the scalar loop.
-                sb.AppendLine(pad +
-                    $"{target}.TrySetPersistedMember(" +
-                    $"{StrLit(property.Name)}, " +
-                    $"{StrLit(SourceText.DecodeAnsiString(FrxFile.Payload(blob)))}); " +
-                    "// .frx string property");
+                // F1Book _0.._35 workbook chunks — property-bag
+                // entries, emitted in the LoadPersistedPropertyBag
+                // call above, never dispatch puts.
+                continue;
             }
             else if (FrxPropertyBag.TryParse(blob) is { } bag)
             {
@@ -2042,18 +2045,139 @@ public sealed partial class CodeGen
             else
             {
                 // Binary .frx property (fpSpread
-                // SpreadDesigner): payload is the value.
-                // Persisted member: replayed after handle
-                // creation if applied pre-handle.
-                sb.AppendLine(pad +
-                    $"{target}.TrySetPersistedMember(" +
-                    $"{StrLit(property.Name)}, " +
-                    "System.Convert.FromBase64String(" +
-                    $"{StrLit(Convert.ToBase64String(FrxFile.Payload(blob)))})); " +
-                    "// .frx binary property");
+                // SpreadDesigner): property-bag entry,
+                // emitted in the LoadPersistedPropertyBag
+                // call above (dispatch byte[] put answered
+                // DISP_E_TYPEMISMATCH, 2026-12-17).
+                continue;
             }
             _ = reference;
         }
+    }
+
+    /// <summary>Emit the VB6 property-bag load when the
+    /// control carries chunked $ string state or a binary
+    /// .frx property: one LoadPersistedPropertyBag call with
+    /// the whole .frm property set (chunks, binary payload,
+    /// Font block, typed scalars, underscore persistence;
+    /// host extender geometry excluded). Designer parity:
+    /// DesignCanvas.CollectPersistedBagEntries.</summary>
+    private void EmitPersistedPropertyBag(StringBuilder sb,
+        ModuleAst module, FrmControl control, string target,
+        string pad, AxCoClass coclass)
+    {
+        var names = new List<string>();
+        var values = new List<string>();
+        var hasBagState = false;
+        foreach (var property in control.Properties)
+        {
+            if (property.IsBlock)
+            {
+                var descriptor = coclass
+                    .FindProperty(property.Name);
+                if (descriptor?.Type.IsFont == true ||
+                    property.Name.Equals("Font",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add(property.Name);
+                    values.Add(
+                        "new MuseVB.WinForms.VbAxFontInfo(" +
+                        StrLit(property.GetSubString("Name") ??
+                               "MS Sans Serif") + ", " +
+                        (property.GetSubNumber("Size") ?? 8.25)
+                            .ToString("R",
+                                CultureInfo.InvariantCulture) +
+                        ", " +
+                        BoolLit((property.GetSubNumber("Bold") ??
+                                 ((property.GetSubNumber(
+                                       "Weight") ?? 400) >= 700
+                                     ? -1 : 0)) != 0) + ", " +
+                        BoolLit((property.GetSubNumber("Italic") ??
+                                 0) != 0) + ", " +
+                        BoolLit((property.GetSubNumber(
+                                     "Underline") ?? 0) != 0) +
+                        ", " +
+                        BoolLit((property.GetSubNumber(
+                                     "Strikethrough") ?? 0) != 0) +
+                        ", " +
+                        (int)(property.GetSubNumber("Weight") ??
+                              400) + ", " +
+                        (int)(property.GetSubNumber("Charset") ??
+                              0) + ")");
+                }
+                continue;
+            }
+            if (property.Value is FrmValue.FrxReference reference)
+            {
+                var key = module.Name + ":" + control.Name +
+                          ":" + property.Name;
+                if (!_frxBlobs.TryGetValue(key, out var blob) ||
+                    blob.Length == 0)
+                    continue;
+                if (reference.IsString)
+                {
+                    names.Add(property.Name);
+                    values.Add(StrLit(
+                        SourceText.DecodeAnsiString(
+                            FrxFile.Payload(blob))));
+                    hasBagState = true;
+                }
+                else if (!property.Name.Equals("OleObjectBlob",
+                             StringComparison
+                                 .OrdinalIgnoreCase) &&
+                         FrxPropertyBag.TryParse(blob) is null &&
+                         coclass.FindProperty(property.Name)
+                             ?.Type.IsPicture != true &&
+                         property.Name is not ("Picture" or "Icon"
+                             or "MouseIcon" or "DragIcon"))
+                {
+                    names.Add(property.Name);
+                    values.Add(
+                        "System.Convert.FromBase64String(" +
+                        StrLit(Convert.ToBase64String(
+                            FrxFile.Payload(blob))) + ")");
+                    hasBagState = true;
+                }
+                continue;
+            }
+            if (property.Name is "Left" or "Top" or "Width" or
+                "Height" or "Name" or "Index" or "TabIndex" or
+                "TabStop" or "Enabled" or "Visible" or "Tag" or
+                "Container" or "Parent" or "ToolTipText" or
+                "HelpContextID" or "WhatsThisHelpID" or
+                "DragMode" or "DragIcon" or "MuseVBDock" or
+                "MuseVBAnchors")
+                continue;
+            string? literal = property.Value switch
+            {
+                FrmValue.String text => StrLit(text.Value),
+                FrmValue.Number number =>
+                    coclass.FindProperty(property.Name)
+                        ?.Type.Kind == AxVarType.Boolean
+                        ? BoolLit(number.Value != 0)
+                        : number.Value == Math.Truncate(
+                              number.Value) &&
+                          Math.Abs(number.Value) <= int.MaxValue
+                            ? ((int)number.Value).ToString(
+                                CultureInfo.InvariantCulture)
+                            : number.Value.ToString("R",
+                                CultureInfo.InvariantCulture),
+                _ => null,
+            };
+            if (literal is not null)
+            {
+                names.Add(property.Name);
+                values.Add(literal);
+            }
+        }
+        if (!hasBagState) return;
+        sb.AppendLine(pad +
+            $"{target}.LoadPersistedPropertyBag(" +
+            "new string[] { " +
+            string.Join(", ", names.Select(StrLit)) +
+            " }, new object?[] { " +
+            string.Join(", ", values) +
+            " }); // VB6 IPersistPropertyBag::Load state");
     }
 
     private void EmitOcxFont(StringBuilder sb, string target,

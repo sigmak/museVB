@@ -327,7 +327,8 @@ public static class VendorRestore
 /// <summary>One non-empty sheet cell captured by dispatch
 /// (2026-12-16): F1Book vendor Write/Read is rejected (no
 /// exact-token FileType constant; guessed types killed/hung
-/// the IDE), it has no IPersistPropertyBag, and the isolated
+/// the IDE), IPersistPropertyBag QI missed on a wrong IID
+/// (fixed 2026-12-17), and the isolated
 /// Save helper never runs because its input is incomplete —
 /// so internal-edit cell changes reset on save/close/reopen
 /// again. The live control's cells ARE readable by dispatch
