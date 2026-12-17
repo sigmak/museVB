@@ -144,8 +144,27 @@
   </PropertyGroup>
   <Target Name="BuildBothBitnessIdes" AfterTargets="Build"
           Condition="'$(MuseVBIdeDualInner)' != 'true' and '$(DesignTimeBuild)' != 'true'">
-    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x86 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true -o &quot;$(MuseVBIdeDualRoot)\win-x86&quot;" />
-    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x64 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true -o &quot;$(MuseVBIdeDualRoot)\win-x64&quot;" />
+    <!-- ConsoleToMSBuild surfaces the real publish error (locked
+         dll, restore failure, ...) in the VS Output window instead
+         of an opaque MSB3073 exit-code line. WarnAndContinue: the
+         usual failure is a still-running MuseVB IDE locking
+         ide\win-x86\MuseVB.IDE.dll (auto bitness switch relaunches
+         from there), which must not fail the whole build/F5 - the
+         main IDE output is already built; only the side-by-side
+         copies may be stale, and the warning below says so.
+         The disable-build-servers flag keeps the nested publish from
+         contending with the outer build's MSBuild/compiler servers
+         over the shared obj/bin folders. -->
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x86 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true --disable-build-servers -o &quot;$(MuseVBIdeDualRoot)\win-x86&quot;"
+          ConsoleToMSBuild="true" ContinueOnError="WarnAndContinue">
+      <Output TaskParameter="ExitCode" PropertyName="_MuseVBDualX86ExitCode" />
+    </Exec>
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectFullPath)&quot; -c $(Configuration) -r win-x64 --self-contained false -p:UseAppHost=false -p:MuseVBIdeDualInner=true --disable-build-servers -o &quot;$(MuseVBIdeDualRoot)\win-x64&quot;"
+          ConsoleToMSBuild="true" ContinueOnError="WarnAndContinue">
+      <Output TaskParameter="ExitCode" PropertyName="_MuseVBDualX64ExitCode" />
+    </Exec>
+    <Warning Condition="'$(_MuseVBDualX86ExitCode)' != '0' or '$(_MuseVBDualX64ExitCode)' != '0'"
+             Text="MuseVB dual-bitness IDE publish failed (win-x86 exit $(_MuseVBDualX86ExitCode), win-x64 exit $(_MuseVBDualX64ExitCode)); the main IDE build succeeded but $(MuseVBIdeDualRoot) may be stale. Usual cause: a MuseVB IDE is still running from ide\win-x86 or ide\win-x64 and locks its dlls - close it and rebuild. The publish output above shows the exact error." />
     <MSBuild Projects="..\MuseVB.Launcher\MuseVB.Launcher.csproj"
              Targets="Build"
              Properties="Configuration=$(Configuration)"
@@ -154,17 +173,17 @@
          (EnableWindowsTargeting) only the dll is produced. -->
     <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.exe"
           DestinationFolder="$(MuseVBIdeDualRoot)"
-          SkipUnchangedFiles="true"
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue"
           Condition="Exists('..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.exe')" />
     <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.runtimeconfig.json;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Launcher.deps.json"
           DestinationFolder="$(MuseVBIdeDualRoot)"
-          SkipUnchangedFiles="true" />
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue" />
     <!-- Launcher dependencies (IDE.Core and below, incl. the
          ANTLR runtime) beside it, from the launcher's own output. -->
     <Copy SourceFiles="..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.IDE.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Designer.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\MuseVB.Compiler.Core.dll;..\MuseVB.Launcher\bin\$(Configuration)\net10.0-windows\Antlr4.Runtime.Standard.dll"
           DestinationFolder="$(MuseVBIdeDualRoot)"
-          SkipUnchangedFiles="true" />
-    <Message Importance="high"
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue" />
+    <Message Importance="high" Condition="'$(_MuseVBDualX86ExitCode)' == '0' and '$(_MuseVBDualX64ExitCode)' == '0'"
              Text="MuseVB IDE (both bitnesses): $(MuseVBIdeDualRoot)\MuseVB.Launcher.exe [Project1.vbp]  (win-x86 + win-x64 IDE beside it)" />
   </Target>
 </Project>
