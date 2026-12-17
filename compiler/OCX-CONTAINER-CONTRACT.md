@@ -590,3 +590,34 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   served N read(s): _ExtentX, _0, ..." 줄, Ssheet도
   SpreadDesigner served, 양식이 그대로 보임. missed
   reads가 있으면 그 이름이 다음 증거.
+
+- 후속 26(2026-12-17, 로컬 수정·미푸시): 후속 25 적용 후
+  달력 프로젝트 열람 시 IDE가 힙 손상 0xc0000374로 종료.
+  종료 직전 COMException은 SpreadDesigner payload GUID
+  {F6F07540-42EC-11CE-8135-00AA004BB851} 생성 실패
+  (REGDB_E_CLASSNOTREG; StdFont CLSID
+  0BE35203-8F91-11CE-9DE3-00AA004BB851이 아님 — StdFont는
+  oleaut32 등록). 근본 원인: IPropertyBag.Read/Write의
+  `ref object` + MarshalAs(Struct) VARIANT 마샬링.
+  Read는 [in,out]이지만 진입 시 pVar->vt(요청 타입)만
+  유효하고 payload union은 미초기화/0이며, 런타임
+  마샬러가 들어온 VARIANT를 CLR 객체로 변환하고
+  VariantClear해 vt=VT_BSTR/VT_DISPATCH/VT_ARRAY의
+  쓰레기 포인터를 해제함. Write는 [in]인데 ref object가
+  호출자 VARIANT를 다시 써서 호출자의 VariantClear와
+  이중 해제가 됨. 수정: VARIANT 파라미터를 bare IntPtr로
+  바꾸고 FillBagVariant(요청 vt 존중, 들어온 payload를
+  읽지도 지우지도 않고 16바이트 전체 덮어씀, 소유권은
+  호출자로 이전)/ReadBagVariant(호출자 소유 유지, 복사만)
+  로 수동 처리. 타입이 안 맞는 값(객체 요청에 SAFEARRAY,
+  문자열 CCW 등)은 DISP_E_TYPEMISMATCH로 답하고
+  VARIANT를 건드리지 않음. 재구성 실패한 객체 payload는
+  UnreconstructedBagObject로 감싸 명시적 byte-array
+  요청에만 원본을 서빙. IPersistPropertyBag.Load의
+  errorLog는 object가 아닌 IErrorLog 타입으로 전달.
+  Load/Save 전후와 bag Read/Write마다 breadcrumb(속성명+
+  요청 vt) 기록. Windows 재확인: 달력 프로젝트 열람 시
+  IDE 유지, F1Book마다 Load HRESULT+served read 줄,
+  Ssheet는 SpreadDesigner missed read(vt 명시) 또는
+  served, 양식 표시 여부. 종료 시 breadcrumb 마지막
+  IPropertyBag.Read 줄이 증거.

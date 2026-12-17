@@ -2187,6 +2187,26 @@ Check("activex: calendar frm shape + rebuild _count guard", () =>
            host.Contains("ServingPropertyBag") &&
            host.Contains("persisted state NOT applied"),
         "property-bag Load with correct IID, honest log");
+    // Heap corruption 0xc0000374 opening the calendar
+    // project after the bag-Load change (2026-12-17):
+    // IPropertyBag.Read is [in,out] with only pVar->vt
+    // valid on entry, so `ref object` VARIANT marshaling
+    // converts/VariantClears a garbage payload pointer.
+    // The VARIANT parameters must stay bare IntPtr with
+    // manual fill/copy, wrong-typed values must answer
+    // DISP_E_TYPEMISMATCH instead of a bogus pointer, and
+    // an unreconstructable object payload (SpreadDesigner
+    // GUID F6F07540..., REGDB_E_CLASSNOTREG) must never
+    // be served as a SAFEARRAY where an object was asked.
+    Assert(host.Contains("IntPtr value,") &&
+           !host.Contains("ref object? value") &&
+           host.Contains("FillBagVariant") &&
+           host.Contains("ReadBagVariant") &&
+           host.Contains("UnreconstructedBagObject") &&
+           host.Contains("IErrorLog? errorLog") &&
+           host.Contains("IPersistPropertyBag.Load returned"),
+        "property bag VARIANTs are manual IntPtr, no " +
+        "ref-object marshaling of vt-only variants");
     var view = File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "..",
         "src", "MuseVB.IDE", "DocumentView.cs"));
