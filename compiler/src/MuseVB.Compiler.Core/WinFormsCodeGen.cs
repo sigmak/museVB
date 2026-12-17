@@ -2043,8 +2043,10 @@ public sealed partial class CodeGen
             {
                 // Binary .frx property (fpSpread
                 // SpreadDesigner): payload is the value.
+                // Persisted member: replayed after handle
+                // creation if applied pre-handle.
                 sb.AppendLine(pad +
-                    $"{target}.TrySetMember(" +
+                    $"{target}.TrySetPersistedMember(" +
                     $"{StrLit(property.Name)}, " +
                     "System.Convert.FromBase64String(" +
                     $"{StrLit(Convert.ToBase64String(FrxFile.Payload(blob)))})); " +
