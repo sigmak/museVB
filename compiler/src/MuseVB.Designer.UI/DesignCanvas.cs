@@ -2644,11 +2644,31 @@ public sealed class DesignCanvas : Panel, IMessageFilter
 
     private string StoredBlobFingerprint(FrmControl control)
     {
-        var property = control.GetProperty("OleObjectBlob");
-        var bytes = property is null
-            ? null
-            : _session.ReadFrxBlob(property);
-        return OleObjectBlob.Fingerprint(bytes);
+        // ALL stored .frx state, not only OleObjectBlob: a VB6
+        // F1Book carries its workbook in _0.._35 $ string chunks
+        // (+ _count/_ver) and fpSpread in binary SpreadDesigner,
+        // with no OleObjectBlob at all (2026-12-17 calendar
+        // project). Fingerprinting only OleObjectBlob reported
+        // "stored blob none" for those controls, so the
+        // preserved-host reload decision could never see their
+        // stored state change (undo/reopen) and never reload it.
+        var parts = new List<string>();
+        foreach (var property in control.Properties)
+        {
+            if (property.Value is FrmValue.FrxReference)
+                parts.Add(property.Name + "=" +
+                    OleObjectBlob.Fingerprint(
+                        _session.ReadFrxBlob(property)));
+            else if (property.Name is "_count" or "_ver" &&
+                     property.Value is FrmValue.Number number)
+                parts.Add(property.Name + "=" +
+                    ((int)number.Value).ToString(
+                        System.Globalization.CultureInfo
+                            .InvariantCulture));
+        }
+        return parts.Count == 0
+            ? OleObjectBlob.Fingerprint(null)
+            : string.Join(";", parts);
     }
 
     private void PaintDotGrid(object? sender, PaintEventArgs e)
@@ -2941,10 +2961,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         {
             _reusedOcxHosts.Add(preserved);
             var stored = StoredBlobFingerprint(control);
+            // Capture records the OleObjectBlob fingerprint
+            // alone; the stored fingerprint is composite (all
+            // .frx state), so compare against its OleObjectBlob
+            // part — otherwise every capture rebuild would
+            // "reload" stored fragments over the live edit.
+            var storedOle = OleObjectBlob.Fingerprint(
+                control.GetProperty("OleObjectBlob") is { } oleProp
+                    ? _session.ReadFrxBlob(oleProp)
+                    : null);
             var capturedFromLive =
                 _ocxCapturedBlobFingerprint.TryGetValue(
                     preserved, out var captured) &&
-                captured == stored;
+                (captured == stored || captured == storedOle);
             // Consume unconditionally: the fingerprint is
             // only valid for the first rebuild after its
             // capture. Keeping a non-matching entry let a
@@ -3187,6 +3216,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
         // the values property-page sync wrote. Text properties
         // below then override, as in VB6 and in codegen. All of
         // these queue on the host until siting/EndInit.
+        var chunkCount = 0;
+        var chunkChars = 0;
         foreach (var property in control.Properties)
         {
             try
@@ -3247,9 +3278,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     // persistence skip) opened every VB6 F1Book
                     // form initialized (2026-12-17 calendar
                     // project: 4 books x 36 chunks).
+                    var chunk = SourceText.DecodeAnsiString(
+                        FrxFile.Payload(blob));
                     host.TrySetPersistedMember(property.Name,
-                        SourceText.DecodeAnsiString(
-                            FrxFile.Payload(blob)));
+                        chunk);
+                    chunkCount++;
+                    chunkChars += chunk.Length;
                 }
                 else if (FrxPropertyBag.TryParse(blob) is { } bag)
                 {
@@ -3355,6 +3389,11 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     $"stored state not applied: {ex.Message}");
             }
         }
+        if (chunkCount > 0)
+            LogOcx(
+                $"ActiveX: {control.Name} chunked $ string " +
+                $"state applied ({chunkCount} chunk(s), " +
+                $"{chunkChars} chars; _count/_ver follow)");
         foreach (var property in control.Properties)
         {
             if (property.IsBlock ||
@@ -3381,8 +3420,19 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             {
                 // Chunked string persistence terminator, after
                 // the _0.._N chunks applied above (VB6 order).
-                host.TrySetPersistedMember(property.Name,
-                    (int)chunkNumber.Value);
+                // ONLY in the pass that applied the chunks:
+                // this branch bypassed the preserved-host
+                // scalar guard, so every rebuild re-put
+                // _count/_ver alone on the live host — the
+                // control re-assembles its workbook from the
+                // (already consumed) chunk buffer and resets
+                // to initialized (2026-12-17 calendar project:
+                // fragments applied at open, wiped by the
+                // first rebuild, "live host preserved, stored
+                // blob none" in the log).
+                if (includePersistedState)
+                    host.TrySetPersistedMember(property.Name,
+                        (int)chunkNumber.Value);
                 continue;
             }
             if (OcxPropertySync.IsVolatile(property.Name))
