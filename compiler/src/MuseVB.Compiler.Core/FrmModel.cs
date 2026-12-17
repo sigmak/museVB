@@ -227,7 +227,8 @@ public abstract record FrmValue
 
     /// <summary>Binary resource reference: `"Form1.frx":0000`
     /// (design-time Picture/Icon/List data lives in the .frx file).</summary>
-    public sealed record FrxReference(string File, string Offset) : FrmValue;
+    public sealed record FrxReference(string File, string Offset,
+        bool IsString = false) : FrmValue;
 
     /// <summary>Anything else, kept verbatim (identifiers, dates).</summary>
     public sealed record Raw(string Text) : FrmValue;
@@ -411,7 +412,12 @@ public static class FrmParser
         if (text.Length == 0)
             throw new CompileException($"line {lineNumber}: empty designer property value");
 
-        if (text[0] == '"')
+        // VB6: $"Form1.frx":0000 is a STRING property stored in
+        // the .frx (F1Book _0.._35 workbook chunks); without $
+        // it is a binary/blob property (SpreadDesigner).
+        var isString = text.StartsWith('$');
+        if (isString) text = text[1..];
+        if (text.Length > 0 && text[0] == '"')
         {
             var sb = new StringBuilder();
             var j = 1;
@@ -433,7 +439,7 @@ public static class FrmParser
                 throw new CompileException($"line {lineNumber}: unterminated string '{text}'");
             var tail = text[(j + 1)..].Trim();
             if (tail.StartsWith(':'))
-                return new FrmValue.FrxReference(sb.ToString(), tail[1..].Trim());
+                return new FrmValue.FrxReference(sb.ToString(), tail[1..].Trim(), isString);
             if (tail.Length > 0)
                 return new FrmValue.Raw(text);
             return new FrmValue.String(sb.ToString());
@@ -546,7 +552,8 @@ public static class FrmSerializer
         null => "",
         FrmValue.String s => "\"" + s.Value.Replace("\"", "\"\"") + "\"",
         FrmValue.Number n => n.SourceText,
-        FrmValue.FrxReference f => "\"" + f.File.Replace("\"", "\"\"") + "\":" + f.Offset,
+        FrmValue.FrxReference f => (f.IsString ? "$" : "") + "\"" +
+            f.File.Replace("\"", "\"\"") + "\":" + f.Offset,
         FrmValue.Raw r => r.Text,
         _ => "",
     };

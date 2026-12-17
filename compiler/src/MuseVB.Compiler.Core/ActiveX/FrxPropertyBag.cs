@@ -595,6 +595,21 @@ public static class FrxFile
         return frxBytes[offset..end];
     }
 
+    /// <summary>Payload of a genuine VB6 .frx entry: the first
+    /// DWORD declares the payload length (slice may carry slack
+    /// to the next offset). MuseVB-written blobs without a
+    /// plausible prefix pass through unchanged.</summary>
+    public static byte[] Payload(byte[] blob)
+    {
+        if (blob.Length >= 4)
+        {
+            var declared = BitConverter.ToUInt32(blob, 0);
+            if (declared <= blob.Length - 4)
+                return blob[4..(4 + (int)declared)];
+        }
+        return blob;
+    }
+
     /// <summary>Append a blob, returning its offset (existing blobs
     /// are never moved: .frm offsets into them stay valid).</summary>
     public static (byte[] Bytes, int Offset) AppendBlob(

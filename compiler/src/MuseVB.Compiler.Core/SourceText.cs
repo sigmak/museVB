@@ -109,6 +109,16 @@ public static class SourceText
         return (Normalize(text), new SourceFormat(encoding, lineEnding));
     }
 
+    /// <summary>Decode a VB6 ANSI string payload (.frx string
+    /// property): strict UTF-8, else CP949. No line-ending
+    /// normalization — the bytes are the value.</summary>
+    public static string DecodeAnsiString(byte[] bytes)
+    {
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException)
+        { return Cp949Decode(bytes); }
+    }
+
     /// <summary>Encode "\n"-normalized text back to disk bytes in
     /// the given format (line endings re-applied). Characters CP949
     /// cannot represent become '?' — callers converting to CP949
