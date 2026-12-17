@@ -2007,6 +2007,70 @@ Check("activex: vendor save crash blacklist (begin w/o done)", () =>
     }
 });
 
+
+Check("activex: VB6 chunked $ string + binary .frx properties", () =>
+{
+    // 2026-12-17 calendar project: F1Book state is _0.._35
+    // $"Form1.frx":offset string chunks + _count/_ver, fpSpread
+    // state is binary SpreadDesigner. Both were dropped, so
+    // VB6 forms opened with initialized controls.
+    var dir = Directory.CreateDirectory(Path.Combine(
+        Path.GetTempPath(), "musevb-ocx-" + Guid.NewGuid().ToString("N")));
+    try
+    {
+        var frm = FlexGridFrm.Replace("Rows = 5",
+            "_0 = $\"Form1.frx\":0000\n" +
+            "          _1 = $\"Form1.frx\":000B\n" +
+            "          _count = 2\n" +
+            "          _ver = 2\n" +
+            "          SpreadDesigner = \"Form1.frx\":0016\n" +
+            "          Rows = 5");
+        var doc = FrmParser.Parse(frm);
+        var grid = doc.FindControl("grid")!;
+        Assert(grid.GetProperty("_0")!.Value is
+            FrmValue.FrxReference { IsString: true },
+            "$ frx reference parses as string property");
+        Assert(FrmSerializer.Serialize(doc).Contains(
+            "$\"Form1.frx\":0000"),
+            "$ preserved on save");
+        byte[] Entry(byte[] payload) =>
+            BitConverter.GetBytes(payload.Length).Concat(payload)
+                .ToArray();
+        var frx = Entry("chunk-A"u8.ToArray())
+            .Concat(Entry("chunk-B"u8.ToArray()))
+            .Concat(Entry(new byte[] { 9, 8, 7 })).ToArray();
+        var frmPath = Path.Combine(dir.FullName, "Form1.frm");
+        File.WriteAllText(frmPath, frm);
+        File.WriteAllBytes(Path.Combine(dir.FullName, "Form1.frx"),
+            frx);
+        var result = VbCompiler.CompileProject(
+            new[] { new ModuleInput(frm, "Form1", ModuleKind.Form,
+                frmPath) },
+            "ChunkApp",
+            new CompileOptions(WinForms: true, StartupForm: "Form1",
+                ActiveXTypeLibraries: new[]
+                {
+                    FlexGridLibrary(AxBitness.X86),
+                }));
+        var cs = result.GeneratedCSharp;
+        Assert(cs.Contains(
+            "TrySetPersistedMember(\"_0\", \"chunk-A\")") &&
+            cs.Contains(
+            "TrySetPersistedMember(\"_1\", \"chunk-B\")") &&
+            cs.Contains("TrySetPersistedMember(\"_count\", 2)") &&
+            cs.Contains("TrySetPersistedMember(\"_ver\", 2)"),
+            "chunks + _count/_ver emitted in order");
+        Assert(cs.IndexOf("chunk-A", StringComparison.Ordinal) <
+            cs.IndexOf("\"_count\"", StringComparison.Ordinal),
+            "chunks before _count");
+        Assert(cs.Contains("TrySetMember(\"SpreadDesigner\"") &&
+            cs.Contains(Convert.ToBase64String(
+                new byte[] { 9, 8, 7 })),
+            "binary SpreadDesigner payload applied");
+    }
+    finally { dir.Delete(recursive: true); }
+});
+
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
 {
     var dir = Directory.CreateDirectory(Path.Combine(
