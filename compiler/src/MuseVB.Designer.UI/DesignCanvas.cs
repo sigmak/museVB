@@ -3236,7 +3236,22 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 if (_session.ReadFrxBlob(property) is not
                     { Length: > 0 } blob)
                     continue;
-                if (FrxPropertyBag.TryParse(blob) is { } bag)
+                if (property.Value is FrmValue.FrxReference
+                        { IsString: true })
+                {
+                    // VB6 string property stored in .frx
+                    // ($"Form1.frx":0000): F1Book persists its
+                    // workbook as _0.._35 string chunks, applied
+                    // in .frm order, then _count/_ver scalars
+                    // below. Dropping these (Raw parse + _
+                    // persistence skip) opened every VB6 F1Book
+                    // form initialized (2026-12-17 calendar
+                    // project: 4 books x 36 chunks).
+                    host.TrySetPersistedMember(property.Name,
+                        SourceText.DecodeAnsiString(
+                            FrxFile.Payload(blob)));
+                }
+                else if (FrxPropertyBag.TryParse(blob) is { } bag)
                 {
                     // MuseVB bag (array property / property-bag
                     // persistence): apply entries late-bound.
@@ -3300,6 +3315,23 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                         "queued/applied (see persist: lines " +
                         "for the load attempts)");
                 }
+                else if (model.CoClass.FindProperty(property.Name)
+                             ?.Type.IsPicture != true &&
+                         property.Name is not ("Picture" or "Icon"
+                             or "MouseIcon" or "DragIcon"))
+                {
+                    // Binary .frx property (fpSpread
+                    // SpreadDesigner): the payload IS the
+                    // property value; set it late-bound as a
+                    // byte array, as VB6 does. Treating it as
+                    // a picture opened the sheet initialized.
+                    host.TrySetMember(property.Name,
+                        FrxFile.Payload(blob));
+                    LogOcx(
+                        $"ActiveX: {control.Name}.{property.Name} " +
+                        $"binary .frx property applied " +
+                        $"({FrxFile.Payload(blob).Length} bytes)");
+                }
                 else
                 {
                     // Picture/Icon .frx data. VB6 wraps image
@@ -3341,6 +3373,18 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                  property.Name.Equals("NumSheets",
                      StringComparison.OrdinalIgnoreCase)))
                 continue;
+            if (property.Name is "_count" or "_ver" &&
+                control.Properties.Any(q =>
+                    q.Value is FrmValue.FrxReference
+                        { IsString: true }) &&
+                property.Value is FrmValue.Number chunkNumber)
+            {
+                // Chunked string persistence terminator, after
+                // the _0.._N chunks applied above (VB6 order).
+                host.TrySetPersistedMember(property.Name,
+                    (int)chunkNumber.Value);
+                continue;
+            }
             if (OcxPropertySync.IsVolatile(property.Name))
             {
                 LogOcxOnce(
