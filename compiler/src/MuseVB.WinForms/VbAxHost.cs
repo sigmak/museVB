@@ -1827,6 +1827,21 @@ public class VbAxHost : AxHost, IVbControl
         TrySetMemberNow(name, value, vtHint);
     }
 
+    /// <summary>Stored persistence member (_0.._35 chunks,
+    /// _count, _ver): bypasses the extender persistence-key
+    /// skip — VB6 applies these to the control in .frm order
+    /// and they ARE the workbook state.</summary>
+    public void TrySetPersistedMember(string name, object? value)
+    {
+        if (!_ocxCreated)
+        {
+            _queue.Add(new QueuedOcxAction("trymember", name, 0,
+                value, 0, null, Strict: false));
+            return;
+        }
+        TrySetMemberNow(name, value, 0);
+    }
+
     private void TrySetMemberNow(string name, object? value,
         int vtHint)
     {
