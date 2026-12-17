@@ -1987,7 +1987,13 @@ public class VbAxHost : AxHost, IVbControl
         int hr;
         Crumb("IPersistPropertyBag.Load(bag, errorLog) " +
               $"({entries.Length} entries)");
-        try { hr = persist.Load(bag, errorLog); }
+        try
+        {
+            hr = persist.Load(bag, errorLog);
+            Crumb($"IPersistPropertyBag.Load returned {Hr(hr)} " +
+                  $"(served {bag.ServedReads.Count}, " +
+                  $"missed {bag.MissedReads.Count})");
+        }
         catch (AccessViolationException ex)
         {
             _persistPoisoned.Add("IPersistPropertyBag");
@@ -5301,11 +5307,16 @@ public class VbAxHost : AxHost, IVbControl
             PersistLog("IPersistPropertyBag not implemented");
             return null;
         }
-        var bag = new CollectingPropertyBag();
+        var bag = new CollectingPropertyBag(this);
         int hr;
         Crumb("IPersistPropertyBag.Save(bag, clearDirty=false, " +
             "saveAllProperties=true)");
-        try { hr = persist.Save(bag, false, true); }
+        try
+        {
+            hr = persist.Save(bag, false, true);
+            Crumb($"IPersistPropertyBag.Save returned {Hr(hr)} " +
+                  $"({bag.Entries.Count} entries)");
+        }
         catch (AccessViolationException ex)
         {
             _persistPoisoned.Add("IPersistPropertyBag");
@@ -5372,7 +5383,7 @@ public class VbAxHost : AxHost, IVbControl
                 else if (depth < 3 &&
                          value is IPersistPropertyBag nested)
                 {
-                    var nestedBag = new CollectingPropertyBag();
+                    var nestedBag = new CollectingPropertyBag(this);
                     Crumb($"IPersistPropertyBag.Save nested " +
                           $"('{name}')");
                     var hr = nested.Save(nestedBag, false, true);
@@ -5543,11 +5554,16 @@ public class VbAxHost : AxHost, IVbControl
     {
         [PreserveSig] int GetClassID(out Guid clsid);
         [PreserveSig] int InitNew();
+        // errorLog is typed IErrorLog, not object: marshaling
+        // a managed sink as UnmanagedType.Interface object
+        // hands the control an IUnknown CCW and relies on it
+        // QueryInterface-ing back to IErrorLog; the typed
+        // parameter passes the IErrorLog pointer directly.
         [PreserveSig] int Load(
             [MarshalAs(UnmanagedType.Interface)]
             IPropertyBag propertyBag,
             [MarshalAs(UnmanagedType.Interface)]
-            object? errorLog);
+            IErrorLog? errorLog);
         [PreserveSig] int Save(
             [MarshalAs(UnmanagedType.Interface)]
             IPropertyBag propertyBag,
@@ -5558,45 +5574,219 @@ public class VbAxHost : AxHost, IVbControl
     [ComImport]
     [Guid("55272A00-42CB-11CE-8135-00AA004BB851")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    // IID_IPropertyBag (ocidl.h). The VARIANT parameters are
+    // bare IntPtr, NEVER `ref object` with
+    // MarshalAs(UnmanagedType.Struct): IPropertyBag::Read is
+    // [in,out] where on entry ONLY pVar->vt is valid (the
+    // type the control wants); the payload union is
+    // uninitialized or a zeroed VariantInit. The runtime
+    // marshaler for ref object converts the incoming
+    // VARIANT to a CLR object and VariantClears it on the
+    // way back — with vt=VT_BSTR/VT_DISPATCH/VT_ARRAY and a
+    // garbage payload pointer that frees a wild pointer:
+    // heap corruption 0xc0000374, IDE died opening the
+    // 2021 calendar project (2026-12-17). Write is [in]
+    // only; ref object likewise rewrites (and clears) the
+    // caller's VARIANT, which the caller then VariantClears
+    // again. Both directions are therefore manual:
+    // FillBagVariant overwrites the whole 16-byte VARIANT
+    // without touching the incoming payload (ownership of
+    // the new BSTR/SAFEARRAY/interface reference passes to
+    // the caller, who VariantClears it), and
+    // ReadBagVariant copies the caller's VARIANT out
+    // without clearing it (caller keeps ownership).
     private interface IPropertyBag
     {
         [PreserveSig] int Read(
             [MarshalAs(UnmanagedType.LPWStr)] string propertyName,
-            [MarshalAs(UnmanagedType.Struct)] ref object? value,
-            [MarshalAs(UnmanagedType.Interface)]
-            object? errorLog);
+            IntPtr value,
+            IntPtr errorLog);
         [PreserveSig] int Write(
             [MarshalAs(UnmanagedType.LPWStr)] string propertyName,
-            [MarshalAs(UnmanagedType.Struct)] ref object? value);
+            IntPtr value);
+    }
+
+    /// <summary>Marker for a VB6 object-form .frx payload
+    /// (CLSID + size + stream data) whose class could not be
+    /// reconstructed (e.g. fpSpread SpreadDesigner payload
+    /// GUID {F6F07540-42EC-11CE-8135-00AA004BB851} is not a
+    /// registered coclass on the test PC, REGDB_E_CLASSNOTREG
+    /// 2026-12-17 — that GUID is the payload header, not
+    /// StdFont, whose CLSID 0BE35203-... is registered by
+    /// oleaut32). Serving the raw bytes as a SAFEARRAY to a
+    /// control that asked for VT_DISPATCH would hand it a
+    /// SAFEARRAY pointer to call through as an IDispatch
+    /// vtable; FillBagVariant therefore answers
+    /// DISP_E_TYPEMISMATCH for object/empty requests and
+    /// only serves the bytes to an explicit array request.</summary>
+    private sealed class UnreconstructedBagObject(byte[] bytes)
+    {
+        public byte[] Bytes { get; } = bytes;
+    }
+
+    /// <summary>Fill a caller VARIANT (IPropertyBag::Read
+    /// [in,out]) with a resolved bag value, honoring the
+    /// requested vt in the first word and never reading or
+    /// clearing the incoming payload (see IPropertyBag).
+    /// Returns DISP_E_TYPEMISMATCH, leaving the VARIANT
+    /// untouched, when the stored value cannot honestly be
+    /// the requested type — a wrong-typed pointer payload
+    /// (SAFEARRAY served as VT_DISPATCH, a CCW for a string
+    /// served as an object) is how a control ends up
+    /// calling through a bogus vtable.</summary>
+    private static int FillBagVariant(IntPtr pVar,
+        object? resolved, out ushort requested)
+    {
+        requested = 0;
+        if (pVar == IntPtr.Zero)
+            return unchecked((int)0x80004003); // E_POINTER
+        requested = (ushort)Marshal.ReadInt16(pVar);
+        if (!TryMakeBagVariant(resolved, requested,
+                out var variant))
+            return unchecked((int)0x80020005);
+        // DISP_E_TYPEMISMATCH above; success overwrites all
+        // 16 bytes, ownership passes to the caller.
+        Marshal.StructureToPtr(variant, pVar,
+            fDeleteOld: false);
+        return 0;
+    }
+
+    private static bool TryMakeBagVariant(object? resolved,
+        ushort requested, out Variant variant)
+    {
+        variant = default;
+        const ushort vtEmpty = 0, vtNull = 1, vtVariant = 12,
+            vtDispatch = 9, vtUnknown = 13, vtBstr = 8,
+            vtArray = 0x2000, vtByRef = 0x4000;
+        if ((requested & vtByRef) != 0) return false;
+        if (resolved is UnreconstructedBagObject unbuilt)
+        {
+            // Only an explicit byte-array request may have
+            // the raw payload; object/empty/variant requests
+            // get a clean type mismatch, not a SAFEARRAY
+            // masquerading as the object VB6 would serve.
+            if (requested != (vtArray | 17)) return false;
+            variant = Variant.FromObject(unbuilt.Bytes,
+                requested, false, out _);
+            return true;
+        }
+        if (requested is vtEmpty or vtVariant)
+        {
+            variant = Variant.FromObject(resolved, 0, false,
+                out _);
+            return true;
+        }
+        if ((requested & vtArray) != 0)
+        {
+            if (resolved is not Array array) return false;
+            var element = requested & ~vtArray;
+            var elementOk = array switch
+            {
+                byte[] => element is 17 or vtVariant,
+                string[] => element is vtBstr or vtVariant,
+                int[] => element is 3 or 22 or vtVariant,
+                short[] => element is 2 or vtVariant,
+                double[] => element is 5 or vtVariant,
+                object[] => element is vtVariant,
+                _ => element is vtVariant,
+            };
+            if (!elementOk) return false;
+            variant = Variant.FromObject(array, requested,
+                false, out _);
+            return true;
+        }
+        if (requested is vtDispatch or vtUnknown)
+        {
+            // Only a real COM object (StdFont, a reconstructed
+            // bag object, a live dispatch) or null may be
+            // served as an interface pointer; primitives,
+            // strings and arrays would become CCWs the
+            // control does not expect.
+            if (resolved is not null &&
+                (resolved is string or Array or VbAxFontInfo ||
+                 resolved.GetType().IsPrimitive ||
+                 resolved is decimal or DateTime))
+                return false;
+            variant = Variant.FromObject(resolved, requested,
+                false, out _);
+            return true;
+        }
+        if (resolved is Array or VbAxFontInfo) return false;
+        if (resolved is not null &&
+            Marshal.IsComObject(resolved))
+            return false; // dispatch object, scalar requested
+        switch (requested)
+        {
+            case vtBstr:
+            case 2 or 3 or 4 or 5 or 6 or 7 or 10 or 11 or
+                 14 or 17 or 18 or 19 or 20 or 21 or 22 or 23:
+                variant = Variant.FromObject(resolved,
+                    requested, false, out _);
+                // FromObject normalizes VT_INT->VT_I4 and
+                // VT_UINT->VT_UI4; restore the requested tag
+                // (identical payload layout).
+                if (requested is 22 or 23)
+                    variant.VarType = requested;
+                return true;
+            case 16: // VT_I1, no FromObject hint case
+                variant = new Variant
+                {
+                    VarType = 16,
+                    ByteValue = unchecked((byte)
+                        VbAxConvert.ToInt32(resolved)),
+                };
+                return true;
+            case vtNull:
+                variant = new Variant { VarType = vtNull };
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Copy a caller-owned VARIANT out
+    /// (IPropertyBag::Write [in]) without clearing or
+    /// modifying it: BSTR/SAFEARRAY payloads are copied,
+    /// interface payloads come back as an RCW holding its
+    /// own reference. The caller VariantClears its copy.</summary>
+    private static object? ReadBagVariant(IntPtr pVar)
+    {
+        if (pVar == IntPtr.Zero) return null;
+        var variant = Marshal.PtrToStructure<Variant>(pVar);
+        return variant.ToObject();
     }
 
     /// <summary>IPropertyBag sink for IPersistPropertyBag.Save:
     /// collects every (name, VARIANT) the control writes. Read
     /// answers from the same store (controls probe defaults).</summary>
     [ComVisible(true)]
-    private sealed class CollectingPropertyBag : IPropertyBag
+    private sealed class CollectingPropertyBag(VbAxHost? host)
+        : IPropertyBag
     {
         public List<(string Name, object? Value)> Entries { get; } =
             new();
 
-        public int Read(string propertyName, ref object? value,
-            object? errorLog)
+        public int Read(string propertyName, IntPtr value,
+            IntPtr errorLog)
         {
             foreach (var (name, stored) in Entries)
                 if (name.Equals(propertyName,
                         StringComparison.OrdinalIgnoreCase))
-                {
-                    value = stored;
-                    return 0;
-                }
+                    return FillBagVariant(value, stored,
+                        out _);
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
 
-        public int Write(string propertyName, ref object? value)
+        public int Write(string propertyName, IntPtr value)
         {
+            var vt = value == IntPtr.Zero
+                ? 0 : (ushort)Marshal.ReadInt16(value);
+            host?.Crumb(
+                $"IPropertyBag.Write('{propertyName}', " +
+                $"vt=0x{vt:X4})");
             Entries.RemoveAll(e => e.Name.Equals(propertyName,
                 StringComparison.OrdinalIgnoreCase));
-            Entries.Add((propertyName, value));
+            Entries.Add((propertyName, ReadBagVariant(value)));
             return 0;
         }
     }
@@ -5615,7 +5805,9 @@ public class VbAxHost : AxHost, IVbControl
 
     /// <summary>IErrorLog sink for IPersistPropertyBag.Load:
     /// collects the property names the control reports as
-    /// failed, so the load log names them.</summary>
+    /// failed, so the load log names them. The EXCEPINFO
+    /// pointer is never dereferenced (its BSTR fields are
+    /// caller-owned; the property name is the evidence).</summary>
     [ComVisible(true)]
     private sealed class CollectingErrorLog : IErrorLog
     {
@@ -5636,13 +5828,17 @@ public class VbAxHost : AxHost, IVbControl
     /// set the designer/codegen collected. Read records
     /// served/missed names for the honest load log; a miss
     /// answers E_INVALIDARG (the control then uses its
-    /// default, as with a VB6 bag that lacks the entry).
-    /// Values marshal by CLR type: string VT_BSTR, int
-    /// VT_I4, double VT_R8, bool VT_BOOL, byte[]
+    /// default, as with a VB6 bag that lacks the entry),
+    /// and a stored value that cannot be the requested
+    /// VARTYPE answers DISP_E_TYPEMISMATCH (recorded as a
+    /// missed read naming the requested vt). Values serve
+    /// by requested type: string VT_BSTR, int VT_I4,
+    /// double VT_R8, bool VT_BOOL, byte[]
     /// VT_ARRAY|VT_UI1 — except the VB6 object form
     /// (GUID + DWORD size + stream data, e.g. fpSpread
     /// SpreadDesigner payload), reconstructed as a dispatch
-    /// object, and VbAxFontInfo, served as StdFont.</summary>
+    /// object when its class is creatable, and
+    /// VbAxFontInfo, served as StdFont.</summary>
     [ComVisible(true)]
     private sealed class ServingPropertyBag : IPropertyBag
     {
@@ -5662,9 +5858,15 @@ public class VbAxHost : AxHost, IVbControl
         public List<string> ServedReads { get; } = new();
         public List<string> MissedReads { get; } = new();
 
-        public int Read(string propertyName, ref object? value,
-            object? errorLog)
+        public int Read(string propertyName, IntPtr value,
+            IntPtr errorLog)
         {
+            var requested = value == IntPtr.Zero
+                ? (ushort)0
+                : (ushort)Marshal.ReadInt16(value);
+            _host.Crumb(
+                $"IPropertyBag.Read('{propertyName}', " +
+                $"requested vt=0x{requested:X4})");
             foreach (var (name, stored) in _entries)
                 if (name.Equals(propertyName,
                         StringComparison.OrdinalIgnoreCase))
@@ -5673,11 +5875,20 @@ public class VbAxHost : AxHost, IVbControl
                             out var resolved))
                         _resolved[name] = resolved =
                             _host.ResolveBagValue(name, stored);
-                    value = resolved;
-                    if (!ServedReads.Contains(name,
-                            StringComparer.OrdinalIgnoreCase))
-                        ServedReads.Add(name);
-                    return 0;
+                    var hr = FillBagVariant(value, resolved,
+                        out _);
+                    if (hr >= 0)
+                    {
+                        if (!ServedReads.Contains(name,
+                                StringComparer
+                                    .OrdinalIgnoreCase))
+                            ServedReads.Add(name);
+                    }
+                    else
+                        MissedReads.Add(
+                            $"{name} (vt=0x{requested:X4} " +
+                            $"-> {Hr(hr)})");
+                    return hr;
                 }
             if (!MissedReads.Contains(propertyName,
                     StringComparer.OrdinalIgnoreCase))
@@ -5685,11 +5896,12 @@ public class VbAxHost : AxHost, IVbControl
             return unchecked((int)0x80070057); // E_INVALIDARG
         }
 
-        public int Write(string propertyName, ref object? value)
+        public int Write(string propertyName, IntPtr value)
         {
             // A control should not Write during Load; accept
-            // and serve it back on a later Read.
-            _resolved[propertyName] = value;
+            // a copy and serve it back on a later Read. The
+            // caller's VARIANT stays caller-owned.
+            _resolved[propertyName] = ReadBagVariant(value);
             return 0;
         }
     }
@@ -5699,9 +5911,10 @@ public class VbAxHost : AxHost, IVbControl
     /// VbAxFontInfo -> StdFont dispatch; byte[] in VB6
     /// object form (CLSID GUID + DWORD data size + stream
     /// data) -> reconstructed object (create + persist
-    /// Load), falling back to the raw byte array
-    /// (VT_ARRAY|VT_UI1) when reconstruction fails, with
-    /// the failure logged. Everything else passes through.</summary>
+    /// Load); when reconstruction fails the payload is
+    /// wrapped in UnreconstructedBagObject so it is never
+    /// served as a SAFEARRAY where an object was asked
+    /// for. Everything else passes through.</summary>
     private object? ResolveBagValue(string name, object? value)
     {
         if (value is VbAxFontInfo font)
@@ -5728,8 +5941,7 @@ public class VbAxHost : AxHost, IVbControl
                     name, clsid, bytes[20..]);
                 if (reconstructed is not null)
                     return reconstructed;
-                // Fall through: serve the raw payload as
-                // VT_ARRAY|VT_UI1; the failure is logged.
+                return new UnreconstructedBagObject(bytes);
             }
         }
         return value;
@@ -5748,7 +5960,8 @@ public class VbAxHost : AxHost, IVbControl
                 PersistLog(
                     $"property bag '{name}': object form " +
                     $"CLSID {clsid:B} not creatable; serving " +
-                    "raw bytes as VT_ARRAY|VT_UI1");
+                    "object state not served (DISP_E_TYPEMISMATCH " +
+                    "unless a byte array is requested)");
                 return null;
             }
             instance = created;
@@ -5761,8 +5974,7 @@ public class VbAxHost : AxHost, IVbControl
                     $"{data.Length} bytes -> {Hr(hr)}" +
                     (hr >= 0
                         ? "; serving dispatch object"
-                        : "; serving raw bytes as " +
-                          "VT_ARRAY|VT_UI1"));
+                        : "; object state not served"));
                 if (hr < 0)
                 {
                     Marshal.ReleaseComObject(instance);
@@ -5783,7 +5995,7 @@ public class VbAxHost : AxHost, IVbControl
                 $"property bag '{name}': object " +
                 $"reconstruction failed ({ex.GetType().Name}: " +
                 ex.Message.Split('\n')[0] +
-                "); serving raw bytes as VT_ARRAY|VT_UI1");
+                "); object state not served");
             if (instance is not null &&
                 Marshal.IsComObject(instance))
                 Marshal.ReleaseComObject(instance);
