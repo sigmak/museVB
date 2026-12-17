@@ -555,3 +555,38 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   바이트/해시)으로 축약(비교값은 그대로). Windows
   재확인: 열람 즉시 chunked $ string(36 chunks) +
   SpreadDesigner + replaying persisted 줄, 양식 표시.
+- 후속 25(2026-12-17, 로컬 수정·미푸시): 후속 24 재테스트
+  로그가 결정적 증거를 줌 — F1Book "has no member
+  '_0'..'_count'"(IDispatch 멤버가 아님), fpSpread
+  SpreadDesigner dispatch put HRESULT 0x80020005
+  (DISP_E_TYPEMISMATCH), 그런데 "chunked $ string state
+  applied"/"SpreadDesigner binary .frx property applied"
+  로그는 성공처럼 찍힘. VB6 컨테이너는 이 상태를
+  IPersistPropertyBag::Load(IPropertyBag)로 로드한다:
+  컨트롤이 _0.._N/_count/_ver/SpreadDesigner를 bag에서
+  Read한다. 덤으로 IPersistPropertyBag IID가 틀려
+  있었음(2240B3B0-91F9-11CE-9E35-00AA004BB851 →
+  정답 37D84F60-42CB-11CE-8135-00AA004BB851, ocidl.h) —
+  그래서 항상 "IPersistPropertyBag not implemented"로
+  보였고 bag Save 폴백도 한 번도 동작한 적 없음.
+  수정: 호스트 LoadPersistedPropertyBag(큐잉+핸들 전
+  재생 포함)이 .frm 속성 집합 전체(조각 BSTR, 이진
+  payload, Font StdFont, 타입 스칼라, _ExtentX/_Version/
+  _StockProps/_count/_ver; extender 지오메트리 제외)를
+  ServingPropertyBag으로 서빙해 Load 호출, IErrorLog
+  수집, HRESULT+served/missed read 로그, 실패 시
+  "persisted state NOT applied" 명시(성공 로그는 성공
+  HRESULT에서만). 이진 payload가 VB6 객체 형식
+  (CLSID GUID+DWORD 크기+스트림 데이터, 달력
+  SpreadDesigner 464B가 이 형태)이면 객체 생성+
+  persist stream Load로 dispatch 객체 서빙, 실패 시
+  원본 byte[](VT_ARRAY|VT_UI1) 폴백+로그. 디자이너
+  CollectPersistedBagEntries와 코드젠
+  EmitPersistedPropertyBag가 같은 집합을 수집하고,
+  조각/이진/_count/_ver dispatch put과 거짓 applied
+  로그는 제거. IdeCheck IID 핀 정정+IErrorLog 추가.
+  Windows 재확인: 달력 프로젝트 열람 시 F1Book마다
+  "IPersistPropertyBag.Load -> HRESULT 0x00000000;
+  served N read(s): _ExtentX, _0, ..." 줄, Ssheet도
+  SpreadDesigner served, 양식이 그대로 보임. missed
+  reads가 있으면 그 이름이 다음 증거.

@@ -2053,22 +2053,25 @@ Check("activex: VB6 chunked $ string + binary .frx properties", () =>
                     FlexGridLibrary(AxBitness.X86),
                 }));
         var cs = result.GeneratedCSharp;
-        Assert(cs.Contains(
-            "TrySetPersistedMember(\"_0\", \"chunk-A\")") &&
-            cs.Contains(
-            "TrySetPersistedMember(\"_1\", \"chunk-B\")") &&
-            cs.Contains("TrySetPersistedMember(\"_count\", 2)") &&
-            cs.Contains("TrySetPersistedMember(\"_ver\", 2)"),
-            "chunks + _count/_ver emitted in order");
-        Assert(cs.IndexOf("chunk-A", StringComparison.Ordinal) <
+        // Chunks/_count/_ver/SpreadDesigner are property-bag
+        // entries, not dispatch members (2026-12-17 calendar
+        // log: "has no member '_0'", SpreadDesigner
+        // DISP_E_TYPEMISMATCH): one LoadPersistedPropertyBag
+        // call serving the whole .frm property set.
+        Assert(cs.Contains("LoadPersistedPropertyBag(") &&
+            cs.Contains("\"_0\"") && cs.Contains("\"chunk-A\"") &&
+            cs.Contains("\"_1\"") && cs.Contains("\"chunk-B\"") &&
+            cs.Contains("\"_count\"") &&
+            cs.Contains("\"_ver\"") &&
+            !cs.Contains("TrySetPersistedMember(\"_0\""),
+            "chunks + _count/_ver emitted as property bag");
+        Assert(cs.IndexOf("\"_0\"", StringComparison.Ordinal) <
             cs.IndexOf("\"_count\"", StringComparison.Ordinal),
-            "chunks before _count");
-        Assert(cs.Contains(
-            "TrySetPersistedMember(\"SpreadDesigner\"") &&
+            "chunks before _count in bag entries");
+        Assert(cs.Contains("\"SpreadDesigner\"") &&
             cs.Contains(Convert.ToBase64String(
                 new byte[] { 9, 8, 7 })),
-            "binary SpreadDesigner payload applied as " +
-            "persisted member (pre-handle replay)");
+            "binary SpreadDesigner payload in property bag");
     }
     finally { dir.Delete(recursive: true); }
 });
@@ -2145,12 +2148,12 @@ Check("activex: calendar frm shape + rebuild _count guard", () =>
     var canvas = File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "..",
         "src", "MuseVB.Designer.UI", "DesignCanvas.cs"));
-    Assert(canvas.Contains(
-        "if (includePersistedState)\n" +
-        "                    host.TrySetPersistedMember(property.Name,"),
-        "_count/_ver guarded by includePersistedState");
-    Assert(canvas.Contains("chunked $ string"),
-        "chunk application logged");
+    Assert(canvas.Contains("CollectPersistedBagEntries") &&
+           canvas.Contains("host.LoadPersistedPropertyBag("),
+        "designer loads chunk/binary state via property bag");
+    Assert(!canvas.Contains("chunked $ string state applied") &&
+           !canvas.Contains("binary .frx property applied"),
+        "no misleading applied log before Load result");
     Assert(canvas.Contains(
         "foreach (var property in control.Properties)\n" +
         "        {\n" +
@@ -2173,6 +2176,17 @@ Check("activex: calendar frm shape + rebuild _count guard", () =>
            host.Contains("Persisted: true") &&
            host.Contains("replaying {replay.Count} persisted"),
         "persisted members replay after handle creation");
+    // Property-bag load (2026-12-17 calendar retest 3):
+    // _0.._35 are not dispatch members and SpreadDesigner
+    // dispatch put type-mismatched; VB6 loads both via
+    // IPersistPropertyBag::Load. The interface IID was also
+    // wrong (2240B3B0...), so QI always missed.
+    Assert(host.Contains(
+               "37D84F60-42CB-11CE-8135-00AA004BB851") &&
+           host.Contains("LoadPersistedPropertyBagNow") &&
+           host.Contains("ServingPropertyBag") &&
+           host.Contains("persisted state NOT applied"),
+        "property-bag Load with correct IID, honest log");
     var view = File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "..",
         "src", "MuseVB.IDE", "DocumentView.cs"));
