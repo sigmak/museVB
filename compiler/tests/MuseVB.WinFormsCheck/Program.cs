@@ -2071,6 +2071,91 @@ Check("activex: VB6 chunked $ string + binary .frx properties", () =>
     finally { dir.Delete(recursive: true); }
 });
 
+Check("activex: calendar frm shape + rebuild _count guard", () =>
+{
+    // Actual 2021 calendar project shape (2026-12-17 retest:
+    // still initialized, log "live host preserved, stored blob
+    // none", no chunk lines): TTF160Ctl.F1Book with _ExtentX/Y
+    // BEFORE _0.. chunks at real offsets, _count/_ver after;
+    // FPSpreadADO.fpSpread with _Version/_StockProps/Font block
+    // before binary SpreadDesigner.
+    var frm = """
+        VERSION 5.00
+        Object = "{B0475000-7740-11D1-BDC3-0020AF9F8E6E}#6.1#0"; "TTF16.OCX"
+        Object = "{F856EC8B-F03C-4515-BDC6-64CBD617566A}#6.0#0"; "fpSpr60.ocx"
+        Begin VB.Form Form1
+           Caption = "Calendar"
+           ClientHeight = 6000
+           ClientWidth = 9000
+           Begin TTF160Ctl.F1Book F1Book1
+              Height = 11055
+              Left = 0
+              TabIndex = 1
+              Top = 1800
+              Width = 20175
+              _ExtentX = 35586
+              _ExtentY = 19500
+              _0 = $"Form1.frx":0000
+              _1 = $"Form1.frx":0409
+              _count = 36
+              _ver = 2
+           End
+           Begin FPSpreadADO.fpSpread Ssheet1
+              Height = 4935
+              Left = 360
+              TabIndex = 15
+              Top = 1560
+              Width = 9735
+              _Version = 393216
+              _ExtentX = 17171
+              _ExtentY = 8705
+              _StockProps = 64
+              BeginProperty Font {0BE35203-8F91-11CE-9DE3-00AA004BB851}
+                 Name = "MS Sans Serif"
+                 Size = 8.25
+              EndProperty
+              SpreadDesigner = "Form1.frx":23F72
+           End
+        End
+        Option Explicit
+        """;
+    var doc = FrmParser.Parse(frm);
+    var book = doc.FindControl("F1Book1")!;
+    var names = book.Properties.Select(p => p.Name).ToList();
+    Assert(names.IndexOf("_0") > names.IndexOf("_ExtentY") &&
+           names.IndexOf("_count") > names.IndexOf("_1") &&
+           names.IndexOf("_ver") > names.IndexOf("_count"),
+        "calendar property order preserved");
+    Assert(book.GetProperty("_0")!.Value is
+        FrmValue.FrxReference { IsString: true, Offset: "0000" } &&
+        book.GetProperty("_1")!.Value is
+        FrmValue.FrxReference { IsString: true, Offset: "0409" },
+        "actual $ chunk offsets parse as string refs");
+    var sheet = doc.FindControl("Ssheet1")!;
+    Assert(sheet.GetProperty("SpreadDesigner")!.Value is
+        FrmValue.FrxReference { IsString: false, Offset: "23F72" },
+        "SpreadDesigner parses as binary ref");
+    // Designer rebuild guard (source scan: DesignCanvas is
+    // WinForms, not headless-runnable): _count/_ver must only
+    // be put in the pass that applied the chunks, and the
+    // stored-state fingerprint must cover chunk/SpreadDesigner
+    // state, not OleObjectBlob alone.
+    var canvas = File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "src", "MuseVB.Designer.UI", "DesignCanvas.cs"));
+    Assert(canvas.Contains(
+        "if (includePersistedState)\n" +
+        "                    host.TrySetPersistedMember(property.Name,"),
+        "_count/_ver guarded by includePersistedState");
+    Assert(canvas.Contains("chunked $ string"),
+        "chunk application logged");
+    Assert(canvas.Contains(
+        "foreach (var property in control.Properties)\n" +
+        "        {\n" +
+        "            if (property.Value is FrmValue.FrxReference)"),
+        "fingerprint covers all .frx state");
+});
+
 Check("activex: .frx OleObjectBlob + bag compile into form", () =>
 {
     var dir = Directory.CreateDirectory(Path.Combine(

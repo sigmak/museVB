@@ -519,3 +519,19 @@ VB6/VS/SharpDevelop가 OCX마다 따로 대응하지 않는 이유는 컨테이�
   달력 프로젝트를 열면 F1Book 양식과 fpSpread 양식이
   그대로 보이고, Output에 SpreadDesigner binary .frx
   property applied 줄.
+- 후속 23(2026-12-17, 로컬 수정·미푸시): 후속 22 재테스트
+  에서도 달력 프로젝트가 초기화 상태. 로그 증거: live host
+  preserved (stored blob none), 조각/SpreadDesigner 적용 줄
+  없음. 원인: 디자이너 _count/_ver 적용 분기가 보존 호스트
+  스칼라 가드를 우회해, 재빌드마다 조각 없이 _count/_ver만
+  live host에 다시 put — 컨트롤이 소비된 조각 버퍼로
+  워크북을 재조립해 초기화. 또 StoredBlobFingerprint가
+  OleObjectBlob만 봐서 조각/SpreadDesigner 상태가 "none"
+  으로 보고되고 reload 판정에서 보이지 않았다. 수정:
+  _count/_ver는 조각을 적용한 패스(includePersistedState)
+  에서만 put, 지문은 모든 .frx 참조 속성+_count/_ver를
+  포함(캡처 지문 비교는 OleObjectBlob 부분과 비교),
+  조각 적용 로그(chunked $ string state applied N chunk(s))
+  추가. Windows 재확인: 달력 프로젝트 열람 시 F1Book마다
+  chunked $ string 줄(36 chunks)과 Ssheet SpreadDesigner
+  줄, 양식 유지, 재빌드/내부편집 종료 후에도 유지.
