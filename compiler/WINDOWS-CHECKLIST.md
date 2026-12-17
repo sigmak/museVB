@@ -775,4 +775,4 @@ SysWOW64의 regsvr32). 32비트 .NET 10 Desktop Runtime을
 - [ ] VB6으로 작성된 F1Book 원본 프로젝트 열기: OCX가 저장된 시트 상태로 열리고(초기화 아님), Output에 "OcxState-before-create: slice/declared/payload" 줄이 찍힌다.
 
 ## VB6 property-bag 로드 (2026-12-17, 로컬 수정·미푸시)
-- [ ] 달력 프로젝트(2021-01-29_vb6_calendar_test_03) 열기: F1Book 4개와 fpSpread 2개 양식이 그대로 보이고, Output에 컨트롤마다 "IPersistPropertyBag.Load -> HRESULT 0x00000000; served N read(s): ..." 줄이 찍힌다. "has no member '_0'" 줄과 SpreadDesigner type mismatch 줄이 없다. missed reads가 찍히면 그 이름 목록을 알려줄 것.
+- [ ] 달력 프로젝트(2021-01-29_vb6_calendar_test_03) 열기: IDE가 힙 손상(0xc0000374)으로 종료되지 않고, F1Book 4개와 fpSpread 2개 양식이 그대로 보이며, Output에 컨트롤마다 "IPersistPropertyBag.Load -> HRESULT 0x00000000; served N read(s): ..." 줄이 찍힌다. "has no member '_0'" 줄이 없다. SpreadDesigner는 served이거나 missed reads에 요청 vt와 함께 찍힌다(객체 재구성 실패 시 type mismatch로 안전하게 거부). missed reads가 찍히면 그 이름 목록을, 종료되면 ocx-breadcrumb.log 마지막 IPropertyBag.Read 줄을 알려줄 것.
