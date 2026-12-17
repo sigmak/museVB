@@ -199,9 +199,12 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 // Rebuild (restore/persist evidence on
                 // reopen) used to vanish before the shell
                 // subscribed — reopen showed no restore
-                // line at all (2026-12-16).
+                // line at all (2026-12-16). Replay once,
+                // then clear: a second subscriber must not
+                // re-emit the constructor lines.
                 foreach (var line in _ocxLogReplay)
                     value(line);
+                _ocxLogReplay.Clear();
             }
         }
         remove => _diagnosticLog -= value;
@@ -693,7 +696,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 $"ActiveX: {control.Name} sync done: changed=[" +
                 string.Join(", ", result.Changed) +
                 $"], blobChanged={result.BlobChanged}, " +
-                $"stored blob {StoredBlobFingerprint(control)}, " +
+                $"stored blob {StoredBlobFingerprintShort(control)}, " +
                 $"document dirty={_session.IsDirty}");
             foreach (var line in result.Diagnostics)
                 if (line.Contains("OleObjectBlob"))
@@ -759,7 +762,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 LogOcx(
                     $"ActiveX: {control.Name} save capture " +
                     $"starting (stored blob " +
-                    $"{StoredBlobFingerprint(control)}, " +
+                    $"{StoredBlobFingerprintShort(control)}, " +
                     $"liveDirty=" +
                     $"{_session.IsOcxLiveDirty(control)})");
                 var result = _session.CaptureOcxBlobOnly(
@@ -782,7 +785,7 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     $"ActiveX: {control.Name} save capture " +
                     $"done: blobChanged={result.BlobChanged}, " +
                     $"stored blob " +
-                    $"{StoredBlobFingerprint(control)}, " +
+                    $"{StoredBlobFingerprintShort(control)}, " +
                     $"document dirty={_session.IsDirty}");
                 foreach (var line in result.Diagnostics)
                     LogOcx("ActiveX: " + line);
@@ -2671,6 +2674,35 @@ public sealed class DesignCanvas : Panel, IMessageFilter
             : string.Join(";", parts);
     }
 
+    /// <summary>Log-display form of StoredBlobFingerprint.
+    /// The full composite (36 chunk parts) flooded Output
+    /// on every rebuild (2026-12-17 calendar log); the
+    /// comparison value stays exact, the log shows part
+    /// count, total bytes and one hash of the composite.</summary>
+    private string StoredBlobFingerprintShort(FrmControl control)
+    {
+        var full = StoredBlobFingerprint(control);
+        if (full == "none" || !full.Contains(';'))
+            return full;
+        var parts = full.Split(';');
+        long totalBytes = 0;
+        foreach (var part in parts)
+        {
+            var eq = part.IndexOf('=');
+            if (eq < 0) continue;
+            var rest = part[(eq + 1)..];
+            var space = rest.IndexOf(' ');
+            if (space > 0 && long.TryParse(rest[..space],
+                    out var bytes))
+                totalBytes += bytes;
+        }
+        var hash = OleObjectBlob.Fingerprint(
+            System.Text.Encoding.UTF8.GetBytes(full));
+        var hashOnly = hash[(hash.IndexOf('#') + 1)..];
+        return $"{parts.Length} part(s), {totalBytes} bytes " +
+               $"#{hashOnly[..8]}";
+    }
+
     private void PaintDotGrid(object? sender, PaintEventArgs e)
     {
         if (!_session.SnapEnabled) return;
@@ -2992,7 +3024,8 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                 _ocxHostBlobFingerprint[preserved] = stored;
             LogOcx(
                 $"ActiveX: {control.Name} live host preserved " +
-                $"across rebuild (stored blob {stored}; " +
+                $"across rebuild (stored blob " +
+                $"{StoredBlobFingerprintShort(control)}; " +
                 (reload
                     ? "stored state changed under it, reloading"
                     : capturedFromLive
@@ -3359,7 +3392,10 @@ public sealed class DesignCanvas : Panel, IMessageFilter
                     // property value; set it late-bound as a
                     // byte array, as VB6 does. Treating it as
                     // a picture opened the sheet initialized.
-                    host.TrySetMember(property.Name,
+                    // Persisted member: replayed after handle
+                    // creation if applied pre-handle (the
+                    // constructor Rebuild flush), like chunks.
+                    host.TrySetPersistedMember(property.Name,
                         FrxFile.Payload(blob));
                     LogOcx(
                         $"ActiveX: {control.Name}.{property.Name} " +

@@ -60,8 +60,7 @@ internal sealed class DocumentView
             Canvas = new DesignCanvas(designer) { Dock = DockStyle.Fill };
             Canvas.HandlerRequested += (control, eventName) =>
                 HandlerRequested?.Invoke(this, control, eventName);
-            Canvas.DiagnosticLog += message =>
-                DiagnosticLog?.Invoke(message);
+            Canvas.DiagnosticLog += OnCanvasDiagnostic;
             Canvas.PropertiesRequested += control =>
                 PropertiesRequested?.Invoke(this, control);
             _designPage = new TabPage("Design")
@@ -117,8 +116,43 @@ internal sealed class DocumentView
     public event Action<DocumentView>? ViewChanged;
     public event Action<DocumentView, FrmControl, string>? HandlerRequested;
     /// <summary>Designer diagnostics (OCX hosting attempts) for
-    /// the IDE Output log.</summary>
-    public event Action<string>? DiagnosticLog;
+    /// the IDE Output log. Lines arriving before the shell
+    /// subscribes are buffered and replayed on subscribe:
+    /// the canvas constructor Rebuild (chunked $ string /
+    /// SpreadDesigner applied lines) replays into this view
+    /// during construction, before MainForm can subscribe —
+    /// without the buffer those lines vanished and project
+    /// open showed no Output at all (2026-12-17 calendar
+    /// project).</summary>
+    public event Action<string>? DiagnosticLog
+    {
+        add
+        {
+            _diagnosticLog += value;
+            if (value is not null && _diagnosticReplay.Count > 0)
+            {
+                foreach (var line in _diagnosticReplay)
+                    value(line);
+                _diagnosticReplay.Clear();
+            }
+        }
+        remove => _diagnosticLog -= value;
+    }
+
+    private Action<string>? _diagnosticLog;
+    private readonly List<string> _diagnosticReplay = new();
+
+    private void OnCanvasDiagnostic(string message)
+    {
+        if (_diagnosticLog is null)
+        {
+            _diagnosticReplay.Add(message);
+            if (_diagnosticReplay.Count > 400)
+                _diagnosticReplay.RemoveAt(0);
+            return;
+        }
+        _diagnosticLog.Invoke(message);
+    }
     /// <summary>Canvas context-menu "Properties".</summary>
     public event Action<DocumentView, FrmControl>? PropertiesRequested;
 
