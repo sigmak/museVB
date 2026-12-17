@@ -1800,6 +1800,18 @@ public sealed partial class CodeGen
             // VB6 extender persistence (_ExtentX/_ExtentY/_Version/
             // _StockProps): geometry already comes from
             // Left/Top/Width/Height.
+            if (name is "_count" or "_ver" &&
+                control.Properties.Any(q =>
+                    q.Value is FrmValue.FrxReference
+                        { IsString: true }) &&
+                property.Value is FrmValue.Number chunkNumber)
+            {
+                sb.AppendLine(pad +
+                    $"{target}.TrySetPersistedMember(" +
+                    $"{StrLit(name)}, {(int)chunkNumber.Value}); " +
+                    "// chunked .frx string persistence");
+                continue;
+            }
             if (name.StartsWith('_'))
             {
                 sb.AppendLine(pad + $"// VB6 extender persistence {control.Name}.{name} = " +
@@ -1935,7 +1947,18 @@ public sealed partial class CodeGen
                     "not found next to the .frm (not loaded)");
                 continue;
             }
-            if (FrxPropertyBag.TryParse(blob) is { } bag)
+            if (reference.IsString)
+            {
+                // VB6 string property in .frx ($"...":offset):
+                // F1Book _0.._35 workbook chunks, .frm order;
+                // _count/_ver follow in the scalar loop.
+                sb.AppendLine(pad +
+                    $"{target}.TrySetPersistedMember(" +
+                    $"{StrLit(property.Name)}, " +
+                    $"{StrLit(SourceText.DecodeAnsiString(FrxFile.Payload(blob)))}); " +
+                    "// .frx string property");
+            }
+            else if (FrxPropertyBag.TryParse(blob) is { } bag)
             {
                 foreach (var (entryName, entryValue) in bag.Entries)
                 {
@@ -2004,10 +2027,28 @@ public sealed partial class CodeGen
                     $"{StrLit(Convert.ToBase64String(blob))})); " +
                     $"// .frx OleObjectBlob ({blob.Length} bytes)");
             }
+            else if (coclass.FindProperty(property.Name)
+                         ?.Type.IsPicture == true ||
+                     property.Name is "Picture" or "Icon" or
+                         "MouseIcon" or "DragIcon")
+            {
+                sb.AppendLine(pad +
+                    $"{target}.SetOcxPicture(" +
+                    $"{StrLit(property.Name)}, " +
+                    "System.Convert.FromBase64String(" +
+                    $"{StrLit(Convert.ToBase64String(FrxFile.Payload(blob)))})); " +
+                    "// .frx picture property");
+            }
             else
             {
-                sb.AppendLine(pad + $"// VB6 {control.Name}.{property.Name} from .frx binary " +
-                    $"({blob.Length} bytes) not loaded (opaque; documented limit)");
+                // Binary .frx property (fpSpread
+                // SpreadDesigner): payload is the value.
+                sb.AppendLine(pad +
+                    $"{target}.TrySetMember(" +
+                    $"{StrLit(property.Name)}, " +
+                    "System.Convert.FromBase64String(" +
+                    $"{StrLit(Convert.ToBase64String(FrxFile.Payload(blob)))})); " +
+                    "// .frx binary property");
             }
             _ = reference;
         }

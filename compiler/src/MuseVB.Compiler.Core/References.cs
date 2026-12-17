@@ -1237,7 +1237,7 @@ public static class CustomValueCodec
                 : type == "System.Drawing.Color"
                     ? FormatOle((int)n.Value)
                     : n.SourceText,
-            FrmValue.FrxReference f => $"\"{f.File}\":{f.Offset}",
+            FrmValue.FrxReference f => $"{(f.IsString ? "$" : "")}\"{f.File}\":{f.Offset}",
             FrmValue.Raw r => r.Text,
             _ => "",
         };
